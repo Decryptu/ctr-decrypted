@@ -61,6 +61,24 @@ def render(files, course, eye, at, W=800, H=450, FOV=108, sky=None, objects=Fals
     drawn = [(course_model, course_tex, lambda p: np.array(p) * MODEL_TO_WORLD)] + placed_water(a)
     if objects:
         drawn += placed_movers(a)
+    textures = {}
+    def texture(m, t0, i):
+        if (id(m), i) not in textures:
+            mt = m.mats[i]
+            textures[id(m), i] = t0.decode(mt.tex, mt.pal).astype(float) if mt.tex else None
+        return textures[id(m), i]
+    items = []
+    for m, t0, place in drawn:
+        for mi, tri in m.triangles():
+            if m.mats[mi].name in DEPTH_ONLY_WATER:
+                continue
+            items.append((m.mats[mi], texture(m, t0, mi), [(place(pos), uv, col if col is not None else (255, 255, 255)) for pos, uv, col, _ in tri]))
+    return draw(items, eye, at, W, H, FOV, sky, depth)
+
+
+def draw(items, eye, at, W=800, H=450, FOV=108, sky=None, depth=False):
+    """-> triangles from a camera, as an image: any game's (the track converters' pictures). items: (material as
+    nitro3d describes one, its texture as a float RGBA array or None, [(world position, uv in texels, colour)] * 3)."""
     f = at - eye; f /= np.linalg.norm(f)
     r = np.cross(f, (0, 1, 0)); r /= np.linalg.norm(r)
     u = np.cross(r, f)
@@ -78,14 +96,6 @@ def render(files, course, eye, at, W=800, H=450, FOV=108, sky=None, objects=Fals
             if dp * dq < 0:
                 res.append(p + (q - p) * dp / (dp - dq))
         return res
-
-
-    textures = {}
-    def texture(m, t0, i):
-        if (id(m), i) not in textures:
-            mt = m.mats[i]
-            textures[id(m), i] = t0.decode(mt.tex, mt.pal).astype(float) if mt.tex else None
-        return textures[id(m), i]
 
 
     zbuf = np.full((H, W), np.inf)
@@ -160,16 +170,12 @@ def render(files, course, eye, at, W=800, H=450, FOV=108, sky=None, objects=Fals
 
 
     solid, rest = [], []
-    for m, t0, place in drawn:
-        for mi, tri in m.triangles():
-            if m.mats[mi].name in DEPTH_ONLY_WATER:
-                continue
-            T = texture(m, t0, mi)
-            item = (m.mats[mi], T, [(place(pos), uv, col if col is not None else (255, 255, 255)) for pos, uv, col, _ in tri])
-            if T is not None and (T[..., 3].min() < 250 or ((m.mats[mi].polygon_attr >> 16) & 31) < 31):
-                rest.append(item)
-            else:
-                solid.append(item)
+    for item in items:
+        mt, T, _ = item
+        if T is not None and (T[..., 3].min() < 250 or ((mt.polygon_attr >> 16) & 31) < 31):
+            rest.append(item)
+        else:
+            solid.append(item)
     for item in solid:
         raster(*item, False)
     # real screenshots show decals over a board of even alpha

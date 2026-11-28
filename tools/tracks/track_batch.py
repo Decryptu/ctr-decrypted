@@ -1,8 +1,9 @@
-"""Convert and check every Mario Kart DS race course, and print one line for each.
+"""Convert and check every race course of a game, and print one line for each.
 
-  python tools/tracks/mkds_batch.py <rom.nds> --disc <ctr-u.bin> [--check] [course ...]
+  python tools/tracks/track_batch.py mkds <rom.nds> --disc <ctr-u.bin> [--check] [course ...]
+  python tools/tracks/track_batch.py mk64 <rom.z64> --disc <ctr-u.bin> [--check] [course ...]
 
-Each course converts in its own process, into C:/t/mkds-<course>, its output in convert.log there.
+Each course converts in its own process, into C:/t/<game>-<course>, its output in convert.log there.
 With --check, the courses that converted race through check_track.ps1 (check.log). Courses left out
 of the command line all run. The exit code is 1 when any course failed.
 With --fps they then race one at a time through track_fps.ps1 at the owner's settings, and each prints
@@ -12,7 +13,7 @@ import argparse, concurrent.futures, csv, os, queue, re, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-COURSES = {
+MKDS_COURSES = {
     'cross_course': 'Figure-8 Circuit', 'bank_course': 'Yoshi Falls', 'beach_course': 'Cheep Cheep Beach',
     'mansion_course': "Luigi's Mansion", 'desert_course': 'Desert Hills', 'town_course': 'Delfino Square',
     'pinball_course': 'Waluigi Pinball', 'ridge_course': 'Shroom Ridge', 'snow_course': 'DK Pass',
@@ -31,6 +32,19 @@ COURSES = {
 MAX_EDGE = {'pinball_course': 48, 'airship_course': 48}
 
 
+def courses(game):
+    """-> {course: title} of a game's race courses, and its converter."""
+    if game == 'mkds':
+        return MKDS_COURSES, 'mkds_convert.py'
+    sys.path.insert(0, HERE)
+    import mk64_convert
+    return {name: spec.title for name, spec in mk64_convert.COURSES.items()}, 'mk64_convert.py'
+
+
+def work_folder(game, course):
+    return f'C:/t/{game}-{course}'
+
+
 def reason(text):
     """The last line that says why a run failed."""
     lines = [line.strip() for line in text.splitlines() if line.strip()]
@@ -38,29 +52,30 @@ def reason(text):
     return (wanted or lines or ['no output'])[-1][:150]
 
 
-def convert(rom, disc, course, version):
-    work = f'C:/t/mkds-{course}'
+def convert(game, rom, disc, course, version):
+    work = work_folder(game, course)
+    titles, script = courses(game)
     os.makedirs(work, exist_ok=True)
     pin = os.path.join(work, 'pin.txt')
     if os.path.exists(pin):
         os.remove(pin)
     edge = ['--max-edge', str(MAX_EDGE[course])] if course in MAX_EDGE else []
-    r = subprocess.run([sys.executable, os.path.join(HERE, 'mkds_convert.py'), rom, course, '--title', COURSES[course], '--disc', disc, '--version', version, *edge],
+    r = subprocess.run([sys.executable, os.path.join(HERE, script), rom, course, '--title', titles[course], '--disc', disc, '--version', version, *edge],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
     with open(os.path.join(work, 'convert.log'), 'w', encoding='utf-8') as f:
         f.write(r.stdout)
     return course, r.returncode == 0, reason(r.stdout)
 
 
-def check(rom, course, runs):
+def check(game, course, runs):
     run = runs.get()
     try:
         r = subprocess.run(['pwsh', '-NoProfile', '-File', os.path.join(HERE, 'check_track.ps1'),
-                            '-Rom', rom, '-Course', course, '-RunDir', run],
+                            '-Course', course, '-Work', work_folder(game, course), '-RunDir', run],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
     finally:
         runs.put(run)
-    with open(f'C:/t/mkds-{course}/check.log', 'w', encoding='utf-8') as f:
+    with open(f'{work_folder(game, course)}/check.log', 'w', encoding='utf-8') as f:
         f.write(r.stdout)
     render = re.search(r'rendered list peak (\d+)', r.stdout)
     laps = re.search(r'laps finished (\d+)', r.stdout)
@@ -74,10 +89,10 @@ STALL_MS = 50  # a frame waiting this long on the driver at its first clear or a
 WORST_FRAMES = 0.01  # the share of a course's frames its worst place is taken from
 
 
-def frame_times(course):
+def frame_times(game, course):
     """-> a line of the race's frame times, and where its worst frames are. The trace starts with the
     level's first frame and has one row per frame, so the perf rows of that level pair off with it."""
-    folder = f'C:/t/mkds-{course}/fps'
+    folder = f'{work_folder(game, course)}/fps'
     with open(f'{folder}/trace.csv', newline='') as f:
         trace = list(csv.DictReader(f))
     with open(f'{folder}/frame_times.csv', newline='') as f:
@@ -95,16 +110,17 @@ def frame_times(course):
             f'{over:.1%} over {BUDGET_MS:.1f} ms, {stalls} driver stalls; worst round ({x}, {y}, {z})')
 
 
-def fps(course):
-    r = subprocess.run(['pwsh', '-NoProfile', '-File', os.path.join(HERE, 'track_fps.ps1'), '-Course', course],
+def fps(game, course):
+    r = subprocess.run(['pwsh', '-NoProfile', '-File', os.path.join(HERE, 'track_fps.ps1'), '-Course', course, '-Work', work_folder(game, course)],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
     if r.returncode != 0:
         return course, False, reason(r.stdout)
-    return course, True, frame_times(course)
+    return course, True, frame_times(game, course)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('game', choices=('mkds', 'mk64'))
     ap.add_argument('rom')
     ap.add_argument('courses', nargs='*', help='default: all of them')
     ap.add_argument('--disc', required=True)
@@ -115,16 +131,16 @@ def main():
     ap.add_argument('--jobs', type=int, default=6, help='conversions at one time')
     ap.add_argument('--races', type=int, default=4, help='races at one time, each with its own run folder')
     a = ap.parse_args()
-    courses = a.courses or list(COURSES)
+    names = a.courses or list(courses(a.game)[0])
     failed = False
 
-    converted = courses
+    converted = names
     if not a.no_convert:
         converted = []
         with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
-            for future in concurrent.futures.as_completed([pool.submit(convert, a.rom, a.disc, c, a.version) for c in courses]):
+            for future in concurrent.futures.as_completed([pool.submit(convert, a.game, a.rom, a.disc, c, a.version) for c in names]):
                 course, ok, why = future.result()
-                print(f"convert {course:16} {'ok' if ok else 'FAIL ' + why}", flush=True)
+                print(f"convert {course:20} {'ok' if ok else 'FAIL ' + why}", flush=True)
                 failed |= not ok
                 if ok:
                     converted.append(course)
@@ -132,17 +148,17 @@ def main():
     if a.check:
         runs = queue.Queue()
         for i in range(a.races):
-            runs.put(f'C:\\t\\mkds-run{i}')
+            runs.put(f'C:\\t\\{a.game}-run{i}')
         with concurrent.futures.ThreadPoolExecutor(a.races) as pool:
-            for future in concurrent.futures.as_completed([pool.submit(check, a.rom, c, runs) for c in converted]):
+            for future in concurrent.futures.as_completed([pool.submit(check, a.game, c, runs) for c in converted]):
                 course, ok, why = future.result()
-                print(f"check   {course:16} {'PASS ' if ok else 'FAIL '}{why}", flush=True)
+                print(f"check   {course:20} {'PASS ' if ok else 'FAIL '}{why}", flush=True)
                 failed |= not ok
 
     if a.fps:
         for c in converted:
-            course, ok, line = fps(c)
-            print(f"fps     {course:16} {'' if ok else 'FAIL '}{line}", flush=True)
+            course, ok, line = fps(a.game, c)
+            print(f"fps     {course:20} {'' if ok else 'FAIL '}{line}", flush=True)
             failed |= not ok
     sys.exit(1 if failed else 0)
 

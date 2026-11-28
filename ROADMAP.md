@@ -8,8 +8,11 @@ Open work only: what is in progress, what is planned, what may come, and what is
 ## In progress
 - macOS on Apple Silicon ([docs/MACOS.md](docs/MACOS.md)): built, packaged as an app, assembled into releases and updated like the other targets. Not yet checked: the in-game update on a Mac, which needs two releases that carry macOS; check it on the first update after the first release with macOS. Until that release, the Windows exe runs under CrossOver/Wine with GL 3.x (ctr-native #20, #33).
 
+- Mario Kart 64 race courses ([TRACK-CONVERTER.md](docs/TRACK-CONVERTER.md#mario-kart-64)): 10 of 16 pass `check_track.ps1`. Open: Bowser's Castle and Royal Raceway finish one lap with hops, Sherbet Land none (101 hops), Wario Stadium has road with no drawn floor, Choco Mountain's one collision hole is fixed by `seam_weld` but not re-raced, and Rainbow Road (now at its own scale) is not re-converted.
+
 ## Planned
-- Track converters for more games ([docs/TRACK-SOURCES.md](docs/TRACK-SOURCES.md)): first a game-neutral `Course` in `tools/tracks`, then Mario Kart 64, Diddy Kong Racing's car courses, and one tile-map converter for Super Mario Kart and Super Circuit.
+- Track converters for more games ([docs/TRACK-SOURCES.md](docs/TRACK-SOURCES.md)): Diddy Kong Racing's car courses, then one tile-map converter for Super Mario Kart and Super Circuit.
+- Mario Kart 64 courses ([TRACK-CONVERTER.md](docs/TRACK-CONVERTER.md#mario-kart-64)): what moves (Toad's Turnpike's traffic, Kalimari Desert's train, D.K.'s Jungle Parkway's boat, Choco Mountain's rocks, piranha plants, Moo Moo Farm's cows and moles), Koopa Troopa Beach's and D.K.'s Jungle Parkway's palm trees, the Mario and Wario signs, Sherbet Land's ice as CTR ice, the four battle courses, and a release of the 16 race courses in the catalogue.
 
 ## Maybe
 - Track converters for Star Wars Episode I: Racer (needs its tracks scaled to kart size), Wacky Races PS1 and the four Diddy Kong Racing DS courses (both formats undocumented) ([docs/TRACK-SOURCES.md](docs/TRACK-SOURCES.md)).

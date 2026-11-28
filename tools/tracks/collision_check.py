@@ -1,7 +1,8 @@
 """Check a converted track with the in-game collision probe (CTR_DEV_COLL_PROBE, CTR_DEV_COLL_PROBE_IN);
 check_track.ps1 runs it. Exits 1 on any hole or height problem.
 
-Every probe point stands on an MKDS ground layer. For each, compare what the game found:
+Every probe point stands on a ground layer of the source game's collision (MKDS's KCL, or what another
+game's reader gives as one: <course>_check.json, written by the converter). For each, compare what the game found:
   hole         no ground where MKDS has ground all around (within the kart's radius)
   out of reach a hole on a hillside over OUT_OF_REACH from the route, where no kart comes
   edge         no ground, but the point is on the rim of the drivable area (wall foot, drop)
@@ -13,27 +14,23 @@ Every probe point stands on an MKDS ground layer. For each, compare what the gam
   wall footprint  the probe line ran down a wall face (point on the wall's base line)
 and how far the drawn surface is from the ground the game found.
 """
-import csv, os, sys
+import csv, json, os, sys
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import mkds_convert, mkdsmap, levtri, nds
+import levtri
 
-if len(sys.argv) < 5:
-    sys.exit('usage: collision_check.py <probe.csv> <rom.nds> <course> <work folder> [scale, default 1/12]')
-probe_csv, rom_path, course, work = sys.argv[1:5]
-scale = float(sys.argv[5]) if len(sys.argv) > 5 else 1 / 12
+if len(sys.argv) < 4:
+    sys.exit('usage: collision_check.py <probe.csv> <work folder> <course>')
+probe_csv, work, course = sys.argv[1:4]
 obj_path = os.path.join(work, course + '.obj')
 lev_path = os.path.join(work, 'lev', course + '_patched.lev')
-archive = nds.carc(nds.nitrofs(open(rom_path, 'rb').read())[f'data/Course/{course}.carc'])
-kcl = mkdsmap.kcl(archive['course_collision.kcl'])
-t = kcl + mkds_convert.built_road(archive, mkdsmap.nkm(archive['course_map.nkm']))
-# centred as the converter centres the course: on MKDS's own collision (Tick-Tock's wheels stand past it)
-P = np.array([v for tr in kcl for v in tr[:3]])
-centre = (P.min(0) + P.max(0)) / 2
-LEV = 64 * scale
+# the source game's own ground, centre and route, as the converter took them (trackconv.convert)
+source = json.load(open(os.path.join(work, course + '_check.json')))
+centre = np.array(source['centre'])
+LEV = 64 * source['scale']
 ENGINE_EDGE = 3  # LEV units
 OUT_OF_REACH = 440  # MKDS units from the route; the widest road is half that
-route = np.array([p for p, _ in mkdsmap.cpu_route(mkdsmap.nkm(archive['course_map.nkm']))])
+route = np.array(source['route'])
 KILL_PLANE = 0x200  # the steep out-of-bounds curtains MKDS hangs round a course are fall surfaces, not ground
 
 
@@ -59,8 +56,8 @@ def heights(grid, x, z):
     return out
 
 
-# every upward-facing MKDS collision surface is somewhere a kart can stand (road, offroad, curb tops)
-layers = tri_grid([(a, b, c, mkdsmap.kcl_type(attr)) for a, b, c, n, attr in t if n[1] > 0.3])
+# every upward-facing source collision surface is somewhere a kart can stand (road, offroad, curb tops)
+layers = tri_grid([(g[0:3], g[3:6], g[6:9], g[9]) for g in source['ground']])
 
 V = []; faces = []; cur = None
 for l in open(obj_path):

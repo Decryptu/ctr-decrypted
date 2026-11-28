@@ -3,13 +3,13 @@
   Race a converted track unattended and check it (docs/TRACK-CONVERTER.md).
 
 .EXAMPLE
-  tools\tracks\check_track.ps1 -Rom C:\roms\mkds.nds -Course cross_course
-  Installs the package tools\tracks\mkds_convert.py left in C:\t\mkds-cross_course\packages into a
+  tools\tracks\check_track.ps1 -Course cross_course
+  tools\tracks\check_track.ps1 -Course mario_raceway -Work C:\t\mk64-mario_raceway
+  Installs the package a converter (mkds_convert.py, mk64_convert.py) left in <Work>\packages into a
   run folder, races three laps on autopilot with the collision probe, and fails (exit 1) on any
   refused draw, dropped BSP record, crash, collision hole or race with no lap finished. Frames land in <Work>\shots.
 #>
 param(
-	[Parameter(Mandatory)][string]$Rom,
 	[Parameter(Mandatory)][string]$Course,
 	[string]$Work = "C:\t\mkds-$Course",
 	[string]$RunDir = "C:\t\mkds-run",
@@ -87,12 +87,12 @@ Remove-Item $poses -ErrorAction SilentlyContinue
 if (-not (Test-Path $poses)) { if (@((Get-Content (Join-Path $Work "${Course}_items.json") -Raw | ConvertFrom-Json).movers).Count) { $failed += 'no mover poses' } }
 else {
 	python (Join-Path $PSScriptRoot 'mover_pose_check.py') (Join-Path $Work "${Course}_items.json") $poses
-	if ($LASTEXITCODE -ne 0) { $failed += 'a moving object is not placed or turned as MKDS places it' }
+	if ($LASTEXITCODE -ne 0) { $failed += 'a moving object is not placed or turned as its map places it' }
 }
 if (Test-Path (Join-Path $RunDir 'crash.txt')) { $failed += "crash (see $RunDir\crash.txt)" }
 if (-not (Test-Path $probe)) { $failed += 'no collision probe output' }
 else {
-	python (Join-Path $PSScriptRoot 'collision_check.py') $probe $Rom $Course $Work
+	python (Join-Path $PSScriptRoot 'collision_check.py') $probe $Work $Course
 	if ($LASTEXITCODE -ne 0) { $failed += 'collision holes or ground off its layer' }
 }
 if (-not (Test-Path $trace)) { $failed += 'no race trace' }

@@ -2,7 +2,7 @@
 
   python tools/tracks/mover_sheet.py <out.png> [course ...]
 
-Needs the work folders mkds_batch.py left. Each course races once with the camera on one view of each of
+Needs the work folders track_batch.py left. Each course races once with the camera on one view of each of
 its models, the level drawn (CTR_DEV_CAMERA_TOUR, CTR_DEV_MOVERS_HELD), and the frames go on one sheet,
 each named by its course and model. Courses left out of the command line all run.
 """
@@ -10,7 +10,7 @@ import glob, json, os, subprocess, sys
 
 from PIL import Image, ImageDraw
 
-import mkds_batch
+import track_batch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -48,7 +48,7 @@ def shoot(course, count, run_dir):
 
 
 def main():
-    out, courses = sys.argv[1], sys.argv[2:] or list(mkds_batch.COURSES)
+    out, courses = sys.argv[1], sys.argv[2:] or list(track_batch.MKDS_COURSES)
     cells = []
     for course in courses:
         names = views(course)

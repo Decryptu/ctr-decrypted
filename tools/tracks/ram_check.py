@@ -2,7 +2,7 @@
 
   python tools/tracks/ram_check.py <course> [--exe <exe>] [--run <run folder>]
 
-Needs the work folder mkds_batch.py left (C:/t/mkds-<course>). The race runs with CTR_DEV_RAM: player 1
+Needs the work folder track_batch.py left (C:/t/mkds-<course>). The race runs with CTR_DEV_RAM: player 1
 starts on the road behind each object that has a hit box, at rest, and drives at it for three seconds,
 with CTR_DEV_MOVERS_OPEN running at once what waits for a lap or a kart. What any object did meanwhile counts:
 a Pokey's lowest part hits for the parts above it.
