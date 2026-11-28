@@ -106,6 +106,9 @@ LOOP_ROAD = 0.7  # a loop's triangle facing up this much a kart drives on; steep
 LOOP_LEVEL = 0.9  # a loop's flight runs on until its road faces up this much
 LOOP_REACH = 170  # how far from a loop's road its route may run
 FLIGHT_GAP = 600  # a stretch of route over nothing at all, longer than a kart jumps
+# a CTR kart off an edge at top speed, measured in a race (LEV units a frame, and a frame squared): a course whose
+# karts fly further (fly_short_gaps) gets a flight over any gap it would fall short of
+KART_SPEED, KART_FALL = 26, 0.41
 FLIGHT_STEP = 100  # ground rising this much at once, which only a moving floor climbs in MKDS
 CANNON_SPEED, GAP_SPEED, STEP_SPEED = 6000, 4000, 2500
 CANNON_ARCS = (0.06, 0.03, 0.0, -0.03, 0.1, 0.15)  # rise at the middle over its length, the likeliest first
@@ -791,6 +794,13 @@ def find_flights(course, to_lev, scale):
         while j < count and bare[j]:
             j += 1
         length = (j - i) * FLIGHT_SAMPLE
+        if getattr(course, 'fly_short_gaps', False) and length < FLIGHT_GAP:
+            # a floatier kart's jump: CTR's kart, leaving the edge at its top speed, would fall short of the landing
+            take, land_h = under(line[i - 1], line[i - 1][1] + ROUTE_UNDER_BUMP), under(line[j % count], line[j % count][1] + ROUTE_UNDER_BUMP)
+            across = float(np.linalg.norm((line[j % count] - line[i - 1])[[0, 2]])) * lev
+            falls = KART_FALL * (across / KART_SPEED) ** 2 / lev
+            if take is not None and land_h is not None and take - land_h < falls:
+                length = FLIGHT_GAP
         if length >= FLIGHT_GAP and not any(k in taken for k in range(i, j)):
             land = landing(j)
             start, end = on_ground(i - 2), on_ground(land)

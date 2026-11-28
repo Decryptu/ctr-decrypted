@@ -3,7 +3,8 @@
   python tools/tracks/floor_check.py <work folder> <course>
 
 Takes every collision ground point the converter wrote (<course>_road.txt, every 64 LEV units, no kill
-planes, nothing a mover draws) that lies on the CPU route's road, and looks for a drawn triangle of the OBJ at it. A point with none within GAP
+planes, nothing a mover draws) that lies on the CPU route's road, where a kart can reach it from the route without
+crossing a collision wall, and looks for a drawn triangle of the OBJ at it. A point with none within GAP
 under it, or with drawn road hanging over it within COVERED, is a kart on an invisible floor or under its
 own road. Exit 1 when more than ALLOWED of the points are so, and it prints the worst places.
 """
@@ -19,21 +20,58 @@ CELL = 256
 ROAD_REACH = 1.0  # of the route's half width
 ALLOWED = 0.002
 NOT_DRAWN = ('col_', 'item', 'blend', 'collision')
+WALLS = ('col_wall',)
+REACH_LIFT = 32  # LEV units over the ground the reach test runs at, clear of the floor it starts and ends on
 
 
-def read_obj(path):
-    """-> the drawn triangles, as an array of (3 corners, x y z), in LEV units."""
-    points, tris, drawn = [], [], True
+def read_obj(path, wanted=lambda material: not material.startswith(NOT_DRAWN)):
+    """-> the triangles of the materials wanted (the drawn ones), as an array of (3 corners, x y z), in LEV units."""
+    points, tris, keep = [], [], True
     with open(path) as f:
         for line in f:
             if line.startswith('v '):
                 points.append([float(c) * 64 for c in line.split()[1:4]])
             elif line.startswith('usemtl '):
-                drawn = not line.split()[1].startswith(NOT_DRAWN)
-            elif line.startswith('f ') and drawn:
+                keep = wanted(line.split()[1])
+            elif line.startswith('f ') and keep:
                 corners = [int(c.split('/')[0]) - 1 for c in line.split()[1:]]
                 tris += [(corners[0], corners[i], corners[i + 1]) for i in range(1, len(corners) - 1)]
+    if not tris:
+        return np.zeros((0, 3, 3))
     return np.array(points)[np.array(tris)]
+
+
+def grid(tris):
+    cells = collections.defaultdict(list)
+    for i, t in enumerate(tris):
+        x0, z0, x1, z1 = t[:, 0].min(), t[:, 2].min(), t[:, 0].max(), t[:, 2].max()
+        for cx in range(int(x0 // CELL), int(x1 // CELL) + 1):
+            for cz in range(int(z0 // CELL), int(z1 // CELL) + 1):
+                cells[cx, cz].append(i)
+    return cells
+
+
+def crosses(walls, cells, a, b):
+    """Does the segment a-b pass through a wall? (Moller-Trumbore on the walls in the cells round it)"""
+    near = set()
+    for cx in range(int(min(a[0], b[0]) // CELL), int(max(a[0], b[0]) // CELL) + 1):
+        for cz in range(int(min(a[2], b[2]) // CELL), int(max(a[2], b[2]) // CELL) + 1):
+            near.update(cells.get((cx, cz), ()))
+    if not near:
+        return False
+    t = walls[list(near)]
+    d = b - a
+    e1, e2 = t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]
+    p = np.cross(d, e2)
+    det = (e1 * p).sum(1)
+    ok = np.abs(det) > 1e-9
+    inv = np.where(ok, 1 / np.where(ok, det, 1), 0)
+    s = a - t[:, 0]
+    u = (s * p).sum(1) * inv
+    q = np.cross(s, e1)
+    v = (q * d).sum(1) * inv
+    w = (q * e2).sum(1) * inv
+    return bool((ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (w > 0) & (w < 1)).any())
 
 
 def heights(tris, cells, x, z):
@@ -56,12 +94,9 @@ def check(work, course):
     n = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
     n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9)
     tris = tris[np.abs(n[:, 1]) >= FLAT]
-    cells = collections.defaultdict(list)
-    for i, t in enumerate(tris):
-        x0, z0, x1, z1 = t[:, 0].min(), t[:, 2].min(), t[:, 0].max(), t[:, 2].max()
-        for cx in range(int(x0 // CELL), int(x1 // CELL) + 1):
-            for cz in range(int(z0 // CELL), int(z1 // CELL) + 1):
-                cells[cx, cz].append(i)
+    cells = grid(tris)
+    walls = read_obj(os.path.join(work, course + '.obj'), lambda material: material.startswith(WALLS))
+    wall_cells = grid(walls)
 
     with open(os.path.join(work, course + '_route.json')) as f:
         route = np.array(json.load(f))  # x, y, z, half width
@@ -76,7 +111,11 @@ def check(work, course):
         d = np.linalg.norm(chunk[:, None, :] - route[None, :, :3], axis=2)
         nearest = d.argmin(1)
         on_road = d[np.arange(len(chunk)), nearest] < route[nearest, 3] * ROAD_REACH
-        for x, y, z in chunk[on_road]:
+        for (x, y, z), i in zip(chunk[on_road], nearest[on_road]):
+            # ground behind a wall (under a leaning one, or a collision-only floor past it) is no kart's road
+            lift = np.array([0, REACH_LIFT, 0])
+            if crosses(walls, wall_cells, route[i, :3] + lift, np.array([x, y, z]) + lift):
+                continue
             total += 1
             found = heights(tris, cells, x, z)
             under = [h for h in found if abs(h - y) <= GAP]

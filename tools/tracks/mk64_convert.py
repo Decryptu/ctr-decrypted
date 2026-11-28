@@ -31,7 +31,10 @@ SURFACE_DEFAULT = 0xff  # -1 as the s8 the game stores: walls and guard rails
 NO_COLLISION_FLAG = 4  # a triangle whose three vertices all carry it is drawn only (add_collision_triangle)
 FLOOR_FLAG, WALL_FLAG = 0x8000, 0x2000  # a section's flags: only its walls collide, or only its floors
 SEAM = 1  # MK64 units: collision corners this close are one
+BURIED_PROBE = 4  # MK64 units in front of a wall's top edge where the floor is looked for
 FALL_DEPTH = 10  # Lakitu comes this far under the lowest collision, where a course sets no height of its own
+FALL_CELL = 32  # MK64 units: the squares of the fall floor left out over dry ground under it
+SNOW = 0x05
 
 # How the course's own display lists are drawn: render mode, both sides or not
 OPA, EDGE, XLU = 'opa', 'edge', 'xlu'
@@ -40,7 +43,7 @@ OPA, EDGE, XLU = 'opa', 'edge', 'xlu'
 class Spec:
     """One course: its id in CourseTable, where its segment 6 holds its CPU path, item boxes and track sections, and
     what render_courses.c draws and collides with. Offsets and addresses are the game's, the same in every release."""
-    def __init__(self, cid, title, path, boxes, sections, lists, draw=(), collide=(), fall=None, sky=None, skip=(), foliage=None, scale=None):
+    def __init__(self, cid, title, path, boxes, sections, lists, draw=(), collide=(), fall=None, sky=None, skip=(), foliage=None, scale=None, dry=None):
         self.id, self.title, self.path, self.boxes, self.sections = cid, title, path, boxes, sections
         self.lists = lists  # (segment, offset, count, mode, both sides, rise): the arrays of section lists it draws
         self.draw = draw  # (display list, mode, both sides): what else render_<course> draws
@@ -49,6 +52,7 @@ class Spec:
         self.sky = sky  # sky_colors: top and horizon, each value's low byte
         self.skip = set(skip)  # segment 7 lists the game empties at 100cc and 150cc (nullify_displaylist)
         self.foliage = foliage  # Foliage, or None
+        self.dry = dry  # a surface whose ground under fall keeps Lakitu to FALL_DEPTH under the course
         self.scale = scale or MK64_TO_WORLD  # smaller where the course would not fit a LEV
 
 
@@ -122,7 +126,7 @@ COURSES = {
                          foliage=Foliage(0x22f08, 45, [(0x53c34, 0x800), (0x53f74, 0x800), (0x54270, 0x800), (0x54518, 0x800), (0x5488c, 0x800)], {5: (0x06008528, None, 3, 17), 6: (0x06008628, None, 3, 17), 7: (0x06008728, None, 3, 17)})),
     'sherbet_land': Spec(12, 'Sherbet Land', 0x4de8, (0x9b80, 20), (0x9c20, 24),
                          [(S9, 0xb0, 72, OPA, False, 0), (S9, 0x1d0, 72, XLU, False, 0)],
-                         fall=-18, sky=sky(128, 4280, 6136, 216, 7144, 32248)),
+                         fall=-18, dry=SNOW, sky=sky(128, 4280, 6136, 216, 7144, 32248)),
     # 9,563 units long, past what a LEV holds at MK64_TO_WORLD
     'rainbow_road': Spec(13, 'Rainbow Road', 0x1cf8, (0x16338, 33), (0x16440, 15), [(S6, 0x164b8, 48, OPA, True, 0)],
                          fall=0, sky=sky(0, 0, 0, 0, 0, 0), scale=1.2),
@@ -188,6 +192,7 @@ class Course:
         self.mats, self.material_index = [], {}
         self.triangles = []
         self.draw()
+        self.surfaces = []  # each collision triangle's MK64 surface
         self.kcl = self.collision()
         self.ground_triangles = len(self.kcl)
         self.add_foliage()
@@ -205,6 +210,7 @@ class Course:
         self.start = (start, (0.0, math.degrees(math.atan2(way[0], way[2])), 0.0))
         # what MKDS has and MK64 does not
         self.loops, self.loop_road, self.cannons, self.cannon_targets = [], [], [], []
+        self.fly_short_gaps = True  # MK64's karts carry over gaps CTR's would drop into (Bowser's Castle's)
         self.patterns, self.overlays, self.far_mats, self.water_mats = {}, {}, set(), set()
         self.movers, self.mover_models, self.mover_patterns = [], {}, {}
         self.sea_colour = self.below_horizon = self.shortcut_opening = None
@@ -332,16 +338,74 @@ class Course:
             kind = SURFACES.get(surface, ROAD) if floor else WALL
             q = [self.world(x) for x in p]
             out.append((q[0], q[1], q[2], n, kind << 8))
-        return out
+            self.surfaces.append(surface)
+        return self.drop_buried_walls(out)
+
+    def drop_buried_walls(self, tris):
+        """MK64 tests a wall against the kart's body, over the ground: a wall whose top is the floor in front of it
+        (the skirt under Bowser's Castle's drawbridge) stops nothing there, where a CTR wall quad stops a kart dead."""
+        floors = [t for t in tris if kcl_type(t[4]) != WALL]
+        cells = {}
+        for t in floors:
+            xs, zs = [v[0] for v in t[:3]], [v[2] for v in t[:3]]
+            for gx in range(int(min(xs) // 64), int(max(xs) // 64) + 1):
+                for gz in range(int(min(zs) // 64), int(max(zs) // 64) + 1):
+                    cells.setdefault((gx, gz), []).append(t)
+        keep, surfaces = [], []
+        for t, surface in zip(tris, self.surfaces):
+            if kcl_type(t[4]) == WALL and abs(t[3][1]) < 0.5:
+                top = max(v[1] for v in t[:3])
+                edge = [v for v in t[:3] if v[1] >= top - 0.5 * self.scale]
+                front = sum(edge) / len(edge) + t[3] * BURIED_PROBE * self.scale
+                found = ground_under(front[0], front[2], top + SEAM * self.scale,
+                                     cells.get((int(front[0] // 64), int(front[2] // 64)), ()))
+                if found is not None and found[0] >= top - SEAM * self.scale:
+                    continue
+            keep.append(t)
+            surfaces.append(surface)
+        self.surfaces = surfaces
+        return keep
 
     def fall_plane(self):
-        """Lakitu comes for a kart under the course's height: a floor of fall surface there, past the course."""
+        """Lakitu comes for a kart under the course's height (func_802AAB4C): a floor of fall surface there, past
+        the course. Over ground of the course's dry surface that lies under that height, the game uses the lowest
+        height instead (Sherbet Land's snow tunnel): the high floor leaves out every FALL_CELL that ground reaches,
+        and a second floor under the whole course catches a kart there."""
         points = np.array([v for t in self.kcl for v in t[:3]])
-        low, high = points.min(0), points.max(0)
-        y = self.spec.fall * self.scale if self.spec.fall is not None else low[1] - FALL_DEPTH * self.scale
-        a, b, c, d = ((low[0] - 200, y, low[2] - 200), (high[0] + 200, y, low[2] - 200), (high[0] + 200, y, high[2] + 200), (low[0] - 200, y, high[2] + 200))
+        low, high = points.min(0) - 200, points.max(0) + 200
+        lowest = low[1] + 200 - FALL_DEPTH * self.scale
         up = np.array([0.0, 1.0, 0.0])
-        return [(np.array(a), np.array(c), np.array(b), up, FALL << 8), (np.array(a), np.array(d), np.array(c), up, FALL << 8)]
+
+        def quad(x0, z0, x1, z1, y):
+            a, b, c, d = (np.array(v, float) for v in ((x0, y, z0), (x1, y, z0), (x1, y, z1), (x0, y, z1)))
+            return [(a, c, b, up, FALL << 8), (a, d, c, up, FALL << 8)]
+
+        if self.spec.fall is None:
+            return quad(low[0], low[2], high[0], high[2], lowest)
+        y = self.spec.fall * self.scale
+        cell = FALL_CELL * self.scale
+        columns, rows = int((high[0] - low[0]) // cell) + 1, int((high[2] - low[2]) // cell) + 1
+        open_cells = set()
+        for (a, b, c, n, _), surface in zip(self.kcl, self.surfaces):
+            if surface == self.spec.dry and n[1] > 0.3 and min(a[1], b[1], c[1]) < y:
+                xs, zs = (a[0], b[0], c[0]), (a[2], b[2], c[2])
+                for i in range(int((min(xs) - low[0]) // cell), int((max(xs) - low[0]) // cell) + 1):
+                    for j in range(int((min(zs) - low[2]) // cell), int((max(zs) - low[2]) // cell) + 1):
+                        open_cells.add((i, j))
+        if not open_cells:
+            return quad(low[0], low[2], high[0], high[2], y)
+        out = quad(low[0], low[2], high[0], high[2], lowest)
+        for j in range(rows):
+            i = 0
+            while i < columns:
+                if (i, j) in open_cells:
+                    i += 1
+                    continue
+                start = i
+                while i < columns and (i, j) not in open_cells:
+                    i += 1
+                out += quad(low[0] + start * cell, low[2] + j * cell, low[0] + i * cell, low[2] + (j + 1) * cell, y)
+        return out
 
     # ---- route, spawns
     def path_points(self, offset):

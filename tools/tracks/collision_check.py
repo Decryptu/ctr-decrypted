@@ -29,6 +29,7 @@ source = json.load(open(os.path.join(work, course + '_check.json')))
 centre = np.array(source['centre'])
 LEV = 64 * source['scale']
 ENGINE_EDGE = 3  # LEV units
+PROBE_STEP = 64  # LEV units between the converter's probe points
 OUT_OF_REACH = 440  # MKDS units from the route; the widest road is half that
 route = np.array(source['route'])
 KILL_PLANE = 0x200  # the steep out-of-bounds curtains MKDS hangs round a course are fall surfaces, not ground
@@ -82,6 +83,7 @@ def near_edge(x, z, y):
 
 counts = {'probes': 0, 'hole': 0, 'out of reach': 0, 'edge': 0, 'engine edge': 0, 'height': 0, 'wall footprint': 0}
 holes = []; heights_off = []; dh_coll = []; dh_draw = []
+engine_missed = {}  # (x, z) -> y of the points the game missed within ENGINE_EDGE of a block
 for r in csv.DictReader(open(probe_csv)):
     x, y, z = int(r['x']), int(r['y']), int(r['z'])
     mx, mz = x / LEV + centre[0], z / LEV + centre[2]
@@ -98,6 +100,7 @@ for r in csv.DictReader(open(probe_csv)):
             counts['edge'] += 1
         elif near_edge(x, z, y):
             counts['engine edge'] += 1
+            engine_missed[x, z] = y
         elif np.linalg.norm(route - (mx, ny, mz), axis=1).min() > OUT_OF_REACH:
             counts['out of reach'] += 1
         else:
@@ -120,6 +123,13 @@ for r in csv.DictReader(open(probe_csv)):
     if drawn and not int(r['flags']) & KILL_PLANE:  # nothing is drawn on a fall surface
         dh_draw.append(min(drawn, key=lambda dy: abs(dy - hy)) - hy)
 
+# A miss on a thin block's edge is one probe, which the kart's radius spans; a patch of them is a block the game
+# does not find at all (its probe neighbours, PROBE_STEP away, all missed too): a hole
+for (x, z), y in engine_missed.items():
+    if all(abs(engine_missed.get((x + dx, z + dz), 1e9) - y) < 0x80 for dx, dz in ((PROBE_STEP, 0), (-PROBE_STEP, 0), (0, PROBE_STEP), (0, -PROBE_STEP))):
+        counts['engine edge'] -= 1
+        counts['hole'] += 1
+        holes.append((x, y, z))
 print(counts)
 for h in holes[:20]: print('  hole at LEV', h)
 for h in heights_off[:20]: print('  ground off its MKDS layer at LEV', h)

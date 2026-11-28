@@ -103,7 +103,9 @@ def exact_normal_scale(verts, tris):
             if mag == 0:
                 continue
             div[i] = max(1, min(32767, int(round(4096 * (1 << shift) / mag))))
-            if any(abs(x * div[i]) >= 1 << 31 for x in m):
+            # a component past 16 bits wraps when the game stores it: 61440 comes out -4096, as long as
+            # wanted but turned over, and the game's ground search then finds nothing on the block
+            if any(abs(x * div[i]) >= 1 << 31 or not -0x8000 <= ((y >> lod) * div[i]) >> shift < 0x8000 for x, y in zip(m, raw)):
                 worst = math.inf
                 break
             length = game_normal_length(raw, lod, div[i], shift)
