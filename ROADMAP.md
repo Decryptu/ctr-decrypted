@@ -8,7 +8,6 @@ Open work only: what is in progress, what is planned, what may come, and what is
 ## In progress
 - macOS on Apple Silicon ([docs/MACOS.md](docs/MACOS.md)): built, packaged as an app, assembled into releases and updated like the other targets. Not yet checked: the in-game update on a Mac, which needs two releases that carry macOS; check it on the first update after the first release with macOS. Until that release, the Windows exe runs under CrossOver/Wine with GL 3.x (ctr-native #20, #33).
 
-- Mario Kart 64 race courses ([TRACK-CONVERTER.md](docs/TRACK-CONVERTER.md#mario-kart-64)): the fixes for the last five failing courses (Sherbet Land's snow tunnel under its water level, Bowser's Castle's drawbridge skirt and jump, Royal Raceway's and Kalimari Desert's upside-down block normals, Wario Stadium's and Sherbet Land's floor check) wait for a full `track_batch.py mk64 --check` run; 11 of 16 passed before them.
 
 ## Planned
 - Track converters for more games ([docs/TRACK-SOURCES.md](docs/TRACK-SOURCES.md)): Diddy Kong Racing's car courses, then one tile-map converter for Super Mario Kart and Super Circuit.

@@ -728,8 +728,13 @@ def find_flights(course, to_lev, scale):
         return i % count
 
     def closing(j, path):
-        """The end of a path, running on along the road so the kart lands facing it."""
-        return path + [path[-1] + way[j] * FLIGHT_POINT]
+        """The end of a path, running on along the road so the kart lands facing it; never under the road, where
+        the road climbs from a low rim (Frappe Snowland's dip) and a point run on level would end inside it."""
+        end = path[-1] + way[j] * FLIGHT_POINT
+        h = under(end, end[1] + ROUTE_UNDER_BUMP)
+        if h is not None:
+            end[1] = max(end[1], h + FLIGHT_LAND)
+        return path + [end]
 
     # Loops: the road's own surface, turned as it turns, kept a little off it
     rail = []
