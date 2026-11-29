@@ -35,6 +35,7 @@ BURIED_PROBE = 4  # MK64 units in front of a wall's top edge where the floor is 
 FALL_DEPTH = 10  # Lakitu comes this far under the lowest collision, where a course sets no height of its own
 FALL_CELL = 32  # MK64 units: the squares of the fall floor left out over dry ground under it
 SNOW = 0x05
+GRID_SIDE, GRID_FIRST, GRID_STEP = 20, 30, 20  # MK64 units
 
 # How the course's own display lists are drawn: render mode, both sides or not
 OPA, EDGE, XLU = 'opa', 'edge', 'xlu'
@@ -208,9 +209,12 @@ class Course:
         side = np.array([-way[2], 0.0, way[0]]) * half
         self.start_line = (start[0] + side[0], start[2] + side[2]), (start[0] - side[0], start[2] - side[2])
         self.start = (start, (0.0, math.degrees(math.atan2(way[0], way[2])), 0.0))
+        # the grand prix grid (spawn_players.c, func_8003C0F0): two columns GRID_SIDE either side of the path's first
+        # point, each kart GRID_STEP behind the one before, the first GRID_FIRST behind it
+        self.grid = [((GRID_SIDE if i % 2 == 0 else -GRID_SIDE) * self.scale, (GRID_FIRST + GRID_STEP * i) * self.scale) for i in range(8)]
         # what MKDS has and MK64 does not
         self.loops, self.loop_road, self.cannons, self.cannon_targets = [], [], [], []
-        self.fly_short_gaps = True  # MK64's karts carry over gaps CTR's would drop into (Bowser's Castle's)
+        self.hop_short_gaps = True  # MK64's karts carry over gaps CTR's clears only with a hop (Bowser's Castle's)
         self.patterns, self.overlays, self.far_mats, self.water_mats = {}, {}, set(), set()
         self.movers, self.mover_models, self.mover_patterns = [], {}, {}
         self.sea_colour = self.below_horizon = self.shortcut_opening = None
@@ -237,7 +241,10 @@ class Course:
         if mkey not in self.material_index:
             m = Material()
             m.name = f'm{len(self.mats):03d}'
-            m.tex, m.pal, m.tex0 = f't{key[0] & 0xffffff:06x}_{key[1]}{key[2]}_{key[3]}x{key[4]}', None, self.textures
+            # named by everything that picks its texels: the segment too (Bowser's Castle's bush sprite is 0x03009000,
+            # its brick 0x05009000) and the palette
+            palette = '' if key[5] is None else f'_p{key[5]:08x}{key[6]}'
+            m.tex, m.pal, m.tex0 = f't{key[0]:08x}_{key[1]}{key[2]}_{key[3]}x{key[4]}{palette}', None, self.textures
             if mode == OPA:  # an opaque surface shows its texels whole, whatever their alpha bit
                 image = image.copy()
                 image[..., 3] = 255

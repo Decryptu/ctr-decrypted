@@ -39,7 +39,15 @@ typedef struct
 	int wedgeX, wedgeZ;
 	int wantAngle;
 	int steer;
+	int hopNear; // CTR_DEV_HOP_AT: the take-off point the kart last hopped at, -1 away from them
+	int hopMS;   // how much longer R1 is held for that hop
 } NativeDevPilot;
+
+// CTR_DEV_HOP_AT: where the autopilot hops, a converted course's take-off points before the gaps a
+// kart clears only with a hop (tools/tracks: <course>_hops.txt, "x z" in world units a line)
+#define NATIVE_DEV_HOP_POINTS 64
+#define NATIVE_DEV_HOP_REACH 160 // world units from a take-off point where the hop starts
+#define NATIVE_DEV_HOP_HOLD_MS 100
 
 typedef struct
 {
@@ -63,6 +71,8 @@ typedef struct
 	int customNextDone;     // CTR_DEV_CUSTOM_NEXT
 	int autopilot;
 	int hopEvery;
+	int hopAt[NATIVE_DEV_HOP_POINTS][2];
+	int numHopAt;
 	int autopilotLane;
 	int exitAfterRace;
 	int endFrames;
@@ -196,6 +206,17 @@ static NativeDevRaceState *NativeDevRace_State(void)
 		s_devRace.laps = NativeDev_EnvInt("CTR_DEV_LAPS", 0);
 		s_devRace.autopilot = NativeDev_EnvInt("CTR_DEV_AUTOPILOT", 0);
 		s_devRace.hopEvery = NativeDev_EnvInt("CTR_DEV_HOP_MS", 0);
+		const char *hopAt = getenv("CTR_DEV_HOP_AT");
+		FILE *hops = (hopAt != NULL) ? fopen(hopAt, "r") : NULL;
+		if (hops != NULL)
+		{
+			while ((s_devRace.numHopAt < NATIVE_DEV_HOP_POINTS) &&
+			       (fscanf(hops, "%d %d", &s_devRace.hopAt[s_devRace.numHopAt][0], &s_devRace.hopAt[s_devRace.numHopAt][1]) == 2))
+				s_devRace.numHopAt++;
+			fclose(hops);
+		}
+		for (int i = 0; i < 4; i++)
+			s_devRace.pilot[i].hopNear = -1;
 		s_devRace.autopilotLane = NativeDev_EnvInt("CTR_DEV_AUTOPILOT_LANE", 0);
 		s_devRace.exitAfterRace = NativeDev_EnvInt("CTR_DEV_EXIT_AFTER_RACE", 0);
 		s_devRace.ghostIn = getenv("CTR_DEV_GHOST_IN");
@@ -801,6 +822,22 @@ int NativeDev_AutopilotPad(int player, unsigned short *buttons, unsigned char *l
 		held |= RAW_BTN_LEFT;
 	if (steer > 48)
 		held |= RAW_BTN_RIGHT;
+	int near = -1;
+	for (int i = 0; i < dev->numHopAt; i++)
+	{
+		long long hx = x - dev->hopAt[i][0], hz = z - dev->hopAt[i][1];
+		if (hx * hx + hz * hz < NATIVE_DEV_HOP_REACH * NATIVE_DEV_HOP_REACH)
+			near = i;
+	}
+	if ((near >= 0) && (near != p->hopNear))
+		p->hopMS = NATIVE_DEV_HOP_HOLD_MS;
+	p->hopNear = near;
+	if (p->hopMS > 0)
+	{
+		held |= RAW_BTN_R1;
+		if (dt > 0)
+			p->hopMS -= dt;
+	}
 	if (dev->hopEvery > 0)
 	{
 		int t = d->timeElapsedInRace % dev->hopEvery;

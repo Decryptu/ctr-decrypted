@@ -107,7 +107,7 @@ LOOP_LEVEL = 0.9  # a loop's flight runs on until its road faces up this much
 LOOP_REACH = 170  # how far from a loop's road its route may run
 FLIGHT_GAP = 600  # a stretch of route over nothing at all, longer than a kart jumps
 # a CTR kart off an edge at top speed, measured in a race (LEV units a frame, and a frame squared): a course whose
-# karts fly further (fly_short_gaps) gets a flight over any gap it would fall short of
+# karts carry further (hop_short_gaps) marks any gap it would fall short of as a jump a player hops at
 KART_SPEED, KART_FALL = 26, 0.41
 FLIGHT_STEP = 100  # ground rising this much at once, which only a moving floor climbs in MKDS
 CANNON_SPEED, GAP_SPEED, STEP_SPEED = 6000, 4000, 2500
@@ -704,7 +704,7 @@ def find_flights(course, to_lev, scale):
         h = under(line[i % count], line[i % count][1] + ROUTE_UNDER_BUMP)
         return np.array([line[i % count][0], (h if h is not None else line[i % count][1]) + FLIGHT_LAND, line[i % count][2]])
 
-    flights, log, taken, paths, exit_walls = [], [], set(), [], []
+    flights, log, taken, paths, exit_walls, hops = [], [], set(), [], [], []
 
     def add(kind, gate_width, gate_height, speed, points, ups, first, last):
         rows = [[*np.round(to_lev(p)).astype(int).tolist(), *np.round(u * 4096).astype(int).tolist()] for p, u in zip(points, ups)]
@@ -728,13 +728,8 @@ def find_flights(course, to_lev, scale):
         return i % count
 
     def closing(j, path):
-        """The end of a path, running on along the road so the kart lands facing it; never under the road, where
-        the road climbs from a low rim (Frappe Snowland's dip) and a point run on level would end inside it."""
-        end = path[-1] + way[j] * FLIGHT_POINT
-        h = under(end, end[1] + ROUTE_UNDER_BUMP)
-        if h is not None:
-            end[1] = max(end[1], h + FLIGHT_LAND)
-        return path + [end]
+        """The end of a path, running on along the road so the kart lands facing it."""
+        return path + [path[-1] + way[j] * FLIGHT_POINT]
 
     # Loops: the road's own surface, turned as it turns, kept a little off it
     rail = []
@@ -799,13 +794,15 @@ def find_flights(course, to_lev, scale):
         while j < count and bare[j]:
             j += 1
         length = (j - i) * FLIGHT_SAMPLE
-        if getattr(course, 'fly_short_gaps', False) and length < FLIGHT_GAP:
+        if getattr(course, 'hop_short_gaps', False) and length < FLIGHT_GAP:
             # a floatier kart's jump: CTR's kart, leaving the edge at its top speed, would fall short of the landing
+            # unless it hops; the course stays as it is, and its take-off point is where the check's autopilot hops
             take, land_h = under(line[i - 1], line[i - 1][1] + ROUTE_UNDER_BUMP), under(line[j % count], line[j % count][1] + ROUTE_UNDER_BUMP)
             across = float(np.linalg.norm((line[j % count] - line[i - 1])[[0, 2]])) * lev
             falls = KART_FALL * (across / KART_SPEED) ** 2 / lev
             if take is not None and land_h is not None and take - land_h < falls:
-                length = FLIGHT_GAP
+                hops.append(to_lev(line[i - 1]))
+                log.append(f'hop over a {length} gap at {np.round(line[i - 1]).astype(int).tolist()}')
         if length >= FLIGHT_GAP and not any(k in taken for k in range(i, j)):
             land = landing(j)
             start, end = on_ground(i - 2), on_ground(land)
@@ -823,7 +820,7 @@ def find_flights(course, to_lev, scale):
             end = on_ground(land)
             points = closing(land, arc(start, end, FLIGHT_STEP))
             add('step', radii[i] * 2.5, 300, STEP_SPEED, points, path_up(points), first, land)
-    return flights, log, paths, exit_walls
+    return flights, log, paths, exit_walls, hops
 
 
 def fruit_rows(route_at, total, lev, crates, to_lev, ground):
@@ -1037,7 +1034,7 @@ def convert(course, out_dir, name, scale, max_edge, crate, fruit_crate, vram_sha
         return (q[0], q[1], q[2])  # OBJ and MKDS share axes (right-handed, Y up)
 
     to_lev = lambda p: np.array(to_cte(p)) * 64
-    flights, flight_log, flight_paths, exit_walls = find_flights(course, to_lev, scale)
+    flights, flight_log, flight_paths, exit_walls, hops = find_flights(course, to_lev, scale)
     collision_kcl = course.kcl
     if course.shortcut_opening is not None:
         low, high = np.array(course.shortcut_opening) / (64 * scale) + centre
@@ -1475,6 +1472,9 @@ def convert(course, out_dir, name, scale, max_edge, crate, fruit_crate, vram_sha
     with open(os.path.join(out_dir, name + '_probe.txt'), 'w') as f:
         f.write('\n'.join(pts) + '\n')
     stats['probe points'] = len(pts)
+    # check_track.ps1's autopilot hops at these (CTR_DEV_HOP_AT)
+    with open(os.path.join(out_dir, name + '_hops.txt'), 'w') as f:
+        f.write(''.join(f'{round(p[0])} {round(p[2])}\n' for p in hops))
 
     with open(os.path.join(out_dir, name + '.obj'), 'w') as f:
         f.write('\n'.join(lines) + '\n')
@@ -1512,15 +1512,16 @@ def convert(course, out_dir, name, scale, max_edge, crate, fruit_crate, vram_sha
         os.remove(pad_preset)
     stats['boost blocks'] = len(boost_blocks)
 
-    # 8 spawns in two staggered columns behind the start, like MKDS's grid
+    # 8 spawns in two staggered columns behind the start: MKDS's grid, or the course's own (course.grid: each
+    # spawn's distance to the side and behind the start, in source units)
     # a kart at game angle a faces (sin a, cos a) in x/z, and VehBirth turns the spawn's rot.y by
     # a quarter turn before using it
     heading = math.degrees(math.atan2(fwd[0], fwd[1])) - 90
     spawns = []
     side = np.array([-fwd[1], fwd[0]])
-    for i in range(8):
-        row, col = divmod(i, 2)
-        off2 = -fwd * (60 + 70 * row + 35 * col) + side * (60 if col else -60)
+    grid = course.grid or [(60 if i % 2 else -60, 60 + 70 * (i // 2) + 35 * (i % 2)) for i in range(8)]
+    for across, behind in grid:
+        off2 = -fwd * behind + side * across
         p = np.array([start_pos[0] + off2[0], start_pos[1] + 10, start_pos[2] + off2[1]])
         spawns.append({'pos': dict(zip('xyz', map(float, to_cte(p)))), 'rot': {'x': 0.0, 'y': heading, 'z': 0.0}})
     json.dump({'header': 0, 'spawn': spawns}, open(os.path.join(pre, 'spawn.json'), 'w'), indent=1)

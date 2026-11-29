@@ -331,6 +331,7 @@ class Course:
         (x1, z1), (x2, z2), _, _ = mkdsmap.checkpoints(self.nkm)[0]
         self.start_line = (x1, z1), (x2, z2)
         self.start = mkdsmap.start_positions(self.nkm)[0]
+        self.grid = None  # trackconv's MKDS grid
         self.cannon_targets = mkdsmap.cannons(self.nkm)
         self.shortcut_opening = SHORTCUT_OPENINGS.get(name)
         self.wall_models = WALL_MODELS

@@ -8,7 +8,6 @@ Open work only: what is in progress, what is planned, what may come, and what is
 ## In progress
 - macOS on Apple Silicon ([docs/MACOS.md](docs/MACOS.md)): built, packaged as an app, assembled into releases and updated like the other targets. Not yet checked: the in-game update on a Mac, which needs two releases that carry macOS; check it on the first update after the first release with macOS. Until that release, the Windows exe runs under CrossOver/Wine with GL 3.x (ctr-native #20, #33).
 
-
 ## Planned
 - Track converters for more games ([docs/TRACK-SOURCES.md](docs/TRACK-SOURCES.md)): Diddy Kong Racing's car courses, then one tile-map converter for Super Mario Kart and Super Circuit.
 - Mario Kart 64 courses ([TRACK-CONVERTER.md](docs/TRACK-CONVERTER.md#mario-kart-64)): what moves (Toad's Turnpike's traffic, Kalimari Desert's train, D.K.'s Jungle Parkway's boat, Choco Mountain's rocks, piranha plants, Moo Moo Farm's cows and moles), Koopa Troopa Beach's and D.K.'s Jungle Parkway's palm trees, the Mario and Wario signs, Sherbet Land's ice as CTR ice, the four battle courses, and a release of the 16 race courses in the catalogue.
