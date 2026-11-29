@@ -4,14 +4,17 @@
 
 Reads the log of CTR_DEV_MOVER_LOG, which check_track.ps1 sets, against the movers the converter placed.
 Exit 1 when one never ran, or stayed in one place and pose over the race, or a kart stood still for
-longer than a hit lasts: something holds it. Each line ends with the step of its texture pattern it
+longer than a hit lasts: something holds it. A mover a gate holds until a kart comes near (items.json's
+`near`) is not counted as stuck when player 1 was that near for less than two of the log's periods: the
+log may have looked at it only while it was shut. Each line ends with the step of its texture pattern it
 shows; the count of those whose textures changed is reported.
 """
-import collections, csv, json, os, sys
+import collections, csv, json, math, os, sys
 
 STILL = 7  # mkds_movers.STILL, the log's second field
 STOPPED = 300  # a kart's speed
 LONGEST_STOP = 300  # frames
+LOG_EVERY = 293  # frames between the log's lines (Mover_Log)
 
 
 def longest_stop(trace):
@@ -25,10 +28,19 @@ def longest_stop(trace):
     return best, at
 
 
+def frames_near(trace, point, radius):
+    """How many frames player 1 raced within radius of a point, over the ground, as Mover.c tests a gate."""
+    with open(trace) as f:
+        return sum(1 for row in csv.DictReader(f)
+                   if int(row['raceMS']) > 0 and math.hypot(int(row['x']) - point[0], int(row['z']) - point[2]) < radius)
+
+
 def main():
     work, course = sys.argv[1:3]
     with open(os.path.join(work, course + '_items.json')) as f:
-        wanted = len({m['list'] for m in json.load(f)['movers']})  # a big model's pieces share a list
+        movers = json.load(f)['movers']
+    wanted = len({m['list'] for m in movers})  # a big model's pieces share a list
+    near = {m['list']: m['near'] for m in movers if m.get('near')}
     log = os.path.join(work, 'movers.log')
     seen = collections.defaultdict(set)
     steps = collections.defaultdict(set)
@@ -49,10 +61,13 @@ def main():
     # a STILL mover (mkds_movers: a piranha plant, a snowman, a bumper) stays put by design
     # and one whose texture pattern changes runs where it stands (MK64's piranha plants)
     still = sorted(i for i, poses in seen.items() if len(poses) < 2 and len(steps[i]) < 2 and next(iter(poses))[0] != str(STILL))
+    trace = os.path.join(work, 'trace.csv')
+    unreached = [i for i in still if i in near and frames_near(trace, near[i][1], near[i][0]) < 2 * LOG_EVERY]
+    still = [i for i in still if i not in unreached]
     missing = wanted - len(seen)
-    print(f'movers: {wanted} placed, {len(seen)} ran, {unborn} found no thread, {len(still)} never moved {still[:12]}, {hits} hit a kart')
+    print(f'movers: {wanted} placed, {len(seen)} ran, {unborn} found no thread, {len(still)} never moved {still[:12]}, {len(unreached)} held by a gate player 1 passed too briefly {unreached[:12]}, {hits} hit a kart')
     print(f'texture patterns: {sum(len(s) > 1 for s in steps.values())} movers changed theirs')
-    stop, at = longest_stop(os.path.join(work, 'trace.csv'))
+    stop, at = longest_stop(trace)
     print(f'longest stop {stop} frames, to frame {at}')
     sys.exit(1 if missing or unborn or still or stop > LONGEST_STOP else 0)
 

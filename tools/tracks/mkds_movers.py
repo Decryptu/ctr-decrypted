@@ -876,6 +876,11 @@ def place(movers, model_index, halves, to_lev, lev_unit, rotate, settle, context
                 drawn = size if not other or track.hit == 0 else np.ones(3)
                 placed += instances(own[2], to_lev(at), np.ones(3) if other and track.hit != 0 else size, drawn, len(lists), reach, track.model or spec.model)
                 placed += wheels(mover, model_index, halves, to_lev(at), size, len(lists), reach, lev_unit)
+                gate = track.gates[0] if track.gates else None
+                if gate is not None and gate[0] == 0 and gate[1] and gate[3] is not None:
+                    for entry in placed:  # held from the start until a kart comes this near (mover_check.py)
+                        if entry['list'] == len(lists):
+                            entry['near'] = [int(gate[1] * lev_unit), [int(round(c)) for c in to_lev(gate[3])]]
                 lists.append(listed)
             continue
         standing = spec.model not in FLYING and not mover.get('on_ground')  # on_ground: its path is on the ground already, under its origin
