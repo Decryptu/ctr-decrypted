@@ -23,7 +23,7 @@ A reader builds a course object and calls `trackconv.build` (`mk64_convert.Cours
 | Wacky Races (PS1, Appaloosa) | 20 tracks (5 worlds × 4: `CC`, `CT`, `DR`, `DT`, `SH`) and one `_B` file per world | One `FIMW00.1` container per track (`<world>/<world>_T<n>.WMI`, 1.5–1.8 MB), a typed chunk table with no names; `.STR` files are streamed audio and video | None known |
 
 ### Mario Kart 64
-Converted: the 16 race courses ([TRACK-CONVERTER.md](TRACK-CONVERTER.md#mario-kart-64)). Its battle courses and what moves in it are on the roadmap.
+Converted: the 16 race courses with what moves in them ([TRACK-CONVERTER.md](TRACK-CONVERTER.md#mario-kart-64)), in the track catalogue. Its battle courses wait for custom battle arenas (`ROADMAP.md`).
 
 ### Diddy Kong Racing
 **Next.** 3D at kart scale, decompiled, but each course is built for a car, a hovercraft or a plane, and its level header says which. Only car courses convert to CTR: the hovercraft needs water to drive on and the plane needs open air. Checkpoints and AI nodes are objects in the course's object map, as are balloons (item boxes). The 4 courses only DKR DS has (`forward_meandering_mount`, `forward_splashdown_pass`, `forward_strangled_shrine`, `forward_thunder_cove`) need the DS asset bank reversed from nothing, so they come after the N64 courses, if at all.
