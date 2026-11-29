@@ -10,7 +10,7 @@ Open work only: what is in progress, what is planned, what may come, and what is
 
 ## Planned
 - Track converters for more games ([docs/TRACK-SOURCES.md](docs/TRACK-SOURCES.md)): Diddy Kong Racing's car courses, then one tile-map converter for Super Mario Kart and Super Circuit.
-- Mario Kart 64 courses ([TRACK-CONVERTER.md](docs/TRACK-CONVERTER.md#mario-kart-64)): Sherbet Land's ice as CTR ice, the four battle courses, and a release of the 16 race courses in the catalogue.
+- Custom battle arenas ([CUSTOM_TRACKS.md](docs/CUSTOM_TRACKS.md)): a package marked as an arena, listed and played from Battle (spawn points for four, weapon crates, no laps), which packages cannot be today. Then the converted arenas: Mario Kart 64's four battle courses and Mario Kart DS's six battle stages ([TRACK-CONVERTER.md](docs/TRACK-CONVERTER.md)).
 
 ## Maybe
 - Track converters for Star Wars Episode I: Racer (needs its tracks scaled to kart size), Wacky Races PS1 and the four Diddy Kong Racing DS courses (both formats undocumented) ([docs/TRACK-SOURCES.md](docs/TRACK-SOURCES.md)).

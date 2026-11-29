@@ -1548,7 +1548,7 @@ void NativeDev_RaceFrame(void)
 	{
 		dev->trace = fopen(dev->tracePath, "w");
 		if (dev->trace != NULL)
-			fprintf(dev->trace, "frame,fps60,level,lights,end,raceMS,x,y,z,angle,speed,air,kart,lap,reserves,anim,animFrame,gx,gy,gz,gvis,nav,navTarget,want,steer,vx,vy,vz,coll,timer,fireCap,cx,cy,cz,crx,cry,crz,turn,rotW,camSpeed,pcx,pcy,pcz,pcrx,pcry,pcrz,spin,wobble,lerpVel,rotPrevW,drift,clock,base,fire,kx,ky,kz,rollIn,roll,zoomOff,tilt\n");
+			fprintf(dev->trace, "frame,fps60,level,lights,end,raceMS,x,y,z,angle,speed,air,kart,lap,reserves,anim,animFrame,gx,gy,gz,gvis,nav,navTarget,want,steer,vx,vy,vz,coll,timer,fireCap,cx,cy,cz,crx,cry,crz,turn,rotW,camSpeed,pcx,pcy,pcz,pcrx,pcry,pcrz,spin,wobble,lerpVel,rotPrevW,drift,clock,base,fire,kx,ky,kz,rollIn,roll,zoomOff,tilt,terrain\n");
 	}
 
 	if (dev->trace != NULL)
@@ -1590,8 +1590,10 @@ void NativeDev_RaceFrame(void)
 		{
 			const double heading = d->angle * (6.283185307179586 / 4096.0);
 			const double forward = d->AxisAngle2_normalVec.x * sin(heading) + d->AxisAngle2_normalVec.z * cos(heading);
-			fprintf(dev->trace, ",%.2f\n", atan2(forward, d->AxisAngle2_normalVec.y) * (4096.0 / 6.283185307179586));
+			fprintf(dev->trace, ",%.2f", atan2(forward, d->AxisAngle2_normalVec.y) * (4096.0 / 6.283185307179586));
 		}
+		// The terrain the kart drives on (TerrainType: 6 is ice).
+		fprintf(dev->trace, ",%d\n", d->currentTerrain);
 	}
 	dev->raceFrame++;
 

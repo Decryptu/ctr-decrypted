@@ -58,6 +58,9 @@ COLLISION = {
     0x0a: ('col_fall', 'Asphalt', _FALL, False),
     0x0b: ('col_fall', 'Asphalt', _FALL, False),
     0x11: ('col_river', 'River Asphalt', _ROAD, True),
+    # no MKDS type: MK64's ice (mk64_convert.ICE). CTR's Icy Road, Polar Pass's road: its Ice has no grip at all,
+    # for patches, where Sherbet Land is ice all the way round
+    0x18: ('col_ice', 'Icy Road', _ROAD, True),
     'mud': ('col_soft', 'Mud', _ROAD, True),  # by variant: KCL_MUD
 }
 
@@ -99,7 +102,7 @@ FRUIT_PER_ROW, FRUIT_SPACING = 4, 230
 FRUIT_ROW_GAP = 13000  # along the route, from one row to the next
 FRUIT_CLEAR_OF_START = 800  # no row this close to the finish line, either side
 FRUIT_CLEAR_OF_CRATES = 500
-FRUIT_ROAD = {'col_road', 'col_boost', 'col_ramp'}
+FRUIT_ROAD = {'col_road', 'col_ice', 'col_boost', 'col_ramp'}
 # Flights (docs/TRACK-CONVERTER.md#flights). MKDS units, but speeds in LEV units a second.
 KCL_CANNON, KCL_LOOP = 0x0f, 0x13
 LOOP_ROAD = 0.7  # a loop's triangle facing up this much a kart drives on; steeper, it rides a flight
@@ -127,7 +130,7 @@ MAP_PIXEL_ASPECT = 1.5  # screen pixels across per pixel down for the same dista
 # UIMap::mode -> (x, z) of what is up on the map, as UI_Map_GetIconPos draws it
 MAP_UP = ((0, -1), (-1, 0), (0, 1), (1, 0))
 MAP_ICON_X, MAP_ICON_Y = 4, 2  # a kart icon's top left corner from the point it marks
-MAP_ROAD = {'col_road', 'col_boost', 'col_ramp', 'col_jump'}
+MAP_ROAD = {'col_road', 'col_ice', 'col_boost', 'col_ramp', 'col_jump'}
 MAP_CORRIDOR, MAP_TOO_MUCH = 1.1, 1.5  # of a route point's radius; of the corridor's area
 MAP_FILL, MAP_EDGE = (66, 66, 66, 255), (255, 255, 255, 255)  # lev_patch sets the fill to blend
 

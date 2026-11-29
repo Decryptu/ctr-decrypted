@@ -21,11 +21,12 @@ MK64_TO_WORLD = 1.5
 
 # SURFACE_TYPE (include/mk64.h) of a floor -> its KCL type. The rear tyres' drag (kart_attributes.c, D_800E28B0)
 # is 0 on road, about 0.3 on the dirt, sand and snow a course runs on, which MKDS's remakes made plain road, 0.28
-# on snow beside the road and 0.58 on what lies off it.
+# on snow beside the road and 0.58 on what lies off it. Its ice (Sherbet Land) grips less: CTR's Icy Road.
 ROAD, OFF_ROAD, WEAK_OFF_ROAD, WALL, FALL, BOOST_RAMP = 0x00, 0x03, 0x02, 0x08, 0x0a, 0x12
+ICE = 0x18  # no MKDS KCL type: trackconv gives it CTR's Icy Road
 SURFACES = {
     0x01: ROAD, 0x02: ROAD, 0x03: ROAD, 0x04: ROAD, 0x05: ROAD, 0x06: ROAD, 0x07: OFF_ROAD, 0x08: OFF_ROAD,
-    0x09: ROAD, 0x0a: OFF_ROAD, 0x0b: WEAK_OFF_ROAD, 0x0c: ROAD, 0x0d: OFF_ROAD, 0x0e: ROAD, 0x0f: ROAD,
+    0x09: ICE, 0x0a: OFF_ROAD, 0x0b: WEAK_OFF_ROAD, 0x0c: ROAD, 0x0d: OFF_ROAD, 0x0e: ROAD, 0x0f: ROAD,
     0x10: ROAD, 0x11: ROAD, 0xfc: BOOST_RAMP, 0xfd: FALL, 0xfe: BOOST_RAMP, 0xff: ROAD,
 }
 SURFACE_DEFAULT = 0xff  # -1 as the s8 the game stores: walls and guard rails
