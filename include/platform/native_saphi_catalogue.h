@@ -44,6 +44,7 @@ struct CustomSaphiRevision
        rows of such a track, so an installed copy from either source counts. */
     int decrypted;
     char packageUuid[37], pin[65], folder[129];
+    char game[49]; /* The catalogue's "game" of a converted track, else "". */
     unsigned int manifestBytes;
 };
 struct CustomSaphiCatalogue;

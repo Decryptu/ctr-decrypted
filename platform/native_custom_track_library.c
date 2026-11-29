@@ -136,6 +136,7 @@ static int library_valid(const struct CustomTrackLibraryEntry *entry)
         !memchr(entry->disabledReason, 0, sizeof entry->disabledReason) ||
         !memchr(entry->local.uuid, 0, sizeof entry->local.uuid) ||
         !memchr(entry->local.author, 0, sizeof entry->local.author) ||
+        !memchr(entry->local.game, 0, sizeof entry->local.game) ||
         (entry->local.arcade != 0 && entry->local.arcade != 1) ||
         (entry->local.timeTrial != 0 && entry->local.timeTrial != 1) ||
         !memchr(entry->local.arcadeReason, 0, sizeof entry->local.arcadeReason) ||
@@ -162,6 +163,7 @@ static void library_refresh(struct CustomTrackLibrary *library)
         if (library->modeFilter && !(entry->supportedModes & library->modeFilter)) continue;
         if (!library_contains(entry->title, library->query) &&
             !library_contains(entry->author, library->query) &&
+            !library_contains(entry->local.game, library->query) &&
             !library_contains(entry->version, library->query)) continue;
         library->visible[library->visibleCount] = i;
         if (!strcmp(entry->manifestSha256, library->rememberedPin))

@@ -453,6 +453,7 @@ class Course:
             self.add_egg()
         self.sea_colour = self.below_horizon = self.shortcut_opening = None
         self.credit = 'Nintendo, converted by Decrypt'
+        self.game = 'Mario Kart 64'
 
     def world(self, p):
         return np.array(p, float) * self.scale

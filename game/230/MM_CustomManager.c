@@ -490,7 +490,8 @@ static void MM_ConfigProc_CustomContent(struct RectMenu *menu, uint32_t *ot, str
                 if(r->trackID==s_saphiVersionTrack) visible[count++]=i;
                 continue;
             }
-            if (!(MM_CustomSearchMatch(r->title,s_saphiQuery) || MM_CustomSearchMatch(r->author,s_saphiQuery))) continue;
+            if (!(MM_CustomSearchMatch(r->title,s_saphiQuery) || MM_CustomSearchMatch(r->author,s_saphiQuery) ||
+                  MM_CustomSearchMatch(r->game,s_saphiQuery))) continue;
             size_t at=0;
             for(;at<count;at++) if(CustomSaphi_Row(s_saphiCatalogue,visible[at])->trackID==r->trackID) break;
             if(at==count) visible[count++]=i;
@@ -504,7 +505,7 @@ static void MM_ConfigProc_CustomContent(struct RectMenu *menu, uint32_t *ot, str
             const struct CustomTrackLibraryEntry *r = &s_contentLibrary.entries[i];
             /* A revision that failed its checks stays listed with its reason. */
             if ((r->installed || r->scanFailed) && (MM_CustomSearchMatch(r->title,s_saphiQuery) || MM_CustomSearchMatch(r->author,s_saphiQuery) ||
-                MM_CustomSearchMatch(r->version,s_saphiQuery)))
+                MM_CustomSearchMatch(r->local.game,s_saphiQuery) || MM_CustomSearchMatch(r->version,s_saphiQuery)))
             {
                 size_t at=0;
                 for(;at<count;at++) if(r->local.uuid[0] && !strcmp(r->local.uuid,s_contentLibrary.entries[visible[at]].local.uuid)) break;
@@ -625,10 +626,16 @@ static void MM_ConfigProc_CustomContent(struct RectMenu *menu, uint32_t *ot, str
     else if (source || installed)
     {
         const char *author = source ? source->author : installed->author[0] ? installed->author : installed->local.author;
+        /* A converted track shows the game it comes from instead: its title is
+           the track's own name, so this line tells two games' tracks apart. */
+        const char *game = source ? source->game : installed->local.game;
+        char from[64];
         const int off = owned && MM_Mods_IsOff(owned);
         MM_ModsPicture_Draw(source ? source->trackID : installed->local.trackID, installed ? installed->manifestSha256 : source->decrypted ? source->pin : "", ot);
+        if (game[0]) snprintf(from, sizeof from, "from %s", game);
         MM_Mods_DrawPanelHead(MODS_PANEL_SIDE_X, source ? source->title : installed->title,
-                              source ? source->version : installed->version, author, ot);
+                              source ? source->version : installed->version, game[0] ? NULL : author, ot);
+        if (game[0]) MM_CustomText_Draw(from, MODS_PANEL_X, MODS_PANEL_BY_Y, MODS_PANEL_W, 1, WHITE, ot);
         if (owned && s_modsActions != MODS_ACTIONS_CLOSED) MM_Mods_DrawActions(owned, NULL, ot);
         /* A failure takes the lines under the author, so its HTTP status shows;
            Up/Down clears it. */

@@ -53,8 +53,13 @@ int main(int argc,char **argv)
         CHECK(!strcmp(row->title,"Own Track") && row->decrypted && row->trackID<0 && row->current && row->modeTags==3);
         CHECK(!strcmp(row->pin,std::string(64,'a').c_str()) && row->manifestBytes==700 && !strcmp(row->folder,"own-track-c2a1f7f0"));
         CHECK(!fixtureRow->decrypted && !fixtureRow->packageUuid[0]);
+        CHECK(!row->game[0]);
     }
     CustomSaphi_Free(&c);
+    /* A converted track names the game it comes from, which the Mods panel shows. */
+    own["tracks"][0]["game"]="Mario Kart 64";
+    CHECK(parse(j,&c));CHECK(add(c,own));CHECK(!strcmp(CustomSaphi_Row(c,1)->game,"Mario Kart 64"));CustomSaphi_Free(&c);
+    own["tracks"][0].erase("game");
     /* Its package's picture is listed: fetched from its folder in the catalogue.
        A picture of another size is refused. */
     own["tracks"][0]["picture"]={{"bytes",9408},{"crc32",77}};

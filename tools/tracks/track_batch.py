@@ -38,8 +38,8 @@ def courses(game):
         return MKDS_COURSES, 'mkds_convert.py'
     sys.path.insert(0, HERE)
     import mk64_convert
-    # MKDS has a Rainbow Road and a Wario Stadium of its own, and names its remakes "N64 ..."
-    return {name: 'MK64 ' + spec.title for name, spec in mk64_convert.COURSES.items()}, 'mk64_convert.py'
+    # A title is the track's own name; the package names its game (package.build)
+    return {name: spec.title for name, spec in mk64_convert.COURSES.items()}, 'mk64_convert.py'
 
 
 def work_folder(game, course):

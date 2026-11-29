@@ -1,5 +1,5 @@
 """Write a custom track package (docs/CUSTOM_TRACKS.md section 3) from a LEV and VRM."""
-import hashlib, json, os, shutil, sys, uuid
+import hashlib, json, os, re, shutil, sys, uuid
 
 
 def canonical(manifest):
@@ -8,12 +8,22 @@ def canonical(manifest):
     return json.dumps(m, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
 
 
-def build(lev, vrm, title, key, version, store, author='Decrypt', picture=None):
-    """Install into <store>/<pin>/ and return the pin. picture: the Mods screen's, as bytes (track_picture)."""
+def track_key(key, title):
+    """The key Play Solo and seeds know a converted track by: its game's short name and its title,
+    "mk64-rainbow-road", so two games' tracks of one name stay two tracks."""
+    return key.split('/')[0] + '-' + re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')
+
+
+def build(lev, vrm, title, key, version, store, author='Decrypt', picture=None, game=None):
+    """Install into <store>/<pin>/ and return the pin. key: "<game short name>/<course>", which fixes the
+    package UUID. picture: the Mods screen's, as bytes (track_picture). game: the game a converted track
+    comes from ("Mario Kart 64"): the Mods screen shows it, as the title is the track's own name."""
     files = []
     blobs = {}
-    source = json.dumps({'schema_version': 1, 'provider': 'ctr-decrypted', 'author': author},
-                        separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+    source = {'schema_version': 1, 'provider': 'ctr-decrypted', 'author': author}
+    if game:
+        source.update(game=game, track_key=track_key(key, title))
+    source = json.dumps(source, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
     blobs['metadata/decrypted-source.json'] = source
     files.append({'role': 'presentation', 'path': 'metadata/decrypted-source.json',
                   'sha256': hashlib.sha256(source).hexdigest(), 'bytes': len(source)})

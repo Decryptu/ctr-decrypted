@@ -337,6 +337,7 @@ class Course:
         self.wall_models = WALL_MODELS
         self.below_horizon = BELOW_HORIZON.get(name) or self.sea_colour  # a course with a sea has water under the horizon
         self.credit = 'Nintendo, converted by Decrypt'
+        self.game = 'Mario Kart DS'
         # MKDS's own collision and the road built where it has a moving thing: what collision_check.py compares with
         self.source = mkdsmap.kcl(arc['course_collision.kcl']) + built_road(arc, self.nkm)
 

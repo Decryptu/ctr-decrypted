@@ -17,7 +17,8 @@ This then checks every folder (each listed file's size and SHA-256, the pin, no
 two tracks with one id) and writes:
 
 - index.json: what the Mods screen downloads first, one entry per track with
-  its folder, pin and LEV and VRM size and CRC32, so a client can fetch
+  its folder, pin and LEV and VRM size and CRC32 (and the game a converted
+  track comes from, which the Mods panel shows), so a client can fetch
   manifest.json, check it against the pin, then fetch the files it pins, and
   can tell the same track on Saphi; and its picture's size and CRC32 when the
   package has one, so the Mods screen can show it before the track is
@@ -86,6 +87,9 @@ def entry(tracks, folder):
     }
     if listing.get("saphi_track_id"):
         result["saphi_track_id"] = listing["saphi_track_id"]
+    source = os.path.join(path, "metadata", "decrypted-source.json")
+    if os.path.isfile(source) and load_json(source).get("game"):
+        result["game"] = load_json(source)["game"]
     for file in manifest["files"]:
         with open(os.path.join(path, file["path"]), "rb") as f:
             data = f.read()

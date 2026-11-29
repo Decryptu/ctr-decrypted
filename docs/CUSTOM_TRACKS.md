@@ -211,7 +211,7 @@ of mod follows it; a player who learned one tab knows them all.
 - The list box on the left (seven rows, a tag on the right), the panel on the
   right, and three footer lines, all in `game/230/MM_ModsPanel.c`. The panel:
   the picture (a track's 112x42, a racer's portrait) at the top left with the
-  name and version beside it, the author under it, then one info line (the
+  name and version beside it, the author (or a converted track's game) under it, then one info line (the
   modes a track races in, the racer a racer borrows, the size and source of a
   seed's track), a two-line state, and the Cross prompt at the bottom. The
   footer: a message, or the search, or the tab's other buttons; then Select
@@ -357,7 +357,12 @@ it. It works like the racer catalogue ([CUSTOM_RACERS.md](CUSTOM_RACERS.md)).
   Either source alone is a usable list: one being down hides only its tracks.
 - **Install.** `manifest.json` is checked against the pin in the index, then
   each file it lists goes through `CustomPackage_AcquireBuffers` like any other
-  package. The package's `metadata/decrypted-source.json` names the author.
+  package. The package's `metadata/decrypted-source.json` names the author;
+  a converted track's also names its `game`, which the Mods panel shows as
+  "from <game>" in place of the author (the index lists it too, for tracks
+  not installed, and R2 search matches it), and its `track_key`, the key
+  Play Solo and seeds use instead of one made from the title, so two games'
+  tracks of one name stay apart (`CustomPackage_StoreDescriptor`).
 - **The same track on both.** A catalogue track is Saphi's when its
   `saphi_track_id` names a listed track, or when a Saphi revision has the same
   LEV and VRM size and CRC32 (an upload of the same files needs no index

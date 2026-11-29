@@ -1762,7 +1762,7 @@ def build(course, a, work, source):
     print('winding', winding)
     if winding['flipped'] or winding['unmatched']:
         sys.exit('CrashTeamEditor turned drawn blocks over (they would vanish from the front)')
-    pin = package.build(patched, patched_vrm, a.title, source, a.version, a.store, course.credit, course.picture())
+    pin = package.build(patched, patched_vrm, a.title, source, a.version, a.store, course.credit, course.picture(), course.game)
     # a re-conversion replaces the revision this work folder installed last
     pin_file = os.path.join(work, 'pin.txt')
     old = open(pin_file).read().strip() if os.path.exists(pin_file) else ''

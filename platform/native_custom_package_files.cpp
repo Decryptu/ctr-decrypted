@@ -646,7 +646,8 @@ CustomPackageStoreEntry scan_entry(const std::string &prefix, const std::string 
         for (unsigned int i=0;i<entry.manifest.count;i++)
         {
             const auto &file=entry.manifest.files[i];
-            /* A Decrypted catalogue package only names its author. */
+            /* A Decrypted catalogue package names its author, and a converted
+               track the game it comes from. */
             if (!std::strcmp(file.role,"presentation") && !std::strcmp(file.path,"metadata/decrypted-source.json") && file.bytes<=4096)
             {
                 std::string bytes(file.bytes,'\0');
@@ -654,10 +655,16 @@ CustomPackageStoreEntry scan_entry(const std::string &prefix, const std::string 
                 try {
                     auto source=nlohmann::json::parse(bytes);
                     auto author=source.at("author").get<std::string>();
+                    auto printable=[](const std::string &s){return std::none_of(s.begin(),s.end(),[](unsigned char c){return c<32 || c==127;});};
                     if (source.at("provider")!="ctr-decrypted" || source.at("schema_version")!=1 ||
-                        author.size()>=sizeof entry.local.author ||
-                        std::any_of(author.begin(),author.end(),[](unsigned char c){return c<32 || c==127;})) continue;
+                        author.size()>=sizeof entry.local.author || !printable(author)) continue;
                     std::memcpy(entry.local.author,author.c_str(),author.size()+1);
+                    if (source.contains("game") && source["game"].is_string())
+                    {
+                        auto game=source["game"].get<std::string>();
+                        if (game.size()<sizeof entry.local.game && printable(game))
+                            std::memcpy(entry.local.game,game.c_str(),game.size()+1);
+                    }
                 } catch (const std::exception &) { /* Optional display metadata cannot grant admission. */ }
                 continue;
             }
@@ -954,14 +961,17 @@ extern "C" int CustomPackage_StoreDescriptor(const char *assets, const char *pin
         for (unsigned int i = 0; i < manifest.count && (!key || !*key); i++)
         {
             const auto &f = manifest.files[i];
+            /* A converted track names its own key, so two games' tracks of one
+               name ("Rainbow Road") stay two tracks. */
             if (std::strcmp(f.role, "presentation") || f.bytes > 4096 ||
                 (std::strcmp(f.path, "metadata/xdelta-source.json") &&
-                 std::strcmp(f.path, "metadata/seed-source.json"))) continue;
+                 std::strcmp(f.path, "metadata/seed-source.json") &&
+                 std::strcmp(f.path, "metadata/decrypted-source.json"))) continue;
             std::string bytes(f.bytes, '\0');
             if (!CustomPackage_CopyFile(owned, "presentation", bytes.data(), bytes.size(), nullptr)) continue;
             auto source = nlohmann::json::parse(bytes, nullptr, false);
             if (source.is_object() && source.contains("provider") && source["provider"].is_string() &&
-                (source["provider"] == "xdelta" || source["provider"] == "ctr-seed") &&
+                (source["provider"] == "xdelta" || source["provider"] == "ctr-seed" || source["provider"] == "ctr-decrypted") &&
                 source.contains("track_key") && source["track_key"].is_string())
                 trackKey = source["track_key"].get<std::string>();
         }

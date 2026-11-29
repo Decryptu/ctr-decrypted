@@ -253,6 +253,7 @@ extern "C" int CustomSaphi_AddDecrypted(CustomSaphiCatalogue *catalogue, const c
             source_text(track.at("author"), row.author);
             source_text(track.at("version"), row.version);
             source_text(track.at("folder"), row.folder);
+            if (track.contains("game")) source_text(track["game"], row.game);
             if (std::strspn(row.folder, "abcdefghijklmnopqrstuvwxyz0123456789-") != std::strlen(row.folder))
                 throw std::runtime_error("Invalid track folder");
             row.manifestBytes = source_integer(track.at("manifest_bytes"), 65536);

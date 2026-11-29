@@ -112,6 +112,9 @@ int CustomPackage_PollInboxInstall(int *result, char pin[65], char *error, size_
 struct CustomPackageLocalInfo
 {
     char uuid[37], author[129];
+    /* The game a converted track comes from (metadata/decrypted-source.json
+       "game"), "" for any other track. The Mods panel shows it. */
+    char game[49];
     int trackID, levID, vrmID;
     int scaID; /* Saphi media id of the pinned .sca, zero when the package has none. */
     int arcade; /* Owned structural prerequisites and supported lap storage. */
