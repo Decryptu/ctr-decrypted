@@ -7,7 +7,7 @@ what the game draws, its collision with each surface as the KCL type that means 
 the route, and the item boxes. Per-course facts (which display lists are drawn and how, which collide, the
 height under which Lakitu comes) are the game's own, from src/racing/render_courses.c in the decompilation.
 """
-import argparse, math, os, struct, sys
+import argparse, math, os, random, struct, sys
 from collections import namedtuple
 import numpy as np
 
@@ -151,11 +151,13 @@ ROCK_MOST_TICKS = 3600  # where one never falls off (it can bounce in place for 
 # Mario Raceway's and Royal Raceway's piranha plants (spawn_piranha_plants, render_actor_piranha_plant): a picture turned
 # to the camera, its texture one of nine frames (gTexturePiranhaPlant1-9, loaded into segment 3 after the trees), its
 # list drawing it with its own palette. Within 300 of a kart its timer runs from 0 to 60 and on from 6, a frame each 6
-# ticks to the last; here it bites all the time, that loop. It is solid (query_and_resolve_collision_player_actor, 5
-# wide), and a kart with a Star sends it away for good.
+# ticks to the last, and stays at 0 otherwise (the first frame): here a loop of its timer from 0 that a gate holds at
+# its start until a kart is within PIRANHA_NEAR. It is solid (query_and_resolve_collision_player_actor, 5 wide), and a
+# kart with a Star sends it away for good.
 PIRANHA_TEXTURES = [0x56408, 0x5662c, 0x5688c, 0x56ad0, 0x56cf0, 0x56ec8, 0x57084, 0x57288, 0x57590]  # in the shared texture block
 PIRANHA_TEXTURE_SIZE = 0x800
-PIRANHA_TICKS = [min(t // 6, 8) for t in range(6, 61)]  # the frame each tick of the biting loop
+PIRANHA_TICKS = [min(t // 6, 8) for t in range(0, 61)]  # the frame each tick of its timer
+PIRANHA_NEAR = 300.0
 PIRANHA_SIZE = 5.0
 
 # Moo Moo Farm's cows (render_cows): 37 pictures turned to the camera, which no kart touches, each one of five cows by
@@ -184,8 +186,29 @@ JUNGLE_TREES = {0: 0x06010cc0, 4: 0x06011dc8, 5: 0x06012ef0}
 JUNGLE_PALM, JUNGLE_PALM_ID = 0x060138d0, 6
 # Yoshi Valley's egg (update_actor_yoshi_egg): it circles EGG_RADIUS round a centre that far past its spawn, 0x5b of a
 # turn a tick (a lap in 12 seconds), lit (dl_16D70, as near karts draw it); a kart it touches is squished, and one with
-# a Star sends it bouncing. MK64 also spins it 3 degrees a tick about its height; here it faces along its circle.
+# a Star sends it bouncing. It spins EGG_SPIN degrees a tick about its height (eggRot): an animation of its model turning
+# a whole turn over EGG_SPIN_TICKS, which its keys play at its rate.
 EGG_AT, EGG_RADIUS, EGG_TURN, EGG_LIST, EGG_SIZE = (-2300, 0, 634), 70.0, 0x5b, 0x06016d70, 20.0
+EGG_SPIN, EGG_SPIN_TICKS = -3.0, 121  # an animation's loop is an odd number of ticks
+# Moo Moo Farm's moles (update_moles, func_80081AFC, func_80081924, render_object_moles). The holes are gMoleSpawns, in
+# three groups; while a player is in a group's stretch of the course, its moles (5, 8 and 8 at 100cc) each wait 5 to 34
+# ticks, then pick a free hole of the group at random: 9 under it, a mole rises 0.7 a tick to 9, stays 10 ticks, sinks
+# 1 a tick to 3, then leaps (3.6 up, 0.25 less a tick) while its picture runs frames 1 to 6, two ticks each, and goes.
+# It is a picture turned to the camera, MOLE_QUAD scaled MOLE_SCALE, its frames 32 by 64 (segment 6, MOLE_FRAMES,
+# palette MOLE_TLUT). A kart it touches tumbles, and flings it. Here each hole is a keyed mover: a gate holds it until a
+# kart is within MOLE_NEAR, then it waits as long as its group's moles leave it free on average and pops.
+MOLE_HOLES = [[(771, 20, -2022), (807, 15, -2063), (847, 18, -2040), (913, 14, -2054), (939, 21, -1997), (941, 17, -2024), (994, 17, -1994), (863, 22, -2010)],
+              [(1500, 2, 1140), (1510, 15, 1050), (1609, 21, 935), (1289, 3, 1269), (1468, 22, 1046), (1380, 12, 1154), (1297, 19, 1170), (1589, 11, 1004),
+               (1414, 3, 1185), (1405, 4, 1254), (1463, 8, 1118)],
+              [(701, 2, 1279), (811, 8, 1278), (791, 16, 1229), (876, 15, 1266), (984, 23, 1248), (891, 20, 1242), (920, 15, 1304), (823, 6, 1327),
+               (717, 8, 1239), (695, 19, 1176), (628, 8, 1191), (724, 4, 1339)]]
+MOLES = (5, 8, 8)  # out at once in each group (D_8018D1C8, D_8018D1D0, D_8018D1D8 at 100cc)
+MOLE_TLUT, MOLE_FRAMES, MOLE_FRAME_COUNT = 0xfc70, 0xfe70, 7
+MOLE_QUAD, MOLE_SCALE, MOLE_SIZE = 32.0, 0.15, 6.0  # half the quad's side (D_0D0062B0); boundingBoxSize
+MOLE_UNDER, MOLE_RISE, MOLE_TOP, MOLE_STAY, MOLE_SINK, MOLE_LOW = 9.0, 0.7, 9.0, 10, 1.0, 3.0
+MOLE_LEAP, MOLE_FALL, MOLE_FRAME_TICKS = 3.6, 0.25, 2
+MOLE_WAIT = (5, 34)
+MOLE_NEAR = 600.0
 COW_TEXTURES = [0x51c54, 0x51fd8, 0x5232c, 0x526b8, 0x52a20, 0x52d3c, 0x5300c, 0x532f8, 0x5363c, 0x53950]  # in the shared texture block
 
 
@@ -422,6 +445,7 @@ class Course:
             self.add_piranhas()
         if spec.cows:
             self.add_cows()
+            self.add_moles()
         if name in SIGNS:
             self.add_signs()
         if name == 'yoshi_valley':
@@ -665,19 +689,25 @@ class Course:
             rsp = mk64.RSP()
             rsp.state = dict(rsp.state, tmem={0: (first + PIRANHA_TEXTURE_SIZE * f, mk64.FMT_CI, 1, 1)})  # the render function's gDPLoadTextureBlock
             frames.append(self.actor_model([address], 1.0, rsp))
-        key = ('piranha_plant', False, mkds_movers.TIMED)
+        key = ('piranha_plant', False, None)
         mats, tris = frames[0]
         self.mover_models[key] = (mats, tris)
-        self.mover_patterns[key] = (FramePattern({m.name: [model[0][i].tex for model in frames] for i, m in enumerate(mats)}), PIRANHA_TICKS)
+        self.mover_patterns[key] = (FramePattern({m.name: [model[0][i].tex for model in frames] for i, m in enumerate(mats)}), None)  # a frame a key
         tall = max(v[0][1] for _, t in tris for v in t)
         seg6 = self.data.seg[mk64.SEG6]
+        cells = self.ground_cells()
         size = PIRANHA_SIZE * self.scale
         for i in range(64):
             x, y, z, _ = struct.unpack_from('>3hH', seg6, spawns + 8 * i)
             if x == -0x8000:
                 break
-            self.movers.append({'key': key, 'spec': mkds_movers.Mover('piranha_plant', (mkds_movers.STILL,), 0, flags=mkds_movers.SOLID),
-                                'pos': self.world((x, y, z)), 'rot': (0.0, 0.0, 0.0), 'size': np.ones(3), 'path': None, 'settings': [0] * 8,
+            pos = self.world((x, y, z))
+            found = ground_under(pos[0], pos[2], pos[1] + FOLIAGE_ABOVE_GROUND, cells.get((int(pos[0] // 256), int(pos[2] // 256)), ()))
+            if found is not None:
+                pos[1] = found[0]
+            track = mkds_motion.Track([pos] * len(PIRANHA_TICKS), gates=[(0, PIRANHA_NEAR * self.scale, 0, pos)], pattern=PIRANHA_TICKS)
+            self.movers.append({'key': key, 'spec': mkds_movers.Mover('piranha_plant', (mkds_movers.KEYS, None), 0, flags=mkds_movers.SOLID),
+                                'pos': pos, 'rot': (0.0, 0.0, 0.0), 'size': np.ones(3), 'path': None, 'settings': [0] * 8, 'tracks': [track],
                                 'over': 0.0, 'id': None, 'struck': mkds_movers.KNOCK_GONE, 'hit': (size, tall / 2, size)})
 
     def add_cows(self):
@@ -761,9 +791,11 @@ class Course:
                     self.triangles.append((mi, [(pos + rotate_y(self.world(p), turn), (st[0] / 32 * ks, st[1] / 32 * kt), c[:3], None) for p, st, c, _ in vs]))
 
     def add_egg(self):
-        """Yoshi Valley's egg (EGG_AT): a tick at a time round its circle, as keys facing the way it goes."""
+        """Yoshi Valley's egg (EGG_AT): a tick at a time round its circle, as keys, spinning as it goes."""
         key = ('yoshi_egg', False, None)
-        self.mover_models[key] = self.actor_model([EGG_LIST], 1.0, lit_rsp())  # render_actor_yoshi_egg sets G_LIGHTING
+        mats, tris = self.actor_model([EGG_LIST], 1.0, lit_rsp())  # render_actor_yoshi_egg sets G_LIGHTING
+        turns = [360.0 * 2 * k / EGG_SPIN_TICKS * np.sign(EGG_SPIN) for k in range((EGG_SPIN_TICKS + 1) // 2)]  # a frame every other tick
+        self.mover_models[key] = (mats, [(mi, [(*v[:4], np.array([rotate_y(v[0], a) for a in turns])) for v in tri]) for mi, tri in tris])
         centre = np.array(EGG_AT, float) + (0.0, 0.0, EGG_RADIUS)
         ticks = []
         for t in range(0x10000 // EGG_TURN + 1):
@@ -771,9 +803,10 @@ class Course:
             ticks.append(self.world(centre + (math.sin(a) * EGG_RADIUS, 0.0, math.cos(a) * EGG_RADIUS)))
         tall = max(v[0][1] for _, t in self.mover_models[key][1] for v in t)
         size = EGG_SIZE * self.scale
-        self.movers.append({'key': key, 'spec': mkds_movers.Mover('yoshi_egg', (mkds_movers.KEYS, None), mkds_movers.SQUISH, flags=mkds_movers.FACE_PATH),
+        spin = [(t * abs(EGG_SPIN) / 360.0) % 1.0 for t in range(len(ticks))]  # how far through its turning, a tick
+        self.movers.append({'key': key, 'spec': mkds_movers.Mover('yoshi_egg', (mkds_movers.KEYS, None), mkds_movers.SQUISH),
                             'pos': ticks[0], 'rot': (0.0, 0.0, 0.0), 'size': np.ones(3), 'path': None, 'settings': [0] * 8, 'over': 0.0,
-                            'id': None, 'tracks': [mkds_motion.Track(ticks)], 'struck': mkds_movers.BOUNCE, 'hit': (size, tall / 2, size)})
+                            'id': None, 'tracks': [mkds_motion.Track(ticks, anim=spin)], 'struck': mkds_movers.BOUNCE, 'hit': (size, tall / 2, size)})
 
     def add_crossings(self):
         """Kalimari Desert's crossing signals (CROSSING_SIGNALS), their lamps keyed to where the trains run: the
@@ -822,6 +855,58 @@ class Course:
                 self.movers.append({'key': key, 'spec': mkds_movers.Mover(key[0], (mkds_movers.KEYS, None), 0), 'pos': place,
                                     'rot': (0.0, float(turn), 0.0), 'size': np.ones(3), 'path': None, 'settings': [0] * 8, 'over': 0.0,
                                     'id': None, 'tracks': [mkds_motion.Track(ticks)]})
+
+    def add_moles(self):
+        """Moo Moo Farm's moles (MOLE_HOLES): a keyed picture at each hole, its frames a texture pattern."""
+        seg6 = self.data.seg[mk64.SEG6]
+        palette = mk64.rgba16(bytes(seg6[MOLE_TLUT:MOLE_TLUT + 512]))
+        m = Material()
+        m.name, m.pal, m.tex0 = 'mole', None, self.textures
+        names = []
+        for f in range(MOLE_FRAME_COUNT):
+            at = MOLE_FRAMES + 0x800 * f
+            names.append(f'mole{f}')
+            self.textures.images[names[-1]] = mk64.decode_texture(bytes(seg6[at:at + 0x800]), mk64.FMT_CI, 1, 32, 64, palette)
+        m.tex, m.width, m.height = names[0], 32, 64
+        m.texmtx, m.teximage = (1.0, 1.0, 0.0, 0.0), (1 << 16) | (1 << 18)  # S repeats mirrored: the frame is half a mole
+        m.polygon_attr = (31 << 16) | (1 << 6)
+        h = MOLE_QUAD * MOLE_SCALE * self.scale
+        quad = [((-h, -h, 0.0), (0.0, 64.0)), ((h, -h, 0.0), (64.0, 64.0)), ((h, h, 0.0), (64.0, 0.0)), ((-h, h, 0.0), (0.0, 0.0))]
+        white = (255.0, 255.0, 255.0)
+        tris = [(0, [(*quad[i], white, None) for i in (0, 1, 2)]), (0, [(*quad[i], white, None) for i in (0, 2, 3)])]
+        key = ('mole', False, None)
+        self.mover_models[key] = ([m], tris)
+        self.mover_patterns[key] = (FramePattern({'mole': names}), None)  # a frame a key
+        # a pop, a tick at a time: how far over its origin, and its frame
+        pop, offset = [], 0.0
+        while offset < MOLE_TOP:
+            offset = min(offset + MOLE_RISE, MOLE_TOP)
+            pop.append((offset, 0))
+        pop += [(offset, 0)] * MOLE_STAY
+        while offset > MOLE_LOW:
+            offset = max(offset - MOLE_SINK, MOLE_LOW)
+            pop.append((offset, 0))
+        speed, tick = MOLE_LEAP, 0
+        while True:
+            speed -= MOLE_FALL
+            offset += speed
+            if offset <= 0:
+                break
+            pop.append((offset, min(1 + tick // MOLE_FRAME_TICKS, MOLE_FRAME_COUNT - 1)))
+            tick += 1
+        rng = random.Random(64)
+        size = MOLE_SIZE * self.scale
+        for holes, out in zip(MOLE_HOLES, MOLES):
+            cycle = (sum(MOLE_WAIT) / 2 + len(pop)) * len(holes) / out  # a mole leaves each hole free this long on average
+            for hole in holes:
+                origin = self.world(np.array(hole, float) - (0.0, MOLE_UNDER, 0.0))
+                wait = max(MOLE_WAIT[0], int(round(rng.uniform(0.5, 1.5) * (cycle - len(pop)))))
+                ticks = [None] * wait + [origin + (0.0, o * self.scale, 0.0) for o, _ in pop]
+                frames = [0] * wait + [f for _, f in pop]
+                track = mkds_motion.Track(ticks, gates=[(0, MOLE_NEAR * self.scale, 0, origin)], pattern=frames)
+                self.movers.append({'key': key, 'spec': mkds_movers.Mover('mole', (mkds_movers.KEYS, None), mkds_movers.BLAST), 'pos': origin,
+                                    'rot': (0.0, 0.0, 0.0), 'size': np.ones(3), 'path': None, 'settings': [0] * 8, 'tracks': [track],
+                                    'over': 0.0, 'id': None, 'struck': mkds_movers.TOUCHED, 'hit': (size, size, size)})
 
     def add_ferry(self):
         """D.K.'s Jungle Parkway's paddle boat, run update by update as update_vehicle_paddle_boats runs it, its places

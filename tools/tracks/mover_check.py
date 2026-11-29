@@ -47,7 +47,8 @@ def main():
                     seen[int(parts[0])].add(tuple(parts[1:-1]))
                     steps[int(parts[0])].add(parts[-1])
     # a STILL mover (mkds_movers: a piranha plant, a snowman, a bumper) stays put by design
-    still = sorted(i for i, poses in seen.items() if len(poses) < 2 and next(iter(poses))[0] != str(STILL))
+    # and one whose texture pattern changes runs where it stands (MK64's piranha plants)
+    still = sorted(i for i, poses in seen.items() if len(poses) < 2 and len(steps[i]) < 2 and next(iter(poses))[0] != str(STILL))
     missing = wanted - len(seen)
     print(f'movers: {wanted} placed, {len(seen)} ran, {unborn} found no thread, {len(still)} never moved {still[:12]}, {hits} hit a kart')
     print(f'texture patterns: {sum(len(s) > 1 for s in steps.values())} movers changed theirs')
