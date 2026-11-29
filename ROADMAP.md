@@ -10,7 +10,7 @@ Open work only: what is in progress, what is planned, what may come, and what is
 
 ## Planned
 - Track converters for more games ([docs/TRACK-SOURCES.md](docs/TRACK-SOURCES.md)): Diddy Kong Racing's car courses, then one tile-map converter for Super Mario Kart and Super Circuit.
-- Mario Kart 64 courses ([TRACK-CONVERTER.md](docs/TRACK-CONVERTER.md#mario-kart-64)): what moves (Toad's Turnpike's traffic, Kalimari Desert's train, D.K.'s Jungle Parkway's boat, Choco Mountain's rocks, piranha plants, Moo Moo Farm's cows and moles), Koopa Troopa Beach's and D.K.'s Jungle Parkway's palm trees, the Mario and Wario signs, Sherbet Land's ice as CTR ice, the four battle courses, and a release of the 16 race courses in the catalogue.
+- Mario Kart 64 courses ([TRACK-CONVERTER.md](docs/TRACK-CONVERTER.md#mario-kart-64)): Moo Moo Farm's moles, Yoshi Valley's egg spinning about its height as it goes round (keys that carry a turn), the piranha plants biting only within 300 of a kart (a texture pattern a kart's nearness starts), Sherbet Land's ice as CTR ice, the four battle courses, and a release of the 16 race courses in the catalogue.
 
 ## Maybe
 - Track converters for Star Wars Episode I: Racer (needs its tracks scaled to kart size), Wacky Races PS1 and the four Diddy Kong Racing DS courses (both formats undocumented) ([docs/TRACK-SOURCES.md](docs/TRACK-SOURCES.md)).

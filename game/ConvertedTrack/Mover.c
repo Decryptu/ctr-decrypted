@@ -116,6 +116,8 @@ enum
 	MOVER_TICK_MS_X3 = 50, // three ticks of the game's objects
 	MOVER_PIECE_WHEEL = 2,  // InstDef _pad_scale: a piece that turns about its own x too, a tyre
 	MOVER_WHEEL_TURN = 5760, // 4096ths of a turn a second: MKDS's 0x600 of 65536 a tick
+	MOVER_PIECE_TURNS = 16, // _pad_scale this far from 0 or further: a wheel turning at its own rate,
+	MOVER_PIECE_TURN_UNIT = 4, // _pad_scale times this many 4096ths of a turn a second (MK64's)
 };
 
 struct ConvertedMover
@@ -481,10 +483,10 @@ static void Mover_FollowPath(struct Instance *inst, struct ConvertedMover *mover
 }
 
 // A model too big for one instance is in pieces (tools/tracks/mkds_movers.py, build_model),
-// an instance each on the same list. InstDef _pad_scale is 1 on every piece but the first,
+// an instance each on the same list. InstDef _pad_scale is not 0 on every piece but the first,
 // which alone has a thread: it moves, tests karts and carries them, and puts the others
 // where they are drawn. InstDef rot is where a piece is from the object's origin, in its
-// own axes.
+// own axes. A wheel (MOVER_PIECE_WHEEL, or MOVER_PIECE_TURNS on) turns about its own x too.
 
 // A mover's polygons go into the frame's ordering table each at its own depth
 // (RenderBucket_SpreadsOverOT), the middle of the polygon, and a kart, which does
@@ -598,13 +600,16 @@ static void Mover_Place(struct ConvertedMover *mover, struct Instance *inst, s32
 	{
 		struct Instance *piece = entry->inst;
 
-		if (piece->instDef->_pad_scale == MOVER_PIECE_WHEEL)
+		const s32 kind = piece->instDef->_pad_scale;
+
+		if ((kind == MOVER_PIECE_WHEEL) || (kind >= MOVER_PIECE_TURNS) || (kind <= -MOVER_PIECE_TURNS))
 		{
-			// a vehicle's tyre turns about its axle as the vehicle goes, at one rate
-			const u32 ms = mover->timeMS;
+			// a vehicle's wheel turns about its axle as the vehicle goes, at one rate
+			const s32 ms = (s32)mover->timeMS;
+			const s32 rate = (kind == MOVER_PIECE_WHEEL) ? MOVER_WHEEL_TURN : kind * MOVER_PIECE_TURN_UNIT;
 			s32 wheel[3][3], turn[3][3];
 
-			Mover_AxisTurn(turn, 0, (s32)(((ms / 1000) * MOVER_WHEEL_TURN + (ms % 1000) * MOVER_WHEEL_TURN / 1000) & 0xfff));
+			Mover_AxisTurn(turn, 0, (s32)(((ms / 1000) * rate + (ms % 1000) * rate / 1000) & 0xfff));
 			Mover_Multiply(wheel, m, turn);
 			Mover_Store(piece, wheel);
 		}
@@ -2247,7 +2252,7 @@ static void Mover_Log(const struct ConvertedMover *mover, const struct Instance 
 			{
 				fprintf(file, " %d", inst->matrix.m[i / 3][i % 3]);
 			}
-			fprintf(file, " %d %d %u\n", inst->scale.y, inst->animFrame, mover->patternStep); // an animated model that stays put moves too; last, its texture pattern's step
+			fprintf(file, " %d %d %d %u\n", inst->scale.y, inst->animFrame, (inst->flags & HIDE_MODEL) != 0, mover->patternStep); // an animated model that stays put moves too, and one that shows and hides; last, its texture pattern's step
 			fclose(file);
 		}
 	}

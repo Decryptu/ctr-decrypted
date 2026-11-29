@@ -28,6 +28,7 @@ UV_SLACK = 0.03  # of a texture: corners a hair past its edge are on it, not on 
 MAX_MODEL_SCALE = 0x7fff
 STACK_SLOT = 0x57  # a vertex's scratch slot, as retail models write it: lower ones overlap the colours
 MAX_LAYOUTS = 511
+MOST_ACROSS = 8  # pieces along a model's longest side for its texture layouts, before a piece's last ones share the nearest
 MAX_TILES = 4  # of a repeating texture, each way, in a model's image
 # Blend mode 3 in a layout's page: the instance renderer draws its polygons solid. No mover texel sets the
 # PS1's blend bit, so another mode blends nothing, and the renderer gives each of its polygons a draw of
@@ -165,6 +166,7 @@ BULLET_REACTS = 0x1a2
 BURNER_ON_PATH = Mover('mkd_ef_burner', (PATH, BACK_AND_FORTH), None, PATH_UNITS, setting=3)  # sweeps along its path, always lit
 TYRED = {'car_a', 'bus_a', 'truck_a'}
 WHEEL = 2  # an instance's drawn_only: a piece that turns about its own x as well, a vehicle's tyre (Mover.c)
+TURNS_FROM, TURN_UNIT = 16, 4  # Mover.c's MOVER_PIECE_TURNS, MOVER_PIECE_TURN_UNIT: a wheel at its own rate, drawn_only times TURN_UNIT 4096ths of a turn a second
 FIRE_PLANT_HEAD = Mover('PakkunZHead', (TURNS, 'fire_plant_head', 1, 0))  # turns to a path, nods
 AT_ORIGIN = {'PakkunZHead', 'PakkunMouth'}  # TURNS: its origin, not its lowest point, is so far over the ground (MKDS 0x2098b68)
 FIRE_PLANT_MOUTH = FIRE_PLANT_HEAD._replace(model='PakkunMouth', kind=(TURNS, 'fire_plant_mouth', 1, 0))  # with it, and opens to fire
@@ -405,18 +407,26 @@ def fit_tiles(triangles, materials):
     return out
 
 
-def chunks(triangles, lev_per_unit):
+class LayoutsFull(Exception):
+    """A piece needs more texture layouts than its commands can name (MAX_LAYOUTS)."""
+
+
+def chunks(triangles, lev_per_unit, across=1):
     """A model too big for one instance, in pieces of it: the game holds a model's scale in 16 bits and
     multiplies it by the instance's, so a model over PIECE_MOST level units is drawn squashed, or not at
     all. (Retail draws a model near the camera four times larger, which no piece could take; the renderer
-    keeps movers at their size, RenderBucket_NearScale.) -> lists of triangles, one per piece; one list
-    when it fits."""
+    keeps movers at their size, RenderBucket_NearScale.) across: at least this many pieces along its longest
+    side, for one whose triangles need more texture layouts than one piece names. -> lists of triangles,
+    one per piece; one list when it fits."""
     points = np.array([v[0] for _, tri in triangles for v in tri], float) * lev_per_unit
-    if np.ptp(points, axis=0).max() <= PIECE_MOST:
+    if np.ptp(points, axis=0).max() <= PIECE_MOST and across == 1:
         return [triangles]
     unit = lev_per_unit
     low, extent = points.min(0), np.ptp(points, axis=0)
-    cell = extent / np.maximum(np.ceil(extent / PIECE_CELL), 1) + 1e-6  # as few pieces as fit, of one size each way
+    counts = np.maximum(np.ceil(extent / PIECE_CELL), 1)
+    longest = int(np.argmax(extent))
+    counts[longest] = max(counts[longest], across)
+    cell = extent / counts + 1e-6  # as few pieces as fit, of one size each way
     cut = cut_at_cells(triangles, low / unit, cell / unit)
     cells = {}
     for mi, tri in cut:
@@ -448,82 +458,90 @@ def build_model(name, triangles, materials, lev_per_unit, mirror=False, billboar
     points =np.array([v[0] for _, tri in triangles for v in tri], float) * lev_per_unit
     low, high = points.min(0), points.max(0)
     extent = np.maximum(high - low, 1.0)
-    pieces = [triangles] if billboard else chunks(triangles, lev_per_unit)
-    if animated and len(pieces) > 1:
-        raise ValueError(f'mover model {name}: an animated model must fit one piece')
-    turn = (0, 1, 2) if mirror else (0, 2, 1)  # the game's front faces wind the other way round
+    def assemble(pieces, crowd):
+        """The pieces built. crowd: a piece needing more texture layouts than MAX_LAYOUTS raises LayoutsFull;
+        else the rest share the nearest."""
+        if animated and len(pieces) > 1:
+            raise ValueError(f'mover model {name}: an animated model must fit one piece')
+        turn = (0, 1, 2) if mirror else (0, 2, 1)  # the game's front faces wind the other way round
 
-    def folded_uv(mi, tri):
-        material = materials[mi]
-        sx, sy, tx, ty = material.texmtx
-        uv = np.array([tri[c][1] for c in turn], float) * (sx, sy) / (max(material.width, 1), max(material.height, 1)) - (tx, ty)  # its offset is in whole textures
-        repeats, flips = ((material.teximage >> 16) & 1, (material.teximage >> 17) & 1), ((material.teximage >> 18) & 1, (material.teximage >> 19) & 1)
-        return np.stack([fold(uv[:, axis], repeats[axis], flips[axis]) for axis in (0, 1)], 1)
+        def folded_uv(mi, tri):
+            material = materials[mi]
+            sx, sy, tx, ty = material.texmtx
+            uv = np.array([tri[c][1] for c in turn], float) * (sx, sy) / (max(material.width, 1), max(material.height, 1)) - (tx, ty)  # its offset is in whole textures
+            repeats, flips = ((material.teximage >> 16) & 1, (material.teximage >> 17) & 1), ((material.teximage >> 18) & 1, (material.teximage >> 19) & 1)
+            return np.stack([fold(uv[:, axis], repeats[axis], flips[axis]) for axis in (0, 1)], 1)
 
-    every = [t for piece in pieces for t in piece]
-    used = sorted({mi for mi, _ in every})
-    tiles = {mi: [1, 1] for mi in used}
-    for mi, tri in every:
-        uv = folded_uv(mi, tri)
-        for axis in (0, 1):
-            tiles[mi][axis] = min(max(tiles[mi][axis], math.ceil(uv[:, axis].max() - UV_SLACK)), MAX_TILES)
-    def fitted(mi):
-        material = materials[mi]
-        whole = composite_image if composite is not None else tiled(
-            image_of(material), tiles[mi], ((material.teximage >> 18) & 1, (material.teximage >> 19) & 1))
-        return whole[::math.ceil(whole.shape[0] / MAX_HEIGHT), ::math.ceil(whole.shape[1] / MAX_WIDTH)]
+        every = [t for piece in pieces for t in piece]
+        used = sorted({mi for mi, _ in every})
+        tiles = {mi: [1, 1] for mi in used}
+        for mi, tri in every:
+            uv = folded_uv(mi, tri)
+            for axis in (0, 1):
+                tiles[mi][axis] = min(max(tiles[mi][axis], math.ceil(uv[:, axis].max() - UV_SLACK)), MAX_TILES)
+        def fitted(mi):
+            material = materials[mi]
+            whole = composite_image if composite is not None else tiled(
+                image_of(material), tiles[mi], ((material.teximage >> 18) & 1, (material.teximage >> 19) & 1))
+            return whole[::math.ceil(whole.shape[0] / MAX_HEIGHT), ::math.ceil(whole.shape[1] / MAX_WIDTH)]
 
-    images = {mi: fitted(mi) for mi in used}
-    steps = None
-    if pattern is not None:
-        # a step is one set of textures it shows, each maybe mirrored: those of the frames its loop
-        # shows, or of every frame for keys
-        texture_pattern, frames = pattern
-        frames = [f if isinstance(f, tuple) else (f, False) for f in frames] if frames is not None else None
-        shown = sorted(set(frames)) if frames is not None else [(f, False) for f in range(texture_pattern.frames)]
-        sets = [(tuple(texture_pattern.at(materials[mi].name, f) for mi in used), mirrored) for f, mirrored in shown]
-        order = sets if frames is None else list(dict.fromkeys(sets))
-        step_of = {f: order.index(t) for f, t in zip(shown, sets)}
-        steps = {'ticks': [step_of[f] for f in frames] if frames is not None else [], 'images': []}
-        rest = [(materials[mi].tex, materials[mi].pal) for mi in used]
-        for chosen, mirrored in order:
-            step_images = {}
-            for mi, names in zip(used, chosen):
-                if names is None and not mirrored:
-                    step_images[mi] = images[mi]
-                    continue
-                if names is not None:
-                    materials[mi].tex, materials[mi].pal = names
-                step_images[mi] = fitted(mi)[:, ::-1] if mirrored else fitted(mi)
-                materials[mi].tex, materials[mi].pal = rest[used.index(mi)]
-                if step_images[mi].shape != images[mi].shape:
-                    raise ValueError(f'mover model {name}: a pattern texture is not the size of the one it stands for')
-            steps['images'].append(step_images)
-        for mi, (tex, pal) in zip(used, rest):
-            materials[mi].tex, materials[mi].pal = tex, pal
+        images = {mi: fitted(mi) for mi in used}
+        steps = None
+        if pattern is not None:
+            # a step is one set of textures it shows, each maybe mirrored: those of the frames its loop
+            # shows, or of every frame for keys
+            texture_pattern, frames = pattern
+            frames = [f if isinstance(f, tuple) else (f, False) for f in frames] if frames is not None else None
+            shown = sorted(set(frames)) if frames is not None else [(f, False) for f in range(texture_pattern.frames)]
+            sets = [(tuple(texture_pattern.at(materials[mi].name, f) for mi in used), mirrored) for f, mirrored in shown]
+            order = sets if frames is None else list(dict.fromkeys(sets))
+            step_of = {f: order.index(t) for f, t in zip(shown, sets)}
+            steps = {'ticks': [step_of[f] for f in frames] if frames is not None else [], 'images': []}
+            rest = [(materials[mi].tex, materials[mi].pal) for mi in used]
+            for chosen, mirrored in order:
+                step_images = {}
+                for mi, names in zip(used, chosen):
+                    if names is None and not mirrored:
+                        step_images[mi] = images[mi]
+                        continue
+                    if names is not None:
+                        materials[mi].tex, materials[mi].pal = names
+                    step_images[mi] = fitted(mi)[:, ::-1] if mirrored else fitted(mi)
+                    materials[mi].tex, materials[mi].pal = rest[used.index(mi)]
+                    if step_images[mi].shape != images[mi].shape:
+                        raise ValueError(f'mover model {name}: a pattern texture is not the size of the one it stands for')
+                steps['images'].append(step_images)
+            for mi, (tex, pal) in zip(used, rest):
+                materials[mi].tex, materials[mi].pal = tex, pal
 
-    built, step = [], None
-    if len(pieces) > 1:
-        # The pieces share one grid, a whole number of level units a step each way, with their origins on
-        # it: a corner two pieces share is then the same point in both. Each on a grid of its own, they
-        # rounded it apart by up to half a step, and the course showed through the seams.
-        sides = [np.ptp(np.array([v[0] for _, tri in piece for v in tri], float) * lev_per_unit, axis=0) for piece in pieces]
-        step = np.maximum(np.ceil(np.max(sides, axis=0) / (255 - 2)), 1)
-        anchor = np.floor(low)
-    for piece in pieces:
-        piece_points = np.array([v[0] for _, tri in piece for v in tri], float) * lev_per_unit
-        if step is None:
-            centre = np.zeros(3)
-        else:
-            centre = anchor + np.round(((piece_points.min(0) + piece_points.max(0)) / 2 - anchor) / step) * step
-        frames = None
-        if animated:
-            frames = np.array([v[4] for _, tri in piece for v in tri], float).transpose(1, 0, 2) * lev_per_unit - centre
-        built.append((_piece_model(name, piece, piece_points - centre, materials, images, tiles, turn, billboard, folded_uv, step, frames, steps), centre))
-    return [(model, centre, up) for (model, up), centre in built], extent / 2, (low + high) / 2, low
+        built, step = [], None
+        if len(pieces) > 1:
+            # The pieces share one grid, a whole number of level units a step each way, with their origins on
+            # it: a corner two pieces share is then the same point in both. Each on a grid of its own, they
+            # rounded it apart by up to half a step, and the course showed through the seams.
+            sides = [np.ptp(np.array([v[0] for _, tri in piece for v in tri], float) * lev_per_unit, axis=0) for piece in pieces]
+            step = np.maximum(np.ceil(np.max(sides, axis=0) / (255 - 2)), 1)
+            anchor = np.floor(low)
+        for piece in pieces:
+            piece_points = np.array([v[0] for _, tri in piece for v in tri], float) * lev_per_unit
+            if step is None:
+                centre = np.zeros(3)
+            else:
+                centre = anchor + np.round(((piece_points.min(0) + piece_points.max(0)) / 2 - anchor) / step) * step
+            frames = None
+            if animated:
+                frames = np.array([v[4] for _, tri in piece for v in tri], float).transpose(1, 0, 2) * lev_per_unit - centre
+            built.append((_piece_model(name, piece, piece_points - centre, materials, images, tiles, turn, billboard, folded_uv, step, frames, steps, crowd), centre))
+        return [(model, centre, up) for (model, up), centre in built], extent / 2, (low + high) / 2, low
+
+    for across in range(1, MOST_ACROSS + 1):
+        try:
+            return assemble([triangles] if billboard else chunks(triangles, lev_per_unit, across), across < MOST_ACROSS and not billboard and not animated)
+        except LayoutsFull:
+            pass  # cut finer along its longest side
 
 
-def _piece_model(name, triangles, points, materials, images, tiles, turn, billboard, folded_uv, step=None, frames=None, steps=None):
+def _piece_model(name, triangles, points, materials, images, tiles, turn, billboard, folded_uv, step=None, frames=None, steps=None, crowd=False):
     """One instance's model. points: its vertices in level units from its own origin. step: the level units
     a stored step is each way, whole numbers its origin is a multiple of (build_model); None fits the piece.
     frames: an animation's frames, each its vertices as points are (animate). steps: a texture pattern's
@@ -577,6 +595,8 @@ def _piece_model(name, triangles, points, materials, images, tiles, turn, billbo
         key = (mi, *texels.ravel().tolist())
         if key not in layouts:
             if len(layouts) == MAX_LAYOUTS:
+                if crowd:
+                    raise LayoutsFull()
                 if not crowded:
                     print(f'mover model {name}: over {MAX_LAYOUTS} texture layouts, the rest share the nearest')
                     crowded.append(1)
@@ -754,6 +774,20 @@ def instances(pieces, pos, size, scale_up_size, listed, reach, name, rot=None):
     return out
 
 
+def wheels(mover, model_index, halves, at, size, listed, reach, lev_unit):
+    """Instances of the wheels another game's converter gives a mover, each (model key, where its axle is from the
+    mover's origin in world units, 4096ths of a turn a second about its x, positive carrying its top along +z)."""
+    out = []
+    for key, offset, rate in mover.get('wheels', ()):
+        turns = int(round(rate / TURN_UNIT))
+        if abs(turns) < TURNS_FROM or abs(turns) > 0x7fff:
+            raise ValueError(f'a wheel turning {rate} 4096ths of a turn a second: more or less than a piece holds')
+        for wheel in instances(halves[model_index[key]][2], at, size, size, listed, reach, key[0]):
+            wheel.update(drawn_only=turns, offset=[int(round(c)) for c in np.array(offset, float) * size * lev_unit])
+            out.append(wheel)
+    return out
+
+
 def place(movers, model_index, halves, to_lev, lev_unit, rotate, settle, context):
     """-> (one entry per instance, the record lists). An object on a path that several share gets a start
     spaced along it; one on a centre, a phase round it. settle: a point -> that point on the ground there.
@@ -793,10 +827,14 @@ def place(movers, model_index, halves, to_lev, lev_unit, rotate, settle, context
             half = np.array(sides, float) * np.abs(size) * lev_unit
         if spec.model == 'pendulum':
             half, middle = np.array(PENDULUM_BOB[0], float) * np.abs(size) * lev_unit, np.array(PENDULUM_BOB[1], float) * size * lev_unit
+        if mover.get('hit') is not None:  # another game's own box, half its sides in world units
+            half = np.array(mover['hit'], float) * lev_unit
         if (damage == 0 and not flags & (SOLID | CARRIES)) or (known is not None and known.shape == 'none'):
             half = half * 0  # the game never tests a kart against it
         setting = mover['settings'][spec.setting]
         speed = setting * spec.factor if setting and spec.factor else spec.fixed
+        if mover.get('world_speed') is not None:  # another game's speed, in world units a second
+            speed = mover['world_speed'] * lev_unit
         kind, args = spec.kind[0], spec.kind[1:]
         if kind == TURNS:
             standing = spec.model not in FLYING
@@ -823,7 +861,8 @@ def place(movers, model_index, halves, to_lev, lev_unit, rotate, settle, context
             continue
         if kind == KEYS:
             foot = -low[1] / lev_unit * size[1]
-            for n, track in enumerate(mkds_motion.tracks(args[0], mover, {**context, 'foot': foot})):
+            made = mover.get('tracks')  # another game's keys, made by its converter
+            for n, track in enumerate(made if made is not None else mkds_motion.tracks(args[0], mover, {**context, 'foot': foot})):
                 other = track.model is not None
                 own = halves[model_index[(track.model, False)]] if other else halves[model_index[mover['key']]]
                 track_damage, track_flags = damage, flags
@@ -836,9 +875,10 @@ def place(movers, model_index, halves, to_lev, lev_unit, rotate, settle, context
                 at = next(p for p in ticks if p is not None)
                 drawn = size if not other or track.hit == 0 else np.ones(3)
                 placed += instances(own[2], to_lev(at), np.ones(3) if other and track.hit != 0 else size, drawn, len(lists), reach, track.model or spec.model)
+                placed += wheels(mover, model_index, halves, to_lev(at), size, len(lists), reach, lev_unit)
                 lists.append(listed)
             continue
-        standing = spec.model not in FLYING
+        standing = spec.model not in FLYING and not mover.get('on_ground')  # on_ground: its path is on the ground already, under its origin
         foot = stands_on[1] / lev_unit * size[1]  # MKDS units from its origin down to its lowest point
         lift = np.array([0.0, mover['over'] * size[1] - (foot if standing else 0.0), 0.0])
         count, phases = spec.count, []
@@ -884,6 +924,7 @@ def place(movers, model_index, halves, to_lev, lev_unit, rotate, settle, context
                 mode_args = (int(radius * lev_unit), period, period * (i % per_ring) // per_ring)
                 at = pos + lift
             placed += instances(pieces, to_lev(at), size, size, len(lists), reach, spec.model, None if flat or kind in (PATH, ORBIT) else rot)
+            placed += wheels(mover, model_index, halves, to_lev(at), size, len(lists), reach, lev_unit)
             if mover.get('tyres') is not None:
                 height, along = mover['tyres'][1]
                 for z in (along, -along):
