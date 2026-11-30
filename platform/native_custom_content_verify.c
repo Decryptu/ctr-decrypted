@@ -37,7 +37,12 @@
 #define QUAD_SIZE 0x5c
 #define QUAD_FLAGS 0x12
 #define QUAD_TERRAIN 0x38
+#define QUAD_FLAG_NO_COLLISION_RESPONSE 0x0010u
 #define QUAD_FLAG_TRIGGER 0x0040u
+#define QUAD_FLAG_GROUND_OR_SURFACE 0x3000u
+#define QUAD_TERRAIN_ICE 6u
+#define QUAD_TERRAIN_ICY_ROAD 8u
+#define QUAD_TERRAIN_SNOW 9u
 #define STEP_SUPER_TURBO_PAD 0x02u
 #define QUAD_MAX 65536u
 #ifndef CTR_CCV_FAULT
@@ -119,7 +124,36 @@ static int analyze(const unsigned char*f,size_t n,struct CustomContentVerificati
 	for(i=0;i<8;i++){size_t j;int nz=0;for(j=0;j<12;j++)nz|=l.p[SPAWN_P+i*12+j];if(nz)o->measured.spawns++;}
 	if(!pointer(&l,NAV_P,12,&nav,e,en))return 0;
 	if(nav)for(i=0;i<3;i++){size_t h=0;unsigned points;if(!pointer(&l,nav+i*4,NAV_HEAD,&h,e,en))return 0;if(!h||rd16s(l.p+h)!=-0x1303)continue;points=l.p[h+2]|l.p[h+3]<<8;if(!points||!fits(h,NAV_HEAD+((size_t)points+1)*NAV_FRAME,l.map)){seterr(e,en,"navigation frame range invalid");return 0;}o->measured.navPaths++;}
-	{size_t mesh=0,quads=0;uint32_t nq;if(!pointer(&l,MESH_P,MESH_SIZE,&mesh,e,en)){seterr(e,en,"invalid mesh info pointer");return 0;}nq=mesh?rd32(l.p+mesh+MESH_QUAD_N):0;if(mesh&&(nq>QUAD_MAX||!pointer(&l,mesh+MESH_QUAD_P,(size_t)nq*QUAD_SIZE,&quads,e,en)||(nq&&!quads))){seterr(e,en,"invalid quad block table");return 0;}o->measured.quadBlocks=nq;for(i=0;i<nq;i++){const unsigned char*q=l.p+quads+i*QUAD_SIZE;unsigned flags=q[QUAD_FLAGS]|((unsigned)q[QUAD_FLAGS+1]<<8);if((flags&QUAD_FLAG_TRIGGER)&&(q[QUAD_TERRAIN]&STEP_SUPER_TURBO_PAD))o->measured.superTurboPads++;}}
+	{
+		size_t mesh = 0, quads = 0;
+		uint32_t nq;
+		if (!pointer(&l, MESH_P, MESH_SIZE, &mesh, e, en)) {
+			seterr(e, en, "invalid mesh info pointer");
+			return 0;
+		}
+		nq = mesh ? rd32(l.p + mesh + MESH_QUAD_N) : 0;
+		if (mesh && (nq > QUAD_MAX ||
+		    !pointer(&l, mesh + MESH_QUAD_P, (size_t)nq * QUAD_SIZE, &quads, e, en) ||
+		    (nq && !quads))) {
+			seterr(e, en, "invalid quad block table");
+			return 0;
+		}
+		o->measured.quadBlocks = nq;
+		for (i = 0; i < nq; i++) {
+			const unsigned char *q = l.p + quads + i * QUAD_SIZE;
+			unsigned flags = q[QUAD_FLAGS] | ((unsigned)q[QUAD_FLAGS + 1] << 8);
+			unsigned terrain = q[QUAD_TERRAIN];
+			if (flags & QUAD_FLAG_TRIGGER) {
+				if (terrain & STEP_SUPER_TURBO_PAD)
+					o->measured.superTurboPads++;
+			} else if ((flags & QUAD_FLAG_GROUND_OR_SURFACE) &&
+			           !(flags & QUAD_FLAG_NO_COLLISION_RESPONSE) &&
+			           (terrain == QUAD_TERRAIN_ICE || terrain == QUAD_TERRAIN_ICY_ROAD ||
+			            terrain == QUAD_TERRAIN_SNOW)) {
+				o->measured.hasSnowOrIce = 1;
+			}
+		}
+	}
 	derive(o);o->loadable=1;return 1;
 }
 

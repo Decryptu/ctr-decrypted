@@ -8,8 +8,8 @@ Open work only: what is in progress, what is planned, what may come, and what is
 ## In progress
 - macOS on Apple Silicon ([docs/MACOS.md](docs/MACOS.md)): built, packaged as an app, assembled into releases and updated like the other targets. Not yet checked: the in-game update on a Mac, which needs two releases that carry macOS; check it on the first update after the first release with macOS. Until that release, the Windows exe runs under CrossOver/Wine with GL 3.x (ctr-native #20, #33).
 
-- Converted tracks under their own names ([TRACK-CONVERTER.md](docs/TRACK-CONVERTER.md)): the tools title them as their game does and record the game and a track key; the client shows "from <game>" on the Mods panel and keys Play Solo and seeds on that key. Not released: the catalogue still holds v1.6.0, whose MK64 titles start with "MK64". The next track release and the next client release carry it, after the MK64 fixes below.
-- MK64 course fixes from the owner's playtest ([docs/MK64-FIXES.md](docs/MK64-FIXES.md)), each fixed at its root for every course: leaving the course with no boundary or Aku Aku rescue (whole-course shortcuts, softlocks, the river with no floor), one-sided walls, the drawn surface above the ground, surfaces fighting and holes, terrain effects, real jumps instead of flights, missing objects (Thwomps, Banshee Boardwalk's creatures, the start banner), start grids. `F7` captures on custom tracks must record the package.
+- Converted tracks under their own names ([TRACK-CONVERTER.md](docs/TRACK-CONVERTER.md)). The tools record the original title, source game and track key. The client shows the source game in Mods and uses the key for Play Solo and seeds. The next track and client releases carry the changes.
+- Publish the rebuilt MK64 tracks and matching native client ([course objects and effects](docs/MK64-FIXES.md#7-course-objects-and-effects)).
 
 ## Planned
 - Track converters for more games ([docs/TRACK-SOURCES.md](docs/TRACK-SOURCES.md)): Diddy Kong Racing's car courses, then one tile-map converter for Super Mario Kart and Super Circuit.

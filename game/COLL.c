@@ -1141,6 +1141,17 @@ void COLL_FIXED_PlayerSearch(struct Thread *t, struct Driver *d)
 #ifdef CTR_AP
 	int naturalTerrain = 0;
 #endif
+#ifdef CTR_NATIVE
+	// Reuse the kart's spin reaction on rough ground. Low speed still lets
+	// the driver back away from the edge after recovering.
+	if ((quad->quadFlags & QUADBLOCK_FLAG_TUMBLE) != 0 && !NativeLevel_MudAtWorldZero(level->configFlags) &&
+	    (d->collisionFlags & DRIVER_COLL_FLAG_MASK_GRAB_REQUEST) == 0 &&
+	    (d->kartState == KS_NORMAL || d->kartState == KS_DRIFTING) &&
+	    Coll_MipsAbsS32(d->speedApprox) >= 0x180)
+	{
+		RB_Hazard_HurtDriver(d, 1, NULL, 0);
+	}
+#endif
 	if ((d->rainCloudEffect == RAIN_CLOUD_EFFECT_ICE_TERRAIN) || ((gGT->gameMode2 & CHEAT_ICY) != 0))
 	{
 		d->currentTerrain = TERRAIN_ICE;
@@ -1349,6 +1360,14 @@ UpdateGroundOffset:
 		d->collisionFlags |= DRIVER_COLL_FLAG_MASK_GRAB_REQUEST;
 	}
 
+#ifdef CTR_NATIVE
+	// A converted level can have ground anywhere in the signed LEV range.
+	// Below that range a kart has missed all of its collision.
+	const int converted = !NativeLevel_MudAtWorldZero(level->configFlags);
+	if (converted && d->posCurr.y < -0x800000)
+		d->collisionFlags |= DRIVER_COLL_FLAG_MASK_GRAB_REQUEST;
+#endif
+
 #ifdef CTR_AP
 	// DeathLink receive: apply a queued incoming death as a forced mask reset. Set
 	// here, inside the pipeline just before the gate below, so the request bit is not
@@ -1360,7 +1379,12 @@ UpdateGroundOffset:
 	}
 #endif
 
-	if ((d->kartState != KS_MASK_GRABBED) && ((d->collisionFlags & DRIVER_COLL_FLAG_MASK_GRAB_REQUEST) != 0) && (d->lastValid != NULL) &&
+	if ((d->kartState != KS_MASK_GRABBED) && ((d->collisionFlags & DRIVER_COLL_FLAG_MASK_GRAB_REQUEST) != 0) &&
+	    (d->lastValid != NULL
+#ifdef CTR_NATIVE
+	     || converted
+#endif
+	    ) &&
 	    ((sdata->HudAndDebugFlags & 0x1000) == 0) && ((d->stepFlagSet & COLL_STEP_TRIGGER_SUPPRESS_MASK_GRAB) == 0))
 	{
 		VehStuckProc_MaskGrab_Init(t, d);

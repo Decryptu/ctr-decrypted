@@ -20,7 +20,8 @@ LAP_ONCE = 99  # a race never reaches it: what runs once stays gone
 # scale's (rise a tick, top), as a share of its placed size; gates: (tick, how near a kart must come, the
 # lap the race must reach, the point it must come near); hit: its radius, world units: None is the
 # object's own, 0 none; step: ticks a key; damage: None is the object's own.
-Track = namedtuple('Track', 'ticks model restart lap_step start grow gates hit step damage anim pattern', defaults=(None, 0, 0, 0, None, (), None, 3, None, None, None))
+Track = namedtuple('Track', 'ticks model restart lap_step start grow gates hit step damage anim pattern drop_key yaw_rate roll',
+                   defaults=(None, 0, 0, 0, None, (), None, 3, None, None, None, None, 0, None))
 
 
 def plain(p):

@@ -8,7 +8,7 @@ the route, and the item boxes. Per-course facts (which display lists are drawn a
 height under which Lakitu comes) are the game's own, from src/racing/render_courses.c in the decompilation.
 """
 import argparse, math, os, random, struct, sys
-from collections import namedtuple
+from collections import defaultdict, namedtuple
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -22,19 +22,22 @@ MK64_TO_WORLD = 1.5
 # SURFACE_TYPE (include/mk64.h) of a floor -> its KCL type. The rear tyres' drag (kart_attributes.c, D_800E28B0)
 # is 0 on road, about 0.3 on the dirt, sand and snow a course runs on, which MKDS's remakes made plain road, 0.28
 # on snow beside the road and 0.58 on what lies off it. Its ice (Sherbet Land) grips less: CTR's Icy Road.
-ROAD, OFF_ROAD, WEAK_OFF_ROAD, WALL, FALL, BOOST_RAMP = 0x00, 0x03, 0x02, 0x08, 0x0a, 0x12
+ROAD, OFF_ROAD, SLOW_DIRT, WALL, FALL, BOOST_RAMP = 0x00, 0x03, 0x05, 0x08, 0x0a, 0x12
 ICE = 0x18  # no MKDS KCL type: trackconv gives it CTR's Icy Road
+OFF_ROAD_SNOW = 0x19  # synthetic KCL type for CTR's Snow terrain
 SURFACES = {
-    0x01: ROAD, 0x02: ROAD, 0x03: ROAD, 0x04: ROAD, 0x05: ROAD, 0x06: ROAD, 0x07: OFF_ROAD, 0x08: OFF_ROAD,
-    0x09: ICE, 0x0a: OFF_ROAD, 0x0b: WEAK_OFF_ROAD, 0x0c: ROAD, 0x0d: OFF_ROAD, 0x0e: ROAD, 0x0f: ROAD,
+    0x01: ROAD, 0x02: ROAD, 0x03: ROAD, 0x04: ROAD, 0x05: ROAD, 0x06: ROAD, 0x07: SLOW_DIRT, 0x08: OFF_ROAD,
+    0x09: ICE, 0x0a: SLOW_DIRT, 0x0b: OFF_ROAD_SNOW, 0x0c: ROAD, 0x0d: SLOW_DIRT, 0x0e: ROAD, 0x0f: ROAD,
     0x10: ROAD, 0x11: ROAD, 0xfc: BOOST_RAMP, 0xfd: FALL, 0xfe: BOOST_RAMP, 0xff: ROAD,
 }
 SURFACE_DEFAULT = 0xff  # -1 as the s8 the game stores: walls and guard rails
+TUMBLE_VERTEX_FLAG = 1  # three flagged vertices set the source ground flag 0x400
+RESCUE_VERTEX_FLAG = 2  # three flagged vertices set 0x800, which Lakitu checks on the ground face
 NO_COLLISION_FLAG = 4  # a triangle whose three vertices all carry it is drawn only (add_collision_triangle)
 FLOOR_FLAG, WALL_FLAG = 0x8000, 0x2000  # a section's flags: only its walls collide, or only its floors
 SEAM = 1  # MK64 units: collision corners this close are one
 BURIED_PROBE = 4  # MK64 units in front of a wall's top edge where the floor is looked for
-FALL_DEPTH = 10  # Lakitu comes this far under the lowest collision, where a course sets no height of its own
+FALL_DEPTH = 30  # func_80295C6C subtracts 20 from gCourseMinY, then the rescue code subtracts another 10
 FALL_CELL = 32  # MK64 units: the squares of the fall floor left out over dry ground under it
 SNOW = 0x05
 GRID_SIDE, GRID_FIRST, GRID_STEP = 20, 30, 20  # MK64 units
@@ -46,7 +49,7 @@ OPA, EDGE, XLU = 'opa', 'edge', 'xlu'
 class Spec:
     """One course: its id in CourseTable, where its segment 6 holds its CPU path, item boxes and track sections, and
     what render_courses.c draws and collides with. Offsets and addresses are the game's, the same in every release."""
-    def __init__(self, cid, title, path, boxes, sections, lists, draw=(), collide=(), fall=None, sky=None, skip=(), foliage=None, scale=None, dry=None, traffic=False, trains=False, ferry=False, rocks=False, piranhas=None, cows=False, palms=False, jungle=False):
+    def __init__(self, cid, title, path, boxes, sections, lists, draw=(), collide=(), fall=None, sky=None, skip=(), foliage=None, scale=None, dry=None, traffic=False, trains=False, ferry=False, rocks=False, piranhas=None, cows=False, palms=False, jungle=False, water=None, grid_x=None, rescue_zones=(), finish_marker=False, raised_boxes=()):
         self.id, self.title, self.path, self.boxes, self.sections = cid, title, path, boxes, sections
         self.lists = lists  # (segment, offset, count, mode, both sides, rise): the arrays of section lists it draws
         self.draw = draw  # (display list, mode, both sides): what else render_<course> draws
@@ -56,6 +59,11 @@ class Spec:
         self.skip = set(skip)  # segment 7 lists the game empties at 100cc and 150cc (nullify_displaylist)
         self.foliage = foliage  # Foliage, or None
         self.dry = dry  # a surface whose ground under fall keeps Lakitu to FALL_DEPTH under the course
+        self.water = water  # a separate water display list whose surface triggers rescue
+        self.grid_x = grid_x  # the start X used by spawn_players.c, if different from the path's first point
+        self.finish_marker = finish_marker
+        self.raised_boxes = raised_boxes  # item box centres placed independently of the ground
+        self.rescue_zones = rescue_zones  # (x0, z0, x1, z1, height) from func_802AAB4C
         self.scale = scale or MK64_TO_WORLD  # smaller where the course would not fit a LEV
         self.traffic, self.trains, self.ferry, self.rocks = traffic, trains, ferry, rocks  # TRAFFIC drives it; TRAIN_CARS, the ferry, ROCK_SPAWNS run on it
         self.piranhas, self.cows, self.palms, self.jungle = piranhas, cows, palms, jungle  # (segment 6 spawns, display list) of its piranha plants; COW_LISTS, PALMS, JUNGLE_TREES stand on it
@@ -205,6 +213,12 @@ MOLE_HOLES = [[(771, 20, -2022), (807, 15, -2063), (847, 18, -2040), (913, 14, -
                (717, 8, 1239), (695, 19, 1176), (628, 8, 1191), (724, 4, 1339)]]
 MOLES = (5, 8, 8)  # out at once in each group (D_8018D1C8, D_8018D1D0, D_8018D1D8 at 100cc)
 MOLE_TLUT, MOLE_FRAMES, MOLE_FRAME_COUNT = 0xfc70, 0xfe70, 7
+
+# Spawn table signatures in the main ROM, independent of its regional offsets.
+SNOWMAN_SPAWNS = '02b90000f96c000300520000f73b0005'
+HEDGEHOG_SPAWNS = 'f96dffb0ffa80009f99cffa3ff6d0009'
+VALLEY_FLAG_SPAWNS = 'fc7a0046fa823800fc4c0046fa033800'
+BEACH_CRAB_SPAWNS = 'f8eff97e02710252f8c4f9ac02f502e4'
 MOLE_QUAD, MOLE_SCALE, MOLE_SIZE = 32.0, 0.15, 6.0  # half the quad's side (D_0D0062B0); boundingBoxSize
 MOLE_UNDER, MOLE_RISE, MOLE_TOP, MOLE_STAY, MOLE_SINK, MOLE_LOW = 9.0, 0.7, 9.0, 10, 1.0, 3.0
 MOLE_LEAP, MOLE_FALL, MOLE_FRAME_TICKS = 3.6, 0.25, 2
@@ -298,6 +312,7 @@ COURSES = {
                            skip=[0x07000000, 0x07000098, 0x07000178, 0x07000280, 0x07000340, 0x070003c8]),
     'bowsers_castle': Spec(2, "Bowser's Castle", 0x51d0, (0x9370, 13), (0x93d8, 37), [(S9, 0x1d0, 108, OPA, False, 0)],
                            draw=[(0x07000248, EDGE, False)], fall=-50, sky=sky(48, 1544, 49528, 0, 0, 0),
+                           rescue_zones=[(1549, -1402, 1859, -1102, 20)],
                          foliage=Foliage(0x9290, 28, [(0x50fcc, 0x800)], {None: (0x060090c8, TREE_TLUT, 3, 17)})),
     'banshee_boardwalk': Spec(3, 'Banshee Boardwalk', 0x47f0, (0xb3d0, 17), (0xb458, 49), [(S9, 0x170, 100, OPA, False, 0)],
                               draw=[(0x07007228, OPA, False), (0x07005cd0, OPA, False), (0x07004e60, OPA, False), (0x070069b0, OPA, False),
@@ -314,7 +329,8 @@ COURSES = {
     'koopa_troopa_beach': Spec(6, 'Koopa Troopa Beach', 0xb1a8, (0x18e78, 31), (0x18fd8, 106),
                                [(S6, 0x19328, 148, OPA, False, 0), (S6, 0x19578, 148, XLU, True, -20)],
                                draw=[(0x07009688, OPA, False), (0x070002c0, EDGE, True), (0x07009e70, XLU, True)],
-                               fall=-20, sky=sky(48, 1688, 54136, 216, 7144, 32248), palms=True),
+                               fall=-20, sky=sky(48, 1688, 54136, 216, 7144, 32248), palms=True,
+                               rescue_zones=[(67, 2233, 239, 2405, 0.8)], raised_boxes=[(328, 70, 2541)]),
     'royal_raceway': Spec(7, 'Royal Raceway', 0xb828, (0xdb80, 21), (0xdc28, 119), [(S9, 0x2c0, 132, OPA, False, 0)],
                           draw=[(0x0700a648, OPA, False), (0x070011a8, OPA, False), (0x070008a0, EDGE, True)],
                           fall=-60, sky=sky(238, 144, 255, 255, 224, 240),
@@ -330,7 +346,7 @@ COURSES = {
                          foliage=Foliage(0x14330, 22, [(0x4fe28, 0x800), (0x50118, 0x800)], {None: (0x06013f20, TREE_TLUT, 3, 17)}), cows=True),
     'toads_turnpike': Spec(10, "Toad's Turnpike", 0x3d30, (0x23ae0, 17), (0x23b68, 23), [(S6, 0x239a0, 80, OPA, False, 0)],
                            draw=[(0x07000000, EDGE, False), (0x07000068, EDGE, False), (0x070000d8, EDGE, False)],
-                           sky=sky(0, 2, 94, 209, 65, 23), traffic=True),
+                           sky=sky(0, 2, 94, 209, 65, 23), traffic=True, grid_x=0),
     'kalimari_desert': Spec(11, 'Kalimari Desert', 0x6ec0, (0x22e88, 16), (0x23070, 102), [(S9, 0x1a0, 80, OPA, False, 0)],
                             draw=[(0x07001ed8, OPA, False), (0x07001b18, OPA, False), (0x07008330, OPA, False),
                                   (0x07000998, EDGE, True), (0x07000270, EDGE, True)],
@@ -346,7 +362,8 @@ COURSES = {
                           draw=[(0x0700a228, OPA, False), (0x07000a88, EDGE, True), (0x07000ec0, XLU, True)],
                           sky=sky(20, 30, 56, 40, 60, 110)),
     'dks_jungle_parkway': Spec(18, "D.K.'s Jungle Parkway", 0x7620, (0x13ec0, 23), (0x14338, 115), [(S6, 0x13d20, 104, EDGE, True, 0)],
-                               fall=-475, sky=sky(255, 174, 0, 255, 229, 124), ferry=True, jungle=True),
+                               fall=-475, sky=sky(255, 174, 0, 255, 229, 124), ferry=True, jungle=True, water=0x07003fa8,
+                               finish_marker=True),
 }
 
 
@@ -394,6 +411,26 @@ def wrap_bits(cm, mask):
     return 1, cm & mk64.G_TX_MIRROR
 
 
+def subtract_face(poly, cutter, axes, min_area):
+    """Subtract a convex coplanar face, keeping the original UV and colour interpolation."""
+    outside = []
+    inside = poly
+    x, y = axes
+    for a, b in zip(cutter, cutter[1:] + cutter[:1]):
+        dx, dy = b[x] - a[x], b[y] - a[y]
+        if abs(dx) + abs(dy) < 1e-9:
+            continue
+        inside = [dict(v, side=np.array([dx * (v['pos'][y] - a[y]) - dy * (v['pos'][x] - a[x])]))
+                  for v in inside]
+        outside.append(clip(inside, 'side', 0, 0, False))
+        inside = clip(inside, 'side', 0, 0, True)
+        if len(inside) < 3:
+            return [poly]
+    if sum(area(t) for t in fan(inside)) < min_area:
+        return [poly]
+    return [part for part in outside if len(part) >= 3]
+
+
 class Course:
     def __init__(self, rom, name):
         self.name = name
@@ -403,9 +440,13 @@ class Course:
         self.textures = Textures()
         self.mats, self.material_index = [], {}
         self.triangles = []
+        self.draw_only_ground = []
+        self.water_mats = set()
         self.draw()
         self.surfaces = []  # each collision triangle's MK64 surface
         self.kcl = self.collision()
+        self.ground_triangles = len(self.kcl)
+        self.kcl += self.drawn_road_collision()
         self.ground_triangles = len(self.kcl)
         self.add_foliage()
         if spec.palms:
@@ -413,8 +454,10 @@ class Course:
         if spec.jungle:
             self.add_jungle_trees()
         self.kcl += self.fall_plane()
+        self.kcl += self.water_collision()
         self.route = self.cpu_route()
         self.item_boxes = [self.world(p) for p in self.spawns(*spec.boxes)]
+        self.raised_item_boxes = [self.world(p) for p in spec.raised_boxes]
         self.wood_boxes = []
         # the CPU path starts on the finish line; the route starts just past it, as MKDS's does
         (start, half), ahead = self.route[0], self.route[2][0]
@@ -424,13 +467,15 @@ class Course:
         side = np.array([-way[2], 0.0, way[0]]) * half
         self.start_line = (start[0] + side[0], start[2] + side[2]), (start[0] - side[0], start[2] - side[2])
         self.start = (start, (0.0, math.degrees(math.atan2(way[0], way[2])), 0.0))
-        # the grand prix grid (spawn_players.c, func_8003C0F0): two columns GRID_SIDE either side of the path's first
-        # point, each kart GRID_STEP behind the one before, the first GRID_FIRST behind it
-        self.grid = [((GRID_SIDE if i % 2 == 0 else -GRID_SIDE) * self.scale, (GRID_FIRST + GRID_STEP * i) * self.scale) for i in range(8)]
+        self.grid = self.start_grid(start, way)
+        if spec.finish_marker:
+            self.add_finish_marker(start, side)
         # what MKDS has and MK64 does not
         self.loops, self.loop_road, self.cannons, self.cannon_targets = [], [], [], []
         self.hop_short_gaps = True  # MK64's karts carry over gaps CTR's clears only with a hop (Bowser's Castle's)
-        self.patterns, self.overlays, self.far_mats, self.water_mats = {}, {}, set(), set()
+        self.physical_jumps = True
+        self.level_flags = lev_patch.LEVEL_CONFIG_MK64_GRASS_SPEED
+        self.patterns, self.overlays, self.far_mats = {}, {}, set()
         self.movers, self.mover_models, self.mover_patterns = [], {}, {}
         self.wall_models = set()  # flat mover models drawn at their own turn, not turned to the camera
         if spec.traffic:
@@ -440,6 +485,8 @@ class Course:
             self.add_crossings()
         if spec.ferry:
             self.add_ferry()
+            self.add_torch_particles()
+            self.add_kiwano_fruit()
         if spec.rocks:
             self.add_rocks()
         if spec.piranhas:
@@ -451,12 +498,85 @@ class Course:
             self.add_signs()
         if name == 'yoshi_valley':
             self.add_egg()
+            self.add_hedgehogs()
+            self.add_valley_flags()
+        if name == 'frappe_snowland':
+            self.add_snowmen()
+        if name == 'koopa_troopa_beach':
+            self.add_crabs()
+            self.add_seagulls()
+        if name == 'sherbet_land':
+            self.add_penguins()
+        if name == 'luigi_raceway':
+            self.add_balloon()
+        if name == 'rainbow_road':
+            self.add_chain_chomps()
+            self.add_neon_signs()
+        if name == 'banshee_boardwalk':
+            self.add_boardwalk_bats()
+            self.add_boardwalk_fish()
+            self.add_boardwalk_ghosts()
+        if name == 'bowsers_castle':
+            self.add_thwomps()
+            self.add_statue_flames()
+        if name in ('luigi_raceway', 'mario_raceway', 'royal_raceway'):
+            self.add_start_balloons()
+        self.add_sky_sprites()
         self.sea_colour = self.below_horizon = self.shortcut_opening = None
         self.credit = 'Nintendo, converted by Decrypt'
         self.game = 'Mario Kart 64'
 
     def world(self, p):
         return np.array(p, float) * self.scale
+
+    def add_finish_marker(self, start, side):
+        """An overhead checkered marker for a course without a converted finish sign."""
+        m = Material()
+        m.name = m.tex = 'finish_checker'
+        m.pal, m.tex0 = None, self.textures
+        m.width, m.height = 32, 8
+        m.texmtx, m.teximage, m.polygon_attr = (1.0, 1.0, 0.0, 0.0), 0, (31 << 16) | (1 << 6)
+        y, x = np.indices((m.height, m.width))
+        checker = (x // 4 + y // 4) % 2
+        colors = np.array([(27, 52, 64, 255), (235, 222, 168, 255)], dtype=np.uint8)
+        self.textures.images[m.tex] = colors[checker]
+        mi = len(self.mats)
+        self.mats.append(m)
+        up = self.world((0, 1, 0))
+        left, right = start - side, start + side
+
+        def panel(points, uv):
+            corners = [(p, st, (255, 255, 255), None) for p, st in zip(points, uv)]
+            self.triangles.extend((mi, tuple(corners[i] for i in face)) for face in ((0, 1, 2), (0, 2, 3)))
+
+        panel([left + 60 * up, right + 60 * up, right + 80 * up, left + 80 * up],
+              ((0, 7), (31, 7), (31, 0), (0, 0)))
+        across = side / np.linalg.norm(side) * (2 * self.scale)
+        along = np.array((-across[2], 0, across[0]))
+        ground = [t for t in self.kcl if t[3][1] > 0.3 and kcl_type(t[4]) != FALL]
+        for point in (left, right):
+            base = point.copy()
+            hit = ground_under(base[0], base[2], base[1] + 20 * self.scale, ground)
+            if hit is not None:
+                base[1] = hit[0]
+            top = point + 64 * up
+            for width in (across, along):
+                panel([base - width, base + width, top + width, top - width],
+                      ((1, 2), (2, 2), (2, 1), (1, 1)))
+
+    def start_grid(self, start, way):
+        """Project the Grand Prix spawn positions into the converter's start-line coordinates."""
+        # func_8003C0F0 centers Turnpike's grid at world X=0 and uses world +Z for all rows.
+        center = start.copy()
+        if self.spec.grid_x is not None:
+            center[0] = self.spec.grid_x * self.scale
+        side = np.array([-way[2], 0.0, way[0]])
+        grid = []
+        for i in range(8):
+            offset = self.world((GRID_SIDE if i % 2 == 0 else -GRID_SIDE, 0, GRID_FIRST + GRID_STEP * i))
+            delta = center + offset - start
+            grid.append((float(delta @ side), -float(delta @ way)))
+        return grid
 
     # ---- drawn
     def material(self, state, mode, two_sided):
@@ -479,7 +599,9 @@ class Course:
             # its brick 0x05009000) and the palette
             palette = '' if key[5] is None else f'_p{key[5]:08x}{key[6]}'
             m.tex, m.pal, m.tex0 = f't{key[0]:08x}_{key[1]}{key[2]}_{key[3]}x{key[4]}{palette}', None, self.textures
-            if mode == OPA:  # an opaque surface shows its texels whole, whatever their alpha bit
+            if mode == OPA and np.any(image[..., 3] != 255):
+                # A texture can appear in opaque and cutout passes with different alpha.
+                m.tex += '_opaque'
                 image = image.copy()
                 image[..., 3] = 255
             self.textures.images[m.tex] = image
@@ -491,26 +613,150 @@ class Course:
             self.mats.append(m)
         return self.material_index[mkey]
 
-    def add_list(self, address, mode, two_sided, drawn, rise=0):
-        for vs, state in self.data.run(address, skip=self.spec.skip):
-            key = tuple(id(v) for v in vs)
-            if key in drawn:
-                continue
-            drawn.add(key)
-            mi = self.material(state, mode, two_sided)
+    def add_list(self, address, mode, two_sided, drawn, seen, rise=0, views=None, opaque_entries=None, view=None):
+        opaque = {}
+        previous_state = None
+        for order, (vs, state) in enumerate(self.data.run(address, skip=self.spec.skip)):
+            if state is not previous_state:
+                mi = self.material(state, mode, two_sided)
+                section_face = (
+                    views is not None and mi is not None and state['mode'] == mk64.RM_OPA
+                    and mode != XLU and np.all(self.textures.images[self.mats[mi].tex][..., 3] == 255)
+                )
+                previous_state = state
             if mi is None:
                 continue
+            if section_face:
+                points = tuple(v[0] for v in vs)
+                face = min(points[i:] + points[:i] for i in range(3))
+                opaque.setdefault((rise, face), (mi, order))
+            source_face = (tuple(id(v) for v in vs), rise, self.mats[mi].tex if section_face else None)
+            if source_face in seen:
+                continue
+            seen.add(source_face)
             # an N64 texture coordinate is in 1/32 texels, at G_TEXTURE's scale (0xffff: one)
             ks, kt = ((state['texture'][1] + 1) / 65536, (state['texture'][2] + 1) / 65536)
-            self.triangles.append((mi, [(self.world((p[0], p[1] + rise, p[2])), (st[0] / 32 * ks, st[1] / 32 * kt), c[:3], None) for p, st, c, _ in vs]))
+            # Sections sometimes use separate vertex records for the same face.
+            # Preserve winding, texture coordinates, colours and distinct passes.
+            corners = tuple((p, st, c[:3]) for p, st, c, _ in vs)
+            key = (mi, rise, ks, kt, min(corners[i:] + corners[:i] for i in range(3)))
+            draw_only = mode != XLU and all(v[3] == NO_COLLISION_FLAG for v in vs)
+            if key in drawn:
+                if draw_only and not drawn[key][1]:
+                    self.draw_only_ground.append((mi, drawn[key][0]))
+                    drawn[key] = drawn[key][0], True
+                continue
+            tri = [(self.world((p[0], p[1] + rise, p[2])), (st[0] / 32 * ks, st[1] / 32 * kt), c[:3], None) for p, st, c, _ in vs]
+            drawn[key] = tri, draw_only
+            self.triangles.append((mi, tri))
+            if section_face:
+                opaque_entries[id(tri)] = rise, face
+            if draw_only:
+                self.draw_only_ground.append((mi, tri))
+        for face, (mi, order) in opaque.items():
+            views[face][mi][view] = order
 
     def draw(self):
-        drawn = set()  # a section list runs a list another runs too: each triangle once
+        drawn = {}  # identical oriented faces are drawn once across section lists
+        seen = set()  # several section lists can call the same display list
+        views = defaultdict(lambda: defaultdict(dict))
+        opaque_entries = {}
+        if self.spec.water is not None:
+            self.add_list(self.spec.water, XLU, True, drawn, seen)
+            self.water_mats.update(mi for mi, _ in self.triangles)
         for seg, offset, count, mode, two_sided, rise in self.spec.lists:
             for i in range(count):
-                self.add_list(n64.u32(self.data.seg[seg], offset + 4 * i), mode, two_sided, drawn, rise)
+                self.add_list(n64.u32(self.data.seg[seg], offset + 4 * i), mode, two_sided, drawn, seen, rise,
+                              views, opaque_entries, (seg, offset, i))
         for address, mode, two_sided in self.spec.draw:
-            self.add_list(address, mode, two_sided, drawn)
+            self.add_list(address, mode, two_sided, drawn, seen)
+        # MK64 shows one section/direction list at a time. When these lists swap
+        # the texture on the same opaque face, keep the most common variant in
+        # CTR's single mesh. Transparent and decal passes can coexist.
+        overlaps = {face: audiences for face, audiences in views.items()
+                    if len({self.mats[mi].tex for mi in audiences}) > 1}
+        if overlaps:
+            present = defaultdict(set)
+            faces = []
+            for mi, tri in self.triangles:
+                face = opaque_entries.get(id(tri))
+                if mi in overlaps.get(face, ()):
+                    present[face].add(mi)
+                    faces.append(face)
+                else:
+                    faces.append(None)
+            chosen = {face: max(sorted(materials), key=lambda mi: len(overlaps[face][mi]))
+                      for face, materials in present.items()}
+            self.triangles = [entry for face, entry in zip(faces, self.triangles)
+                              if face is None or entry[0] == chosen[face]]
+        self.clip_section_overlaps(opaque_entries, views)
+
+    def clip_section_overlaps(self, opaque_entries, views):
+        """Bake overlapping opaque section faces into a mesh with one layer per surface."""
+        planes = defaultdict(list)
+        for index, (mi, tri) in enumerate(self.triangles):
+            if id(tri) not in opaque_entries:
+                continue
+            rise, face = opaque_entries[id(tri)]
+            p = np.array(face, dtype=np.int64)
+            p[:, 1] += rise
+            n = np.cross(p[1] - p[0], p[2] - p[0])
+            divisor = math.gcd(*n)
+            if not divisor:
+                continue
+            n //= divisor
+            audience = views[rise, face].get(mi, ())
+            if audience:
+                planes[tuple(n), int(n @ p[0])].append((index, mi, tri, audience))
+
+        replacements = {}
+        for (normal, _), faces in planes.items():
+            if len({self.mats[mi].tex for _, mi, _, _ in faces}) < 2:
+                continue
+            axis = max(range(3), key=lambda i: abs(normal[i]))
+            axes = ((axis + 1) % 3, (axis + 2) % 3)
+            if normal[axis] < 0:
+                axes = axes[::-1]
+            candidates = []
+            for index, mi, tri, audience in faces:
+                bounds = np.array([v[0][list(axes)] for v in tri])
+                candidates.append((index, mi, tri, audience, bounds.min(0), bounds.max(0)))
+            candidates.sort(key=lambda f: (-len(f[3]), f[1], f[0]))
+            original = {i: [dict(pos=p, uv=np.asarray(uv), col=np.asarray(c)) for p, uv, c, _ in tri]
+                        for i, _, tri, _, _, _ in candidates}
+            remaining = {i: [poly] for i, poly in original.items()}
+            for i, (index, mi, _, audience, low, high) in enumerate(candidates):
+                for other_index, other, _, other_audience, other_low, other_high in candidates[:i]:
+                    if self.mats[mi].tex == self.mats[other].tex:
+                        continue
+                    if np.any(high <= other_low) or np.any(other_high <= low):
+                        continue
+                    # For co-visible opaque primitives, the first write owns the depth tie.
+                    # Keep both if the order differs across common views.
+                    common = audience.keys() & other_audience.keys()
+                    order = {audience[view] < other_audience[view] for view in common}
+                    if len(order) > 1:
+                        continue
+                    loser, winner, under, over = index, other_index, mi, other
+                    if order == {True}:
+                        loser, winner, under, over = other_index, index, other, mi
+                    if (self.mats[under].polygon_attr & 0x40) and not (self.mats[over].polygon_attr & 0x40):
+                        continue  # the cutter would leave the surface open from behind
+                    # Only cut where the winning geometry still exists. Overlap
+                    # preferences across different views need not form a total order.
+                    for cutter in remaining[winner]:
+                        positions = [v['pos'] for v in cutter]
+                        remaining[loser] = [part for piece in remaining[loser]
+                                            for part in subtract_face(piece, positions, axes, self.scale ** 2)]
+            for index, mi, _, _, _, _ in candidates:
+                pieces = remaining[index]
+                poly = original[index]
+                if len(pieces) == 1 and pieces[0] is poly:
+                    continue
+                replacements[index] = [(mi, [(v['pos'], v['uv'], v['col'], None) for v in t])
+                                       for piece in pieces for t in fan(piece) if area(t) > 1e-6]
+        self.triangles = [entry for i, original in enumerate(self.triangles)
+                          for entry in replacements.get(i, (original,))]
 
     def add_foliage(self):
         """Trees and cacti, where spawn_foliage puts them: each a flat picture MK64 turns to the camera, drawn here as
@@ -621,7 +867,7 @@ class Course:
         route = Lane([self.world((p[0], 0.0, p[1])) + (0.0, height, 0.0) for p in path], True)
         for train in range(TRAINS):
             point = (train * count // TRAINS + TRAIN_START) % count
-            for name, cars, ahead, lists, wheels, turn, length, width in TRAIN_CARS:
+            for car_type, (name, cars, ahead, lists, wheels, turn, length, width) in enumerate(TRAIN_CARS):
                 key = (name, False, None)
                 if key not in self.mover_models:
                     self.mover_models[key] = self.actor_model(lists, 1.0)
@@ -637,6 +883,8 @@ class Course:
                                         'world_speed': TRAIN_SPEED * VEHICLE_UPDATES * self.scale,
                                         'wheels': [(wheel_key(wheel), self.world(at), turn_rate(turn)) for wheel, at in wheels],
                                         'hit': (width * self.scale, tall, length * self.scale)})
+                    if car_type == 0:
+                        self.add_vehicle_exhaust(self.movers[-1], [(0, 65, 25)], 167, 1250)
 
     def add_rocks(self):
         """Choco Mountain's falling rocks, run a tick at a time on the course's collision (ROCK_SPAWNS), their places
@@ -858,27 +1106,742 @@ class Course:
                                     'rot': (0.0, float(turn), 0.0), 'size': np.ones(3), 'path': None, 'settings': [0] * 8, 'over': 0.0,
                                     'id': None, 'tracks': [mkds_motion.Track(ticks)]})
 
+    def add_actor_sprite(self, name, frames, half_width, half_height, *, mirror_s=False):
+        """Send decoded source frames through the shared mover texture-pattern pipeline."""
+        height, width = frames[0].shape[:2]
+        m = Material()
+        m.name, m.pal, m.tex0 = name, None, self.textures
+        names = [f'{name}{i}' for i in range(len(frames))]
+        self.textures.images.update(zip(names, frames))
+        m.tex, m.width, m.height = names[0], width, height
+        m.texmtx = (1.0, 1.0, 0.0, 0.0)
+        m.teximage = (1 << 16) | (1 << 18) if mirror_s else 0
+        m.polygon_attr = (31 << 16) | (1 << 6)
+        u, v = float(width * (2 if mirror_s else 1)), float(height)
+        x, y = half_width, half_height
+        quad = [((-x, -y, 0.0), (0.0, v)), ((x, -y, 0.0), (u, v)),
+                ((x, y, 0.0), (u, 0.0)), ((-x, y, 0.0), (0.0, 0.0))]
+        white = (255.0, 255.0, 255.0)
+        tris = [(0, [(*quad[i], white, None) for i in (0, 1, 2)]), (0, [(*quad[i], white, None) for i in (0, 2, 3)])]
+        key = (name, False, None)
+        self.mover_models[key] = ([m], tris)
+        if len(names) > 1:
+            self.mover_patterns[key] = (FramePattern({name: names}), None)
+        return key
+
+    def object_table(self, signature):
+        """Locate a main-segment object table without assuming a regional ROM offset."""
+        signature = bytes.fromhex(signature)
+        rom = self.data.rom
+        offset = rom.find(signature)
+        if offset < 0 or rom.find(signature, offset + 1) >= 0:
+            raise ValueError(f'MK64 object table {signature.hex()} must occur exactly once')
+        return offset
+
+    def ci8_sprite(self, palette_at, image_at, width=64, height=64):
+        seg6 = self.data.seg[mk64.SEG6]
+        palette = mk64.rgba16(seg6[palette_at:palette_at + 512])
+        return mk64.decode_texture(seg6[image_at:image_at + width * height], mk64.FMT_CI, 1, width, height, palette)
+
+    def add_snowmen(self):
+        """Frappe's two-part snowmen use the shared burst and respawn reaction."""
+        size = 3.2 * self.scale
+        body = self.add_actor_sprite('snowman_body', [self.ci8_sprite(0x4b20, 0x5d20)], size, size)
+        head = self.add_actor_sprite('snowman_head', [self.ci8_sprite(0x4b20, 0x4d20)], size, size)
+        burst = self.add_actor_sprite('snowman_shards', [self.ci8_sprite(0x6d20, 0x6f20, 32, 32)], size, size)
+        spawns = self.object_table(SNOWMAN_SPAWNS)
+        for index in range(19):
+            x, y, z, _ = struct.unpack_from('>4h', self.data.rom, spawns + 8 * index)
+            body_at = len(self.movers)
+            for key, lift, damage, reaction, hit in (
+                (body, 3, mkds_movers.SPIN_DAMAGE, mkds_movers.BURST, (size, size, size)),
+                (head, 8, 0, mkds_movers.BURST_HEAD, (0, 0, 0)),
+            ):
+                self.movers.append({
+                    'key': key, 'spec': mkds_movers.Mover(key[0], (mkds_movers.STILL,), damage,
+                                                        flags=mkds_movers.STRIKE_ON_HIT if damage else 0),
+                    'pos': self.world((x, y + lift, z)), 'rot': (0.0, 0.0, 0.0), 'size': np.ones(3),
+                    'path': None, 'settings': [0] * 8, 'over': 0.0, 'id': None, 'struck': reaction, 'hit': hit,
+                    'on_ground': True,
+                })
+            self.movers.append({'key': burst, 'spec': mkds_movers.Mover(burst[0], (mkds_movers.BURST_SPRITES,), 0),
+                                'pos': self.world((x, y, z)), 'rot': (0.0, 0.0, 0.0), 'size': np.ones(3),
+                                'path': None, 'settings': [0] * 8, 'over': 0.0, 'id': None,
+                                'parent': self.movers[body_at], 'source_scale': self.scale})
+
+    def add_hedgehogs(self):
+        """Yoshi Valley's hedgehogs patrol between ROM endpoints and follow the trail floor."""
+        size = 6.4 * self.scale
+        key = self.add_actor_sprite('hedgehog', [self.ci8_sprite(0x14908, 0x14b08)], size, size)
+        spawns = self.object_table(HEDGEHOG_SPAWNS)
+        count = 15
+        cells = self.ground_cells()
+        for index in range(count):
+            start = self.world(struct.unpack_from('>3h', self.data.rom, spawns + 8 * index))
+            end = self.world(struct.unpack_from('>3h', self.data.rom, spawns + 8 * count + 6 * index))
+            outward = self.ground_patrol(start, end, 0.5 + 0.1 * (index % 6), 6, 12, cells)
+            ticks = outward + [outward[-1]] * 60 + outward[-2::-1] + [outward[0]] * 59
+            self.add_patrol_sprite(key, mkds_motion.Track(ticks), 2 * self.scale)
+
+    def ground_patrol(self, start, end, speed, lift, probe_height, cells):
+        distance = np.linalg.norm((end - start)[[0, 2]])
+        travel = max(1, round(distance / (speed * self.scale)))
+        points = np.linspace(start, end, travel + 1)
+        for pos in points:
+            x, y, z = pos
+            floor = ground_under(x, z, y + probe_height * self.scale,
+                                 cells.get((int(x // 256), int(z // 256)), ()))
+            pos[1] = (floor[0] if floor is not None else y) + lift * self.scale
+        return list(points)
+
+    def add_patrol_sprite(self, key, track, radius, *, struck=None):
+        self.movers.append({
+            'key': key, 'spec': mkds_movers.Mover(key[0], (mkds_movers.KEYS, None), mkds_movers.SPIN_DAMAGE),
+            'pos': track.ticks[0], 'rot': (0.0, 0.0, 0.0), 'size': np.ones(3), 'path': None,
+            'settings': [0] * 8, 'tracks': [track], 'over': 0.0, 'id': None,
+            'hit': (radius, radius, radius), 'struck': struck,
+        })
+
+    def add_crabs(self):
+        """Import the seven crab frames and every beach patrol from the ROM."""
+        frames = [self.ci8_sprite(0xd628, 0xd828 + 4096 * frame) for frame in range(7)]
+        size = 4.8 * self.scale
+        key = self.add_actor_sprite('beach_crab', frames, size, size)
+        spawns = self.object_table(BEACH_CRAB_SPAWNS)
+        cells = self.ground_cells()
+        for index in range(10):
+            x, end_x, z, end_z = struct.unpack_from('>4h', self.data.rom, spawns + index * 8)
+            start, end = self.world((x, 0, z)), self.world((end_x, 0, end_z))
+            outward = self.ground_patrol(start, end, 0.8, 2.5, 40, cells)
+            homeward = self.ground_patrol(end, start, 0.8, 2.5, 40, cells)
+            ticks = outward[:-1] + [outward[-1]] * 60 + homeward[:-1] + [homeward[-1]] * 60
+            pattern = [i // 3 % 4 for i in range(len(outward) - 1)] + [4 + i // 3 % 3 for i in range(60)]
+            self.add_patrol_sprite(key, mkds_motion.Track(ticks, pattern=pattern * 2),
+                                   1.5 * self.scale, struck=mkds_movers.KNOCK_CRAB)
+
+    def object_spline(self, table):
+        """Sample a closed MK64 cubic B-spline once per source update."""
+        rom = self.data.rom
+        count, = struct.unpack_from('>H', rom, table)
+        points = np.frombuffer(rom, dtype='>i2', count=count * 4, offset=table + 2).reshape(count, 4)
+        out = []
+        for i in range(count):
+            controls = points[(i + np.arange(4)) % count]
+            a, b = controls[:2, 3]
+            timer = 0
+            while timer < 10000:
+                t = timer / 10000.0
+                weights = np.array(((1 - t)**3, 3*t**3 - 6*t*t + 4, -3*t**3 + 3*t*t + 3*t + 1, t**3)) / 6
+                out.append(weights @ controls[:, :3])
+                timer += max(1, int(10000 / (a + (b - a) * t)))
+        return np.array(out)
+
+    def add_anim_patrol(self, key, points, *, damage=0, radius=0, size=1, start=0):
+        """Send a sampled racing-object path to the shared mover clock."""
+        ticks = [self.world(pos) for pos in points for _ in range(2)]
+        track = mkds_motion.Track(ticks, start=start * 2, step=2)
+        flags = mkds_movers.FACE_PATH
+        self.movers.append({'key': key, 'spec': mkds_movers.Mover(key[0], (mkds_movers.KEYS, None), damage, flags=flags),
+                            'pos': ticks[0], 'rot': (0.0, 0.0, 0.0), 'size': np.full(3, size),
+                            'path': None, 'settings': [0] * 8, 'over': 0.0, 'id': None, 'tracks': [track],
+                            'hit': self.world((radius,) * 3)})
+
+    def add_seagulls(self):
+        """Import the beach's ten birds, each following one of the four ROM splines."""
+        key = ('koopa_seagull', False, None)
+        self.mover_models[key] = self.animated_actor_model(0x169b0, 0x16b60, 0.2)
+        table = self.object_table('0016003200aa01f400280032008200c80028')
+        routes = [self.object_spline(table + offset) for offset in (0x0, 0xbc, 0x180, 0x24c)]
+        rng = random.Random(64)
+        for index in range(10):
+            centre = (-985, 15, 1200) if index < 5 else (328, 20, 2541)
+            origin = np.array(centre) + (rng.randrange(-100, 100), rng.randrange(20), rng.randrange(-100, 100))
+            self.add_anim_patrol(key, origin + routes[index % len(routes)])
+
+    def add_penguins(self):
+        """Import Sherbet Land's large penguin and the two groups of smaller penguins."""
+        idle, walking = ('penguin_idle', False, None), ('penguin_walk', False, None)
+        self.mover_models[idle] = self.animated_actor_model(0x8eb0, 0x9ac8, 0.2)
+        self.mover_models[walking] = self.animated_actor_model(0x8eb0, 0x9ac8, 0.2, 1)
+        table = self.object_table('0018ffec000000000050fff20000fff20050')
+        self.add_anim_patrol(idle, self.object_spline(table) + (-383, 2, -690),
+                             damage=mkds_movers.SPIN_DAMAGE, radius=12)
+        for x, z, radius, turn in ((-2960, 1521, 100, 0x150), (-2490, 1612, 80, 0x100),
+                                   (-2098, 1624, 80, -0x100), (-2080, 1171, 80, 0x150)):
+            count = round(65536 / abs(turn))
+            angles = np.linspace(0, math.copysign(2 * math.pi, turn), count, endpoint=False)
+            route = np.column_stack((x + radius * np.sin(angles), np.full(count, -80), z + radius * np.cos(angles)))
+            for start in (0, count // 2):
+                self.add_anim_patrol(idle, route, damage=mkds_movers.SPIN_DAMAGE, radius=4, size=0.4, start=start)
+        for x, z, heading, speed in ((146, -380, 0x9000, 1.0), (380, -766, 0x5000, 1.5),
+                                      (-2300, -210, 0xc000, 2.5), (-2500, -250, 0x4000, 2.5),
+                                      (-535, 875, 0x8000, 2.5), (-250, 953, 0x9000, 2.5)):
+            direction = rotate_y((0.0, 0.0, 1.0), heading * (360 / 65536))
+            speeds = np.concatenate((np.linspace(0.4, 0.8, 15), np.linspace(0.8, speed, 12),
+                                     np.full(30, speed), np.linspace(speed, 0.4, 10)))
+            distances = np.concatenate(([0.0], np.cumsum(speeds)))
+            out = np.array((x, 0, z)) + distances[:, None] * direction
+            course_route = np.concatenate((out, out[-2:0:-1]))
+            self.add_anim_patrol(walking, course_route, damage=mkds_movers.SPIN_DAMAGE, radius=4, size=0.2)
+
+    def add_valley_flags(self):
+        """Bake the flag's five animated cloth joints into shared mover vertex frames."""
+        key = ('valley_flag', False, None)
+        address = [0x060142c0, 0x060143c8, 0x060144a8, 0x06014500, 0x06014558, 0x060145d0]
+        scale = 0.027
+        seg6 = self.data.seg[mk64.SEG6]
+        frames = 29
+        mats, triangles = [], []
+        rsp = lit_rsp()
+        joint_origin = np.repeat([self.world((0, 2040 * scale, 0))], frames, axis=0)
+        joint_turn = np.zeros(frames)
+        for part, dl in enumerate(address):
+            part_mats, part_triangles = self.actor_model([dl], scale, rsp)
+            if part:
+                limb = 0x14714 + (part + 3) * 12
+                frame_count, first = struct.unpack_from('>HH', seg6, limb + 8)
+                if frame_count != frames:
+                    raise ValueError(f'Yoshi Valley flag joint has {frame_count} frames, expected {frames}')
+                joint_turn -= np.array(struct.unpack_from(f'>{frames}h', seg6, 0x145e8 + first * 2)) * (360.0 / 65536)
+            for material, tri in part_triangles:
+                vertices = []
+                for p, uv, colour, _ in tri:
+                    x, y, z = p
+                    if part:
+                        animated = np.array([o + rotate_y((x, -z, y), turn) for o, turn in zip(joint_origin, joint_turn)])
+                    else:
+                        animated = np.repeat([(-y, x, z)], frames, axis=0)
+                    vertices.append((animated[0], uv, colour, None, animated[::2]))
+                triangles.append((material + len(mats), vertices))
+            mats.extend(part_mats)
+            if part and part < len(address) - 1:
+                length = (460, 460, 344, 288)[part - 1] * scale * self.scale
+                joint_origin += [rotate_y((length, 0, 0), turn) for turn in joint_turn]
+        self.mover_models[key] = mats, triangles
+        spawns = self.object_table(VALLEY_FLAG_SPAWNS)
+        for index in range(4):
+            x, y, z, yaw = struct.unpack_from('>3hH', self.data.rom, spawns + index * 8)
+            self.movers.append({
+                'key': key, 'spec': mkds_movers.Mover('valley_flag', (mkds_movers.STILL,), 0),
+                'pos': self.world((x, y, z)), 'rot': (0.0, yaw * (360 / 65536), 0.0),
+                'size': np.ones(3), 'path': None, 'settings': [0] * 8, 'over': 0.0, 'id': None,
+                'on_ground': True,
+            })
+
+    def animated_actor_model(self, armature, animation_list, scale, clip=0):
+        """Read an MK64 armature's display-list stack and bake its joint motion."""
+        seg6 = self.data.seg[mk64.SEG6]
+        animation = n64.u32(seg6, animation_list + clip * 4) & 0xffffff
+        frames, joints, angles, channels = struct.unpack_from('>HHII', seg6, animation + 8)
+        angles &= 0xffffff
+        channels &= 0xffffff
+        ticks = np.arange(frames + (frames % 2 == 0))[::2] % frames
+
+        def channels_at(joint):
+            values = []
+            for axis in range(3):
+                count, first = struct.unpack_from('>HH', seg6, channels + joint * 12 + axis * 4)
+                samples = np.frombuffer(seg6, dtype='>i2', count=count, offset=angles + 2 * first)
+                values.append(samples[np.where(ticks < count, ticks, 0)])
+            return np.array(values, float)
+
+        mats, triangles = [], []
+        rsp = lit_rsp()
+        stack = [np.broadcast_to(np.eye(4), (len(ticks), 4, 4))]
+        joint, keep = 1, False
+        while True:
+            command, words = struct.unpack_from('>II', seg6, armature)
+            current, armature = armature, armature + words * 4
+            if command == 3:
+                break
+            if command == 1:
+                keep = True
+                continue
+            if command == 2:
+                stack.pop()
+                continue
+            if command != 0 or words != 7 or joint > joints:
+                raise ValueError(f'Invalid MK64 armature command {command} at {current:#x}, joint {joint}')
+            if not keep:
+                stack.pop()
+            keep = False
+            model, x, y, z = struct.unpack_from('>I3i', seg6, current + 12)
+            translation = np.array([[x], [y], [z]], float)
+            if joint == 1:
+                translation = translation + channels_at(0)
+            turn = channels_at(joint) * (2 * math.pi / 65536)
+            sx, sy, sz = np.sin(turn)
+            cx, cy, cz = np.cos(turn)
+            local = np.repeat([np.eye(4)], len(ticks), axis=0)
+            local[:, :3, :3] = np.array([
+                [cy * cz, cy * sz, -sy],
+                [sx * sy * cz - cx * sz, sx * sy * sz + cx * cz, sx * cy],
+                [cx * sy * cz + sx * sz, cx * sy * sz - sx * cz, cx * cy],
+            ]).transpose(2, 0, 1)
+            local[:, 3, :3] = translation.T * (scale * self.scale)
+            stack.append(local @ stack[-1])
+            joint += 1
+            if not model:
+                continue
+            part_mats, part = self.actor_model([model], scale, rsp)
+            for material, tri in part:
+                vertices = []
+                for p, uv, colour, _ in tri:
+                    poses = (np.array([*p, 1.0]) @ stack[-1])[:, :3]
+                    vertices.append((poses[0], uv, colour, None, poses))
+                triangles.append((material + len(mats), vertices))
+            mats.extend(part_mats)
+        return mats, triangles
+
+    def add_chain_chomps(self):
+        """Import the two articulated jaws and patrol Rainbow Road against race traffic."""
+        key = ('rainbow_chomp', False, None)
+        self.mover_models[key] = self.animated_actor_model(0x16110, 0x1610c, 0.03)
+
+        path = np.array(self.path_points(self.spec.path), float)
+        # At a four-unit step, a full side-to-side swing takes about 427 source units.
+        # Fit whole swings around the loop so the route joins without a lateral jump.
+        distance = np.linalg.norm(np.roll(path, -1, axis=0) - path, axis=1)
+        length = sum(distance)
+        cycles = round(length / (4 * 4 * 0.8 / 0.03))
+        along = np.concatenate(([0.0], np.cumsum(distance[:-1])))
+        tangent = np.roll(path, -1, axis=0) - np.roll(path, 1, axis=0)
+        side = np.column_stack((-tangent[:, 2], np.zeros(len(path)), tangent[:, 0]))
+        side /= np.maximum(1e-9, np.linalg.norm(side, axis=1))[:, None]
+        for index in (500, 800, 1100):
+            phase = (along - along[index]) * cycles / length
+            sway = 2 / math.pi * np.arcsin(np.sin(phase * 2 * math.pi))
+            route = Lane([self.world(p) for p in (path + side * (48 * sway[:, None]) - (0, 15, 0))[::-1]], True)
+            self.movers.append({'key': key, 'spec': mkds_movers.Mover('rainbow_chomp', (mkds_movers.PATH, mkds_movers.LOOP),
+                                mkds_movers.BLAST, flags=mkds_movers.FACE_PATH),
+                                'pos': route.points[len(path) - 1 - index], 'rot': (0.0, 0.0, 0.0), 'size': np.ones(3),
+                                'path': route, 'settings': [0] * 8, 'over': 0.0, 'id': None, 'on_ground': True,
+                                'world_speed': 4 * VEHICLE_UPDATES * self.scale, 'hit': self.world((30, 22, 30))})
+
+    def add_neon_signs(self):
+        """Import Rainbow Road's ten indexed images and their static or cycling palettes."""
+        prefix = struct.pack('>6f', 1443, 1044, -5478, 1678, 1012, -4840)
+        table = self.object_table(prefix.hex())
+        spawns = [(-1431, 827, -2957), (799, 1193, -5891), (-2013, 555, 0)]
+        spawns.extend(struct.unpack_from('>3f', self.data.rom, table + i * 12) for i in range(7))
+        for i, spawn in enumerate(spawns):
+            name = f'rainbow_neon_{i}'
+            palette = 0x5400 + (i * 5 if i < 3 else i + 12) * 512
+            images = [self.ci8_sprite(palette + j * 512, 0x8000 + i * 4096) for j in range(5 if i < 3 else 1)]
+            key = self.add_actor_sprite(name, images, 256 * self.scale, 256 * self.scale)
+            if i < 3:
+                pattern, _ = self.mover_patterns[key]
+                hold = 5 if i == 2 else 12
+                sequence = [frame for frame in (0, 1, 2, 3, 4, 3, 2, 1) for _ in range(hold)]
+                self.mover_patterns[key] = pattern, sequence
+            self.movers.append({'key': key, 'spec': mkds_movers.Mover(name, (mkds_movers.STILL,), 0),
+                                'pos': self.world(spawn), 'rot': (0.0, 0.0, 0.0), 'size': np.ones(3),
+                                'path': None, 'settings': [0] * 8, 'over': 0.0, 'id': None, 'on_ground': True,
+                                'distant_billboard': True})
+
+    def add_boardwalk_bats(self):
+        """Import Banshee Boardwalk's trash bin and the bat swarms at the two triggers."""
+        key = ('boardwalk_trash_bin', False, None)
+        self.mover_models[key] = self.actor_model([0x0600a9d8], 1.0, lit_rsp())
+        bin_pos = self.world((-1765, 45, 70))
+        roll = [0] * 720
+        for tick in range(210):
+            phase = tick % 16
+            roll[2 * tick + 2:2 * tick + 4] = [-64 * min(phase, 16 - phase)] * 2
+        bin_track = mkds_motion.Track([bin_pos] * len(roll), gates=[(0, 1150 * self.scale, 0, bin_pos)], step=2, roll=roll)
+        self.movers.append({'key': key, 'spec': mkds_movers.Mover(key[0], (mkds_movers.KEYS, None), 0),
+                            'pos': bin_pos, 'rot': (0.0, 0.0, 0.0), 'size': np.ones(3),
+                            'path': None, 'settings': [0] * 8, 'over': 0.0, 'id': None, 'tracks': [bin_track]})
+
+        images = [self.ci8_sprite(0x7bb8, 0x7db8 + frame * 2048, 32, 64) for frame in range(4)]
+        key = self.add_actor_sprite('boardwalk_bat', images, 3.2 * self.scale, 3.2 * self.scale)
+        rng = random.Random(64)
+        for near, radius, count, release, origin, target_x, target_z, limit, rise in (
+            (bin_pos, 1150, 40, 4, (-1775, 25, 130), -2500, (70, 220), -2540, True),
+            (self.world((-1371, 31, -217)), 700, 30, 2, (-1371, 15, -232), -2100, (-290, -90), -2150, False),
+        ):
+            tracks = []
+            for i in range(count):
+                pos = np.array(origin, float) + (-rng.randrange(30), rng.randrange(25), rng.randrange(30))
+                dx, dz = target_x - pos[0], rng.randrange(*target_z) - pos[2]
+                yaw = math.atan2(dz, dx)
+                speed = rng.randrange(5, 9)
+                flight = []
+                pitch = -0x2400
+                while pos[0] > limit:
+                    flight.append(self.world(pos))
+                    if rise:
+                        goal = 0x800 if len(flight) < 30 else 0
+                        pitch += max(-0x400, min(0x400, goal - pitch))
+                        angle = pitch * (2 * math.pi / 65536)
+                    else:
+                        angle = 0.0
+                    pos += speed * np.array((math.cos(yaw) * math.cos(angle), -math.sin(angle),
+                                             math.sin(yaw) * math.cos(angle)))
+                # The source emits several bats per update and rearms after six seconds.
+                # There are two converter keys per source update to keep the flight smooth.
+                wait = 2 * (i // release + 2)
+                ticks = [None] * wait + [p for p in flight for _ in range(2)]
+                ticks += [None] * (720 - len(ticks))
+                pattern = [((tick - wait) // 2) % len(images) for tick in range(len(ticks))]
+                tracks.append(mkds_motion.Track(ticks, gates=[(0, radius * self.scale, 0, near)], step=2,
+                                                hit=3 * self.scale, pattern=pattern))
+            self.movers.append({'key': key, 'spec': mkds_movers.Mover(key[0], (mkds_movers.KEYS, None), mkds_movers.SPIN_DAMAGE),
+                                'pos': near, 'rot': (0.0, 0.0, 0.0), 'size': np.ones(3),
+                                'path': None, 'settings': [0] * 8, 'over': 0.0, 'id': None, 'tracks': tracks})
+
+    def add_boardwalk_fish(self):
+        """Bake the Cheep Cheep's ballistic jump and pitch from its vertical velocity."""
+        key = ('boardwalk_fish', False, None)
+        mats, triangles = self.actor_model([0x06007ba8], 2.0, lit_rsp())
+        yaw = 0x5800 * (360 / 65536)
+        horizontal = rotate_y((0.0, 0.0, 25.0), yaw)
+        origin = np.array((-1650, -200, -1650), float)
+        pos = origin.copy()
+        flight, pitch = [self.world(pos)], [math.atan2(18, abs(horizontal[2]))]
+        speed_y = 18.0
+        for _ in range(70):
+            speed_y -= 0.7
+            pos += horizontal + (0.0, speed_y, 0.0)
+            flight.append(self.world(pos))
+            pitch.append(math.atan2(speed_y, abs(horizontal[2])))
+        sin, cos = np.sin(pitch), np.cos(pitch)
+        animated = []
+        for material, tri in triangles:
+            vertices = []
+            for (x, y, z), uv, colour, _ in tri:
+                poses = np.array([rotate_y((x, yp, zp), yaw) for yp, zp in zip(y * cos + z * sin, z * cos - y * sin)])
+                vertices.append((poses[0], uv, colour, None, poses))
+            animated.append((material, vertices))
+        self.mover_models[key] = mats, animated
+        path = self.path_points(self.spec.path)
+        trigger = self.world(path[165])
+        ticks = [None] * 2 + [p for p in flight for _ in range(2)] + [None] * 6
+        poses = [0.0] * 2 + [2 * i / (2 * len(flight) - 1) for i in range(len(flight)) for _ in range(2)] + [0.0] * 6
+        track = mkds_motion.Track(ticks, gates=[(0, 105 * self.scale, 0, trigger)], step=2, hit=0, anim=poses)
+        self.movers.append({'key': key, 'spec': mkds_movers.Mover(key[0], (mkds_movers.KEYS, None), 0),
+                            'pos': flight[0], 'rot': (0.0, 0.0, 0.0), 'size': np.ones(3),
+                            'path': None, 'settings': [0] * 8, 'over': 0.0, 'id': None, 'tracks': [track]})
+
+    def add_boardwalk_ghosts(self):
+        """Import the shared Boo sheet and place two groups along the original course route."""
+        width, height, count = 48, 40, 29
+        frame_size = width * height
+        block = self.object_table((b'MIO0' + struct.pack('>I', frame_size * count)).hex())
+        sheet = n64.mio0(self.data.rom, block)
+        palette = mk64.rgba16(self.data.seg[mk64.SEG6][0x5c80:0x5e80])
+        for index, frame in enumerate((0, 14)):
+            first = frame * frame_size
+            image = mk64.decode_texture(sheet[first:first + frame_size], mk64.FMT_CI, 1, width, height, palette)
+            key = self.add_actor_sprite(f'boardwalk_boo_{index}', [image], 3.6 * self.scale, 3.0 * self.scale)
+            self.mover_models[('boardwalk_boo', False, index)] = self.mover_models.pop(key)
+        key = ('boardwalk_boo', False, 0)
+        path = self.path_points(self.spec.path)
+        for first, last in ((0xc9, 0x119), (0x1ff, 0x26d)):
+            route = np.array(path[first:last], float)
+            anchor = (route.min(0) + route.max(0)) / 2
+            radius = np.linalg.norm(route - anchor, axis=1).max()
+            self.movers.append({'key': key, 'spec': mkds_movers.Mover(key[0], (mkds_movers.GHOST,), 0),
+                                'pos': self.world(anchor), 'rot': (0.0, 0.0, 0.0), 'size': np.ones(3),
+                                'path': None, 'settings': [radius * self.scale] + [0] * 7, 'over': 0.0,
+                                'id': None, 'ghost_count': 5})
+
+    def add_thwomps(self):
+        """Import the castle's full hazard roster, including the two upper-floor patrols."""
+        key = ('castle_thwomp', False, None)
+        materials, triangles = self.actor_model([0x06009088], 1.0, lit_rsp())
+        face = materials[triangles[0][0]]
+        names = [f'castle_thwomp_face_{frame}' for frame in range(6)]
+        for frame, name in enumerate(names):
+            self.textures.images[name] = self.ci8_sprite(0x6f38, 0x7138 + frame * 1024, 16, 64)
+        face.tex, face.width, face.height = names[0], 16, 64
+        self.mover_models[key] = materials, triangles
+        self.mover_patterns[key] = FramePattern({face.name: names}), None
+
+        # Engine classes share the opening positions. Include the final two rows to select 150cc.
+        signature = '0320f92a00010000044cf92a0001000102bcf95c0002000004b0f8f800020001'
+        signature += '04b0f5ba0003000004b0f59200030001091af5c900040000091af5ab00040001'
+        signature += '091af58d000400020596f92f00060000082af9f200050000073af9f200050001'
+        table = self.object_table(signature)
+        for i in range(12):
+            x, z, group, phase = struct.unpack_from('>4h', self.data.rom, table + i * 8)
+            size = 1.5 if group == 6 else 1.0
+            yaw = 90.0 if group in (3, 5) else -90.0
+            gate = ()
+            if group == 6:
+                poses = [(x, 10, z)] * 360
+                faces = [3 + i // 6 % 3 if i < 108 else 0 for i in range(len(poses))]
+                gate = [(0, 100 * self.scale, 0, self.world(poses[0]))]
+            elif group in (1, 4):
+                peak = 45
+                lower = np.maximum(0.0, peak - np.arange(1, math.ceil(peak / 2) + 1) * 2.0)
+                upper = np.minimum(peak, np.arange(1, peak * 2 + 1) * 0.5)
+                heights = [peak] * 60 + list(lower) + [0.0] * 9 + list(upper)
+                poses = [(x, y, z) for y in heights]
+                faces = [0 if y >= 16 else 1 if y >= 8 else 2 for y in heights]
+                if group == 1:
+                    gate = [(0, 300 * self.scale, 0, self.world(poses[0]))]
+            else:
+                if group == 5:
+                    axis, reach, speed, y = 2, -250, (1.0, 1.5)[phase], 70
+                elif group == 3:
+                    axis, reach, speed, y = 0, 100 if phase == 0 else -100, 5.0, 15
+                    gate = [(0, 300 * self.scale, 0, self.world((x, y, z)))]
+                else:
+                    axis, reach, speed, y = 0, 200 if phase == 0 else -200, 4.0, 20
+                line = np.linspace(0.0, reach, math.ceil(abs(reach) / speed) + 1)
+                offsets = np.concatenate((line, line[-2:0:-1]))
+                poses = np.repeat([[x, y, z]], len(offsets), axis=0).astype(float)
+                poses[:, axis] += offsets
+                faces = [i // 12 % 3 for i in range(len(poses))]
+            ticks = [self.world(p) for p in poses for _ in range(2)]
+            pattern = [f for f in faces for _ in range(2)]
+            start = phase * 120 % len(ticks) if group == 4 else 0
+            damage = mkds_movers.SQUISH if group in (1, 4) else 0
+            track = mkds_motion.Track(ticks, start=start, gates=gate, step=2, pattern=pattern,
+                                      drop_key=self.scale if damage else None)
+            flags = mkds_movers.SOLID | (mkds_movers.DROPS if damage else 0)
+            self.movers.append({'key': key, 'spec': mkds_movers.Mover(key[0], (mkds_movers.KEYS, None), damage, flags=flags),
+                                'pos': ticks[0], 'rot': (0.0, yaw, 0.0), 'size': np.full(3, size),
+                                'path': None, 'settings': [0] * 8, 'over': 0.0, 'id': None, 'tracks': [track]})
+
+    def smoke_pixels(self):
+        """The four common I8 particle tiles."""
+        data = self.data.seg[mk64.SEG13]
+        return np.frombuffer(data, dtype=np.uint8, count=4 * 1024, offset=0x2bc58).reshape(4, 32, 32)
+
+    def flame_frames(self):
+        """Apply the source's orange flame tint to the common puffs."""
+        images = []
+        for frame in self.smoke_pixels():
+            amount = frame.astype(float) / 255
+            rgb = np.stack((100 + amount * 155, 20 + amount * 210, amount * 70), axis=2)
+            images.append(np.dstack((rgb, (frame > 100) * 255)).astype(np.uint8))
+        return images
+
+    def add_vehicle_exhaust(self, parent, mounts, interval, life):
+        """Emit a rising trail at each local chimney as a vehicle follows its path."""
+        name = 'vehicle_exhaust'
+        key = (name, False, None)
+        if key not in self.mover_models:
+            raw = self.data.seg[mk64.SEG13][0x29458:0x29858]
+            image = mk64.decode_texture(raw, mk64.FMT_I, 1, 32, 32)
+            key = self.add_actor_sprite(name, [image], 16 * self.scale, 16 * self.scale)
+        spec = mkds_movers.Mover(name, (mkds_movers.EXHAUST, interval, life), 0)
+        for xyz in mounts:
+            self.movers.append({'key': key, 'spec': spec, 'pos': parent['pos'], 'rot': (0.0, 0.0, 0.0),
+                                'size': np.ones(3), 'path': None, 'settings': [0] * 8, 'over': 0.0, 'id': None,
+                                'parent': parent, 'exhaust_offset': self.world(xyz), 'source_scale': self.scale})
+
+    def add_start_balloons(self):
+        """Import and tint the two original HUD balloon halves for the race staging area."""
+        origins = {'mario_raceway': ((0, 5, -240), 200, 150),
+                   'royal_raceway': ((-64, 5, -330), 360, 180),
+                   'luigi_raceway': ((-140, -44, -215), 300, 150)}
+        origin, width, depth = origins[self.name]
+        rom = self.data.rom
+        colours = self.object_table('c801000070011079510059707055007a7e00')
+        palette = mk64.rgba16(rom[colours - 0x1c60:colours - 0x1a60])
+        parts = []
+        for signature in ('4d494f30000008000000003c000001b4', '4d494f30000008000000002c00000146'):
+            pixels = n64.mio0(rom, self.object_table(signature))
+            parts.append(mk64.decode_texture(pixels, mk64.FMT_CI, 1, 64, 32, palette))
+        balloon = np.concatenate(parts, axis=0)
+        tracks = [[] for _ in range(8)]
+        rng = random.Random(64)
+        for _ in range(100):
+            across = rng.randrange(width)
+            y = rng.randrange(30)
+            z = rng.randrange(depth)
+            pos = np.array(origin) + (width / 2 - across, y, 200 - z)
+            speed = 0.8 + 0.25 * (across % 4)
+            motion = [self.world(pos + (0, speed * age, 0)) for age in range(math.ceil(60 / speed) + 28)]
+            ticks = [p for p in motion for _ in range(2)] + [None] * 8
+            tracks[across % 8].append(mkds_motion.Track(ticks, gates=[(len(ticks) - 2, 0, mkds_motion.LAP_ONCE, None)],
+                                                     step=2, hit=0))
+        for i, group in enumerate(tracks):
+            if not group:
+                continue
+            tint = np.frombuffer(rom[colours + 3 * i:colours + 3 * i + 3], np.uint8).astype(float) / 255
+            image = balloon.copy()
+            image[:, :, :3] = (255 * (image[:, :, :3] / 255) * tint).astype(np.uint8)
+            key = self.add_actor_sprite(f'start_balloon_{i}', [image], 4.8 * self.scale, 4.8 * self.scale)
+            self.movers.append({'key': key, 'spec': mkds_movers.Mover(key[0], (mkds_movers.KEYS, None), 0),
+                                'pos': group[0].ticks[0], 'rot': (0.0, 0.0, 0.0), 'size': np.ones(3),
+                                'path': None, 'settings': [0] * 8, 'over': 0.0, 'id': None, 'tracks': group})
+
+    def add_sky_sprites(self):
+        """Pack the ROM's horizon-relative cloud and star sheets for the viewport renderer."""
+        clouds = {
+            'luigi_raceway': ('04fafff6009600004718003c007d0000', '4d494f3000000c000000007c000002bc'),
+            'moo_moo_farm': ('00b60050004100004718003c00640000', '4d494f3000000c000000007400000274'),
+            'yoshi_valley': ('00b60050004100004718003c00640000', '4d494f3000000c000000007400000274'),
+            'koopa_troopa_beach': ('1554001e00c80000ce2c001e00c80000', '4d494f30000010000000005c0000029e'),
+            'royal_raceway': ('60b0003c007d0000b8d8003700640000d548000a00820000', '4d494f30000010000000006000000298'),
+            'sherbet_land': ('4718003c007d00005550004600960000954c002d004b0000f5460028004b0000',
+                             '4d494f3000000c000000007800000236'),
+            'kalimari_desert': ('1ffe0028004b000060b0003c007d0000', '4d494f300000100000000068000002aa'),
+            'mario_raceway': ('1ffe0028004b000060b0003c007d0000', '4d494f300000100000000068000002aa'),
+        }
+        stars = {
+            'toads_turnpike': '02220032000a000004fa0046000f0000',
+            'rainbow_road': '02220032000a000004fa0046000f0000',
+            'wario_stadium': '02220050000a000004fa0064000f0000',
+        }
+        if self.name in clouds:
+            signature, texture = clouds[self.name]
+            pixels = n64.mio0(self.data.rom, self.object_table(texture))
+            width, height, twinkle = 64, 32, 0
+        elif self.name in stars:
+            signature = stars[self.name]
+            pixels = self.data.seg[mk64.SEG13][0x293d8:0x29458]
+            width, height, twinkle = 16, 16, 1
+        elif self.name == 'frappe_snowland':
+            self.add_falling_snow()
+            return
+        else:
+            return
+        groups = {}
+        table = self.object_table(signature)
+        for yaw, height_above, size, group in struct.iter_unpack('>4h', self.data.rom[table:table + 8 * 100]):
+            if yaw == -1:
+                break
+            groups.setdefault(group, []).append((yaw, height_above, size))
+        else:
+            raise ValueError(f'{self.name}: sky sprite table is missing its terminator')
+        size = width * height // 2
+        for group, places in groups.items():
+            image = mk64.decode_texture(pixels[group * size:(group + 1) * size], mk64.FMT_I, 0, width, height)
+            name = f'sky_star_{group}' if twinkle else f'sky_cloud_{group}'
+            key = self.add_actor_sprite(name, [image], 4, 4)
+            spec = mkds_movers.Mover(name, (mkds_movers.SKY_SPRITES, width, height, twinkle), 0)
+            self.movers.append({'key': key, 'spec': spec, 'pos': self.start[0], 'rot': (0.0, 0.0, 0.0),
+                                'size': np.ones(3), 'path': None, 'settings': [0] * 8, 'over': 0.0,
+                                'id': None, 'sky_sprites': places})
+
+    def add_falling_snow(self):
+        """Falling snow uses the same source sprite as the stars, drawn in front of the sky."""
+        pixels = self.data.seg[mk64.SEG13][0x293d8:0x29458]
+        image = mk64.decode_texture(pixels, mk64.FMT_I, 0, 16, 16)
+        key = self.add_actor_sprite('falling_snow', [image], 4, 4)
+        spec = mkds_movers.Mover(key[0], (mkds_movers.SKY_SPRITES, 16, 16, 2), 0)
+        self.movers.append({'key': key, 'spec': spec, 'pos': self.start[0], 'rot': (0.0, 0.0, 0.0),
+                            'size': np.ones(3), 'path': None, 'settings': [0] * 8, 'over': 0.0,
+                            'id': None, 'sky_sprites': []})
+
+    def add_torch_particles(self):
+        """Place the Jungle Parkway's eight continuously flickering torch sprites."""
+        key = self.add_actor_sprite('jungle_torch', self.flame_frames(), 12.8 * self.scale, 12.8 * self.scale)
+        pattern, _ = self.mover_patterns[key]
+        self.mover_patterns[key] = pattern, [0, 0, 1, 1, 2, 2, 3, 3]
+        table = self.object_table('fda6ffa00068fd1fffa10136fcb0ffa6021d')
+        for i in range(8):
+            position = self.world(struct.unpack_from('>3h', self.data.rom, table + i * 6))
+            self.movers.append({'key': key, 'spec': mkds_movers.Mover(key[0], (mkds_movers.STILL,), 0),
+                                'pos': position, 'rot': (0.0, 0.0, 0.0), 'size': np.ones(3),
+                                'path': None, 'settings': [0] * 8, 'over': 0.0, 'id': None, 'on_ground': True})
+
+    def add_kiwano_fruit(self):
+        """Import the three fruit frames for the runtime's grass-triggered projectile."""
+        first = self.object_table('4d494f300000040000000064000000c2')
+        rom = self.data.rom
+        palette = mk64.rgba16(self.data.seg[mk64.SEG6][0x13978:0x13b78])
+        frames = [mk64.decode_texture(n64.mio0(rom, first + offset), mk64.FMT_CI, 1, 32, 32, palette)
+                  for offset in (0, 0x330, 0x69c)]
+        key = self.add_actor_sprite('kiwano_fruit', frames, 2 * self.scale, 2 * self.scale)
+        route = Lane([self.world(point) for point in self.path_points(self.spec.path)], True)
+        spec = mkds_movers.Mover(key[0], (mkds_movers.GRASS_PROJECTILE,), mkds_movers.SPIN_DAMAGE, count=4)
+        self.movers.append({'key': key, 'spec': spec,
+                            'pos': route.points[0], 'rot': (0.0, 0.0, 0.0), 'size': np.ones(3),
+                            'path': route, 'settings': [0] * 8, 'over': 0.0, 'id': None, 'source_scale': self.scale})
+
+    def add_statue_flames(self):
+        """Import the five statue emitters using the smoke sheet the source tints orange."""
+        images = self.flame_frames()
+        table = self.object_table('08890075f90a08890075f9d007c10075f90a07c10075f9d0')
+        emitters = [((-68, 80, -1840), 0x2100, 750, 20, 8.0, 14, 1.0, 4.0)]
+        for index in range(4):
+            at = struct.unpack_from('>3h', self.data.rom, table + index * 6)
+            emitters.append((at, (index % 2) * 0x8000, 300, 10, 4.0, 2, 0.5, 1.0))
+        for (origin, yaw, near, count, speed, tilt_ticks, first, largest) in emitters:
+            name = 'statue_flame_large' if count == 20 else 'statue_flame_small'
+            duration = tilt_ticks + 10
+            key = (name, False, None)
+            if key not in self.mover_models:
+                key = self.add_actor_sprite(name, images, 16 * self.scale, 16 * self.scale)
+                materials, triangles = self.mover_models[key]
+                growth = np.minimum(largest, first + 0.1 * np.arange(0, 2 * duration + 1, 2))
+                self.mover_models[key] = materials, [
+                    (mi, [(np.array(p) * first, uv, colour, normal, growth[:, None] * p)
+                          for p, uv, colour, normal in tri]) for mi, tri in triangles
+                ]
+            at = self.world(origin)
+            angles = [max(0, 0xc00 - 0x400 * max(0, i - tilt_ticks)) * 2 * math.pi / 65536 for i in range(duration)]
+            offsets = [(0.0, -speed * math.sin(pitch), speed * math.cos(pitch)) for pitch in angles]
+            delta = np.cumsum([rotate_y(p, yaw * (360 / 65536)) for p in offsets], axis=0)
+            flight = [self.world(origin + p) for p in delta]
+            tracks = []
+            for index in range(count):
+                ticks, anim, pattern = [None] * 480, [0.0] * 480, [0] * 480
+                for fire in (0, 90, 180):
+                    for age, pos in enumerate(flight):
+                        start = fire + index * 2 + age + 2
+                        ticks[start] = pos
+                        anim[start] = 2 * age / (2 * duration + 1)
+                        pattern[start] = (age + index) % len(images)
+                tracks.append(mkds_motion.Track([p for p in ticks for _ in range(2)], gates=[(0, near * self.scale, 0, at)],
+                                                step=2, hit=0, anim=[a for a in anim for _ in range(2)],
+                                                pattern=[p for p in pattern for _ in range(2)]))
+            self.movers.append({'key': key, 'spec': mkds_movers.Mover(name, (mkds_movers.KEYS, None), 0),
+                                'pos': at, 'rot': (0.0, 0.0, 0.0), 'size': np.ones(3),
+                                'path': None, 'settings': [0] * 8, 'over': 0.0, 'id': None, 'tracks': tracks})
+
+    def add_balloon(self):
+        """Import the balloon and move its crate on the same keys, ten source units below."""
+        key = ('luigi_balloon', False, None)
+        mats, triangles = self.actor_model([0x0600f960, 0x0600f650], 1, lit_rsp())
+        self.mover_models[key] = mats, triangles
+        # init_hot_air_balloon descends once. The later rise, hover and descent repeat.
+        height = 300.0
+        heights = [height]
+        while height > 18:
+            height -= 2
+            heights.append(height)
+        for tick in range(1, 41):
+            height += -2 + 0.05 * tick
+            heights.append(height)
+        heights.extend([height] * (-len(heights) % 3))
+        restart = len(heights)
+        bottom = height
+        rise = [0.05 * tick for tick in range(1, 21)] + [1.0] * 90 + [1.0 - 0.05 * tick for tick in range(1, 21)]
+        for velocity in rise + [-v for v in rise]:
+            height += velocity
+            heights.append(height)
+        heights.extend([bottom] * 91)
+        heights.extend([bottom] * ((1 - len(heights)) % 3))  # retain the last sample on the key grid
+        placement = {'rot': (0.0, 0.0, 0.0), 'size': np.ones(3), 'path': None,
+                     'settings': [0] * 8, 'over': 0.0, 'id': None}
+        for model, lift, damage in ((key, 0.0, 0), (None, -10.0, mkds_movers.ITEM_BOX)):
+            ticks = [self.world((-176, y + lift, -2323)) for y in heights]
+            motion = mkds_motion.Track(ticks, restart=restart, yaw_rate=16 * mkds_movers.TICKS if model else 0)
+            self.movers.append({
+                **placement, 'key': model,
+                'spec': mkds_movers.Mover(model[0] if model else None, (mkds_movers.KEYS, None), damage),
+                'pos': ticks[0], 'tracks': [motion], 'crate_centered': model is None,
+            })
+
     def add_moles(self):
         """Moo Moo Farm's moles (MOLE_HOLES): a keyed picture at each hole, its frames a texture pattern."""
         seg6 = self.data.seg[mk64.SEG6]
         palette = mk64.rgba16(bytes(seg6[MOLE_TLUT:MOLE_TLUT + 512]))
-        m = Material()
-        m.name, m.pal, m.tex0 = 'mole', None, self.textures
-        names = []
+        frames = []
         for f in range(MOLE_FRAME_COUNT):
             at = MOLE_FRAMES + 0x800 * f
-            names.append(f'mole{f}')
-            self.textures.images[names[-1]] = mk64.decode_texture(bytes(seg6[at:at + 0x800]), mk64.FMT_CI, 1, 32, 64, palette)
-        m.tex, m.width, m.height = names[0], 32, 64
-        m.texmtx, m.teximage = (1.0, 1.0, 0.0, 0.0), (1 << 16) | (1 << 18)  # S repeats mirrored: the frame is half a mole
-        m.polygon_attr = (31 << 16) | (1 << 6)
+            frames.append(mk64.decode_texture(bytes(seg6[at:at + 0x800]), mk64.FMT_CI, 1, 32, 64, palette))
         h = MOLE_QUAD * MOLE_SCALE * self.scale
-        quad = [((-h, -h, 0.0), (0.0, 64.0)), ((h, -h, 0.0), (64.0, 64.0)), ((h, h, 0.0), (64.0, 0.0)), ((-h, h, 0.0), (0.0, 0.0))]
-        white = (255.0, 255.0, 255.0)
-        tris = [(0, [(*quad[i], white, None) for i in (0, 1, 2)]), (0, [(*quad[i], white, None) for i in (0, 2, 3)])]
-        key = ('mole', False, None)
-        self.mover_models[key] = ([m], tris)
-        self.mover_patterns[key] = (FramePattern({'mole': names}), None)  # a frame a key
+        key = self.add_actor_sprite('mole', frames, h, h, mirror_s=True)
+        dust_image = mk64.decode_texture(seg6[0x13670:0x13870], mk64.FMT_RGBA, 2, 16, 16)
+        dirt_key = self.add_actor_sprite('mole_dirt', [dust_image], 1.2 * self.scale, 1.2 * self.scale)
         # a pop, a tick at a time: how far over its origin, and its frame
         pop, offset = [], 0.0
         while offset < MOLE_TOP:
@@ -888,6 +1851,7 @@ class Course:
         while offset > MOLE_LOW:
             offset = max(offset - MOLE_SINK, MOLE_LOW)
             pop.append((offset, 0))
+        leap = len(pop)
         speed, tick = MOLE_LEAP, 0
         while True:
             speed -= MOLE_FALL
@@ -909,6 +1873,11 @@ class Course:
                 self.movers.append({'key': key, 'spec': mkds_movers.Mover('mole', (mkds_movers.KEYS, None), mkds_movers.BLAST), 'pos': origin,
                                     'rot': (0.0, 0.0, 0.0), 'size': np.ones(3), 'path': None, 'settings': [0] * 8, 'tracks': [track],
                                     'over': 0.0, 'id': None, 'struck': mkds_movers.TOUCHED, 'hit': (size, size, size)})
+                launch = (wait + leap) // track.step * mkds_movers.KEY_MS
+                self.movers.append({'key': dirt_key, 'spec': mkds_movers.Mover(dirt_key[0], (mkds_movers.BURST_SPRITES,), 0),
+                                    'pos': origin, 'rot': (0.0, 0.0, 0.0), 'size': np.ones(3), 'path': None,
+                                    'settings': [0] * 8, 'over': 0.0, 'id': None, 'launch': launch,
+                                    'parent': self.movers[-1], 'source_scale': self.scale})
 
     def add_ferry(self):
         """D.K.'s Jungle Parkway's paddle boat, run update by update as update_vehicle_paddle_boats runs it, its places
@@ -943,6 +1912,7 @@ class Course:
                             'pos': ticks[0], 'rot': (0.0, 0.0, 0.0), 'size': np.ones(3), 'path': None, 'settings': [0] * 8,
                             'over': 0.0, 'id': None, 'tracks': [mkds_motion.Track(ticks)], 'hit': self.world(FERRY_HALF),
                             'wheels': [(wheel_key(FERRY_WHEEL), self.world(FERRY_WHEEL_AT), turn_rate(FERRY_WHEEL_TURN))]})
+        self.add_vehicle_exhaust(self.movers[-1], [(-30, 180, 45), (30, 180, 45)], 333, 1400)
 
     def add_traffic(self):
         """Toad's Turnpike's vehicles (TRAFFIC): each on its lane of the CPU path, on the ground under it, at its
@@ -985,6 +1955,30 @@ class Course:
                                     'hit': self.world((width, TRAFFIC_HEIGHT, length))})
 
     # ---- collision (src/racing/collision.c: generate_collision_mesh, add_collision_triangle)
+    def drawn_road_collision(self):
+        """Give visible road overlays collision where they closely follow continuous road below."""
+        cells = self.ground_cells()
+        out = []
+        samples = ((.05, .05), (.9, .05), (.05, .9), (.45, .45), (.45, .05), (.05, .45), (1 / 3, 1 / 3))
+        for mi, tri in self.draw_only_ground:
+            material = self.mats[mi]
+            if (material.polygon_attr >> 16) & 31 != 31 or np.any(self.textures.images[material.tex][..., 3] != 255):
+                continue
+            a, b, c = [v[0] for v in tri]
+            n = np.cross(b - a, c - a)
+            if n[1] <= 0 or n[1] < np.linalg.norm(n) * 0.9:
+                continue
+            gaps = []
+            for u, v in samples:
+                p = a + (b - a) * u + (c - a) * v
+                hit = ground_under(p[0], p[2], p[1] + 2 * self.scale, cells.get((int(p[0] // 256), int(p[2] // 256)), ()))
+                if hit is None or kcl_type(hit[1][4]) != ROAD:
+                    break
+                gaps.append(p[1] - hit[0])
+            if len(gaps) == len(samples) and 3 * self.scale < max(gaps) <= 12 * self.scale:
+                out.append((a, b, c, n / np.linalg.norm(n), ROAD << 8))
+        return out
+
     def collision(self):
         out = []
         sources = [(a, s, 0) for a, s in self.spec.collide]
@@ -996,9 +1990,11 @@ class Course:
         for address, surface, flags in sources:
             for vs, _ in self.data.run(address, skip=self.spec.skip):
                 if not all(v[3] == NO_COLLISION_FLAG for v in vs):
-                    triangles.append(([v[0] for v in vs], surface, flags))
-        weld = seam_weld([c for tri, _, _ in triangles for c in tri])
-        for corners, surface, flags in triangles:
+                    vertex_flag = vs[0][3] if all(v[3] == vs[0][3] for v in vs) else 0
+                    triangles.append(([v[0] for v in vs], surface, flags, vertex_flag))
+        weld = seam_weld([c for tri, _, _, _ in triangles for c in tri])
+        path_bottom = min(p[1] for p in self.path_points(self.spec.path))
+        for corners, surface, flags, vertex_flag in triangles:
             p = [np.array(weld[c], float) for c in corners]
             n = np.cross(p[1] - p[0], p[2] - p[0])
             length = np.linalg.norm(n)
@@ -1012,9 +2008,29 @@ class Course:
             # the game tests a triangle facing most along y as ground, the rest as walls
             floor = abs(n[1]) >= abs(n[0]) and abs(n[1]) >= abs(n[2])
             kind = SURFACES.get(surface, ROAD) if floor else WALL
+            if floor and vertex_flag == RESCUE_VERTEX_FLAG:
+                kind = FALL
+            # A flat default-surface basin far below the driveable route is a
+            # landing floor for the fall, not a place to resume driving.
+            if surface == SURFACE_DEFAULT and n[1] > 0.99 and max(v[1] for v in p) < path_bottom - FALL_DEPTH:
+                kind = FALL
             q = [self.world(x) for x in p]
-            out.append((q[0], q[1], q[2], n, kind << 8))
-            self.surfaces.append(surface)
+            response = TUMBLE_GROUND if floor and n[1] > 0 and vertex_flag == TUMBLE_VERTEX_FLAG else 0
+            height = self.spec.fall
+            # The dry exception is spatial. A default floor can overlap the
+            # snow mesh exactly, so its rescue height comes from the cut-out plane.
+            if floor and height is not None and self.spec.dry is None and kind != FALL and min(v[1] for v in p) < height:
+                poly = [{'pos': v} for v in q]
+                for above, terrain in ((True, kind), (False, FALL)):
+                    for tri in fan(clip(poly, 'pos', 1, height * self.scale, above)):
+                        if area(tri) > 1e-6:
+                            attr = (terrain << 8) | (response if above else 0)
+                            out.append((*[v['pos'] for v in tri], n, attr))
+                            self.surfaces.append(surface)
+            else:
+                attr = (kind << 8) | (response if kind != FALL else 0)
+                out.append((q[0], q[1], q[2], n, attr))
+                self.surfaces.append(surface)
         return self.drop_buried_walls(out)
 
     def drop_buried_walls(self, tris):
@@ -1056,8 +2072,9 @@ class Course:
             a, b, c, d = (np.array(v, float) for v in ((x0, y, z0), (x1, y, z0), (x1, y, z1), (x0, y, z1)))
             return [(a, c, b, up, FALL << 8), (a, d, c, up, FALL << 8)]
 
+        zones = [tri for zone in self.spec.rescue_zones for tri in quad(*self.world(zone))]
         if self.spec.fall is None:
-            return quad(low[0], low[2], high[0], high[2], lowest)
+            return zones + quad(low[0], low[2], high[0], high[2], lowest)
         y = self.spec.fall * self.scale
         cell = FALL_CELL * self.scale
         columns, rows = int((high[0] - low[0]) // cell) + 1, int((high[2] - low[2]) // cell) + 1
@@ -1069,21 +2086,43 @@ class Course:
                     for j in range(int((min(zs) - low[2]) // cell), int((max(zs) - low[2]) // cell) + 1):
                         open_cells.add((i, j))
         if not open_cells:
-            return quad(low[0], low[2], high[0], high[2], y)
-        out = quad(low[0], low[2], high[0], high[2], lowest)
-        for j in range(rows):
+            return zones + quad(low[0], low[2], high[0], high[2], y)
+        out = zones + quad(low[0], low[2], high[0], high[2], lowest)
+        active = {}
+        for j in range(rows + 1):
+            runs = {}
             i = 0
-            while i < columns:
+            while j < rows and i < columns:
                 if (i, j) in open_cells:
                     i += 1
                     continue
                 start = i
                 while i < columns and (i, j) not in open_cells:
                     i += 1
-                out += quad(low[0] + start * cell, low[2] + j * cell, low[0] + i * cell, low[2] + (j + 1) * cell, y)
+                run = (start, i)
+                runs[run] = active.pop(run, j)
+            for (start, end), first_row in active.items():
+                out += quad(low[0] + start * cell, low[2] + first_row * cell, low[0] + end * cell, low[2] + j * cell, y)
+            active = runs
         return out
 
     # ---- route, spawns
+    def water_collision(self):
+        """Use the water mesh footprint at its rendered height for the rescue surface."""
+        if self.spec.water is None:
+            return []
+        out = []
+        for vs, _ in self.data.run(self.spec.water):
+            a, b, c = [self.world(v[0]) for v in vs]
+            # The global fall plane already covers the course's lowest water.
+            if a[1] <= self.spec.fall * self.scale:
+                continue
+            n = np.cross(b - a, c - a)
+            if n[1] < 0:
+                b, c, n = c, b, -n
+            out.append((a, b, c, n / np.linalg.norm(n), FALL << 8))
+        return out
+
     def path_points(self, offset):
         seg6 = self.data.seg[mk64.SEG6]
         out = []

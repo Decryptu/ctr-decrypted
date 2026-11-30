@@ -103,6 +103,7 @@ int CustomOffline_RuntimeAudio(const void **data, size_t *size);
    xdelta import, -1 otherwise or when inactive. A package without its own
    .sca plays that level's retail music; with -1 it plays Crash Cove's. */
 int CustomOffline_MusicFallbackLevel(void);
+int CustomOffline_HasSnowOrIce(void);
 /* Set by the custom page right after BeginRuntime succeeds (-1 clears it). */
 void CustomOffline_SetMusicFallbackLevel(int level);
 /* BIGFILE group mapping: returns 1 VRM / 2 LEV / 0 unrelated. */

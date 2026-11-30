@@ -872,10 +872,12 @@ void VehStuckProc_MaskGrab_PhysLinear(struct Thread *t, struct Driver *d);
 void VehStuckProc_MaskGrab_Animate(struct Thread *t, struct Driver *d);
 void VehStuckProc_MaskGrab_Init(struct Thread *t, struct Driver *d);
 void VehFlight_CheckGates(struct Driver *d);
+int VehFlight_JumpGravity(const struct Driver *d, int gravity);
 void VehFlight_Init(struct Thread *t, struct Driver *d);
 void ConvertedMover_LInB(struct Instance *inst);
 void ConvertedTrack_TexPatterns(struct Level *level, int timer);
 void ConvertedMover_LevelStart(const struct InstDef *definitions, int count);
+void ConvertedMover_RenderEffects(struct GameTracker *gGT, const struct PushBuffer *view, struct PrimMem *primMem);
 PsxTextureLayoutPtr *ConvertedMover_TexLayout(const struct Instance *inst, const struct ModelHeader *mh);
 void COLL_MOVED_AddCarry(const struct Driver *d, s32 dx, s32 dy, s32 dz);
 

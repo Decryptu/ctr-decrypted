@@ -1275,11 +1275,13 @@ internal bool NativeGpu_HardwareSkipsTriangle(const VERTTYPE *a, const VERTTYPE 
 // Seen against a bright sky such a join is a line of holes. Each opaque polygon
 // grows by a fraction of a pixel (units of the 512-wide PS1 screen, about 0.9 of
 // a pixel at 1080p), so neighbours overlap, and the depth test hides the overlap.
+// Blended polygons must retain their coverage or the shared edge blends twice.
 #define NATIVE_GPU_LEVEL_POLYGON_GROWTH 0.25f
 
 internal void NativeGpu_GrowLevelPolygon(int vertices)
 {
-	if (!s_gpu.levelPrim || !s_gpu.levelDepthTested || s_gpu.levelWater)
+	if (!s_gpu.levelPrim || !s_gpu.levelDepthTested || s_gpu.levelWater ||
+	    s_gpu.splits[s_gpu.splitIndex].levelBlended)
 	{
 		return;
 	}

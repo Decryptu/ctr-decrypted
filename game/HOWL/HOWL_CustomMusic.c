@@ -13,10 +13,9 @@
 //   song        the CSEQ pack is copied to a buffer of its own and parsed in
 //               place of howl_SetSong/howl_LoadSong
 //
-// Without an .sca, or when it is refused, the race keeps the fixed default
-// (Crash Cove's bank and song, native_custom_identity.h), or the retail bank
-// and song of the track an xdelta-imported package replaces
-// (CustomOffline_MusicFallbackLevel).
+// Without an admitted .sca, a race uses the bank and song of the retail
+// track it replaces, Polar Pass for a standalone snowy track, or Crash Cove
+// for other standalone tracks.
 //
 // The Cortex Vortex race of a content plan (a pad or a cup leg, on host level 13)
 // uses the same path with the .sca that ships with the project
@@ -118,18 +117,26 @@ void HOWL_CustomMusic_Reset(void)
 	HOWL_CustomMusic_ReleaseCortex();
 }
 
-// The music of a custom-page race that plays no .sca: the retail bank and song
-// of the track an imported package replaces, Crash Cove's when that is not
-// known. Bank and song always come from the same level.
-int HOWL_CustomMusic_FallbackFXBank(void)
+// A package replacing a retail race keeps its original sound bank and song.
+// For standalone snowy tracks, use Polar Pass so the snow and ice samples
+// are present alongside the usual asphalt and dirt sounds.
+internal int HOWL_CustomMusic_FallbackLevel(void)
 {
 	int level = CustomOffline_MusicFallbackLevel();
+	if (level < 0 && CustomOffline_HasSnowOrIce())
+		return POLAR_PASS;
+	return level;
+}
+
+int HOWL_CustomMusic_FallbackFXBank(void)
+{
+	int level = HOWL_CustomMusic_FallbackLevel();
 	return level >= 0 ? data.levBank_FX[level] : CTR_CUSTOM_FX_BANK;
 }
 
 int HOWL_CustomMusic_FallbackSongBank(void)
 {
-	int level = CustomOffline_MusicFallbackLevel();
+	int level = HOWL_CustomMusic_FallbackLevel();
 	return level >= 0 ? data.levBank_Song[level] : CTR_CUSTOM_SONG_BANK;
 }
 

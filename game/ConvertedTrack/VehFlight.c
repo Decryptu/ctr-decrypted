@@ -8,7 +8,8 @@
 // The level's ptrSpawnType2_PosRot holds one list per flight, written by
 // tools/tracks/lev_patch.py. Record 0 is the gate: pos.x and pos.y are how far
 // from the first point, sideways and in height, a kart may cross it, pos.z the
-// speed in level units a second (0: the kart's own). The other records are the
+// speed in level units a second (0: the kart's own). A negative value marks
+// a physical jump and gives the gravity percentage over the gap. The other records are the
 // path: pos, and rot as the kart's up direction scaled by 4096. A gate is the
 // plane through the first point, square to the path, crossed going forward, so
 // a fast kart cannot pass it between frames and a kart going back never fires it.
@@ -34,6 +35,32 @@ static const struct SpawnPosRot *VehFlight_Records(const struct Level *level, in
 static int VehFlight_LastRecord(const struct Level *level, int flight)
 {
 	return PSX_GET(level->ptrSpawnType2_PosRot)[flight].numCoords - 1;
+}
+
+int VehFlight_JumpGravity(const struct Driver *d, int gravity)
+{
+	const struct Level *level = GAME_TRACKER->level1;
+	if (level == NULL || NativeLevel_MudAtWorldZero(level->configFlags))
+		return gravity;
+
+	for (int i = 0; i < level->numSpawnType2_PosRot; i++)
+	{
+		const struct SpawnPosRot *r = VehFlight_Records(level, i);
+		const int last = VehFlight_LastRecord(level, i);
+		const int percent = -(int)r[0].pos.z;
+		if (percent < 1 || percent > 100 || last < 3)
+			continue;
+		const struct SpawnPosRot *takeoff = &r[1], *landing = &r[last - 1];
+		const float dx = landing->pos.x - takeoff->pos.x, dz = landing->pos.z - takeoff->pos.z;
+		const float x = d->posCurr.x / 256.0f - takeoff->pos.x, z = d->posCurr.z / 256.0f - takeoff->pos.z;
+		const float length2 = dx * dx + dz * dz;
+		const float along = x * dx + z * dz;
+		const float across = x * dz - z * dx;
+		const float width = r[0].pos.x * 2.0f;
+		if (along >= 0 && along < length2 && across * across <= width * width * length2)
+			return gravity * percent / 100;
+	}
+	return gravity;
 }
 
 void VehFlight_CheckGates(struct Driver *d)
@@ -70,6 +97,11 @@ void VehFlight_CheckGates(struct Driver *d)
 			continue;
 		}
 
+		if (r[0].pos.z < 0)
+		{
+			d->forcedJumpType = FORCED_JUMP_HIGH;
+			return;
+		}
 		d->KartStates.Flight.flight = (s16)flight;
 		d->funcPtrs[DRIVER_FUNC_INIT] = VehFlight_Init;
 		return;

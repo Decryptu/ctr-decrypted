@@ -235,6 +235,13 @@ void CustomOffline_EndRuntime(void)
 
 int CustomOffline_RuntimeActive(void) { return activeRequest != NULL; }
 int CustomOffline_MusicFallbackLevel(void) { return musicFallbackLevel; }
+
+int CustomOffline_HasSnowOrIce(void)
+{
+    struct CustomContentVerification report;
+    return activeRequest && CustomPackage_GetPairReport(activeRequest->package, &report) &&
+        report.measured.hasSnowOrIce;
+}
 void CustomOffline_SetMusicFallbackLevel(int level) { musicFallbackLevel = activeRequest && level >= 0 && level < 18 ? level : -1; }
 uint64_t CustomOffline_RuntimeGeneration(void) { return runtimeGeneration; }
 int CustomOffline_RuntimeLaps(void) { return activeLaps; }

@@ -1194,6 +1194,9 @@ SkyboxGlow:
 	for (i = 0; i < numPlyrCurrGame; i++)
 	{
 		pushBuffer = &gGT->pushBuffer[i];
+#if defined(CTR_NATIVE)
+		ConvertedMover_RenderEffects(gGT, pushBuffer, &gGT->backBuffer->primMem);
+#endif
 		CAM_SkyboxGlow(&level1->glowGradient[0], pushBuffer, &gGT->backBuffer->primMem, &pushBuffer->ptrOT[0x3ff]);
 	}
 

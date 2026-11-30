@@ -61,6 +61,7 @@ COLLISION = {
     # no MKDS type: MK64's ice (mk64_convert.ICE). CTR's Icy Road, Polar Pass's road: its Ice has no grip at all,
     # for patches, where Sherbet Land is ice all the way round
     0x18: ('col_ice', 'Icy Road', _ROAD, True),
+    0x19: ('col_snow', 'Snow', _ROAD, True),  # MK64's off-road snow
     'mud': ('col_soft', 'Mud', _ROAD, True),  # by variant: KCL_MUD
 }
 
@@ -83,6 +84,7 @@ OVERLAY_GAP, OVERLAY_LIFT = 12, 3.0  # MKDS units: how far over the floor it lie
 # (Waluigi Pinball's floor) drawn solid is hard blocks of colour
 SLIVER_WIDTH = 3  # LEV units: thinner than this, the grid turns a collision triangle's pieces any way
 MAX_VERTICES = 65000  # quadblocks index vertices with 16 bits; a little under, as the OBJ's count is close, not exact
+MAX_LEV_BYTES = 0x790000  # native 8 MiB arena, with room for sector rounding and race allocations
 MAX_COORD = 500  # CrashTeamEditor units; 512 is the LEV's 16-bit limit, and the carrier blocks sit 8 past the course
 VRAM_SHARE = 0.85  # of the free texture pages, at first
 MAX_FIT_ATTEMPTS = 12
@@ -118,6 +120,8 @@ CANNON_ARCS = (0.06, 0.03, 0.0, -0.03, 0.1, 0.15)  # rise at the middle over its
 FLIGHT_SAMPLE = 16  # along the route
 FLIGHT_POINT = 48  # from one point of a flight's path to the next
 FLIGHT_LAND = 24  # above the ground, where a flight ends
+BOOST_LOOKBACK = 350  # course units before the gap where the super turbo may start
+BOOST_JUMP_SPEED, BOOST_JUMP_RISE, BOOST_JUMP_GRAVITY = 84, 46, 3.52  # LEV units per 30 Hz step
 # MKDS units: a route point may be this far under the road, and this far above it before it is a jump
 ROUTE_ABOVE_GROUND, ROUTE_IN_THE_AIR = 20, 60
 ROUTE_UNDER_BUMP = 80  # how far the top of a bump can stand above the route's line, MKDS units
@@ -142,7 +146,10 @@ KCL_ROAD = 0x00
 EDGE_HEIGHT = 120  # a boost pad on the turn throws a kart this high off the road
 KCL_DASH = 0x07
 KCL_WALL = 0x08
+KCL_BOOST_RAMP = 0x12
 TURNING_ROAD = 1 << 16  # on a KCL triangle's attribute: static collision under a mover that draws it
+TUMBLE_GROUND = 1 << 17  # source ground that disrupts a moving kart
+TUMBLE_QUAD_FLAG = 0x0020
 
 # ---------------------------------------------------------------- geometry helpers
 
@@ -197,19 +204,22 @@ def close_tjunctions(items, tol):
     for tri, _ in items:
         for v in tri:
             verts.setdefault(tuple(v['pos']), v['pos'])
-    cell = max(tol * 8, 1e-6)
+    cell = max(tol * 8, 2.0)
     grid = {}
     for k, p in verts.items():
         grid.setdefault(tuple(np.floor(p / cell).astype(int)), []).append(p)
     def on_edge(a, b):
+        ab = b - a
+        length2 = np.dot(ab, ab)
+        if length2 == 0:
+            return []
         lo, hi = np.minimum(a, b) - tol, np.maximum(a, b) + tol
         found = []
         for cx in range(int(np.floor(lo[0] / cell)), int(np.floor(hi[0] / cell)) + 1):
             for cy in range(int(np.floor(lo[1] / cell)), int(np.floor(hi[1] / cell)) + 1):
                 for cz in range(int(np.floor(lo[2] / cell)), int(np.floor(hi[2] / cell)) + 1):
                     for p in grid.get((cx, cy, cz), ()):
-                        ab = b - a
-                        t = np.dot(p - a, ab) / np.dot(ab, ab)
+                        t = np.dot(p - a, ab) / length2
                         if 1e-6 < t < 1 - 1e-6 and np.linalg.norm(a + ab * t - p) <= tol:
                             found.append((t, p))
         return sorted(found, key=lambda x: x[0])
@@ -734,6 +744,14 @@ def find_flights(course, to_lev, scale):
         """The end of a path, running on along the road so the kart lands facing it."""
         return path + [path[-1] + way[j] * FLIGHT_POINT]
 
+    def jump_gravity(start, end, speed):
+        """Gravity percentage for the kart to reach the landing with some height to spare."""
+        distance = np.linalg.norm((end - start)[[0, 2]]) * lev
+        ticks = max(1, distance / speed)
+        drop = (start[1] - end[1]) * lev
+        gravity = round(0.88 * 200 * (BOOST_JUMP_RISE * ticks + drop) / (BOOST_JUMP_GRAVITY * ticks ** 2))
+        return -max(1, min(100, gravity))
+
     # Loops: the road's own surface, turned as it turns, kept a little off it
     rail = []
     for i in range(count):
@@ -787,6 +805,7 @@ def find_flights(course, to_lev, scale):
         add('cannon', np.ptp(wall[:, [0, 2]], axis=0).max() / 2 + 40, np.ptp(wall[:, 1]) + 60, CANNON_SPEED, points, path_up(points), first, j)
 
     # Gaps longer than a kart jumps, as MKDS's lighter karts fly: the jump over Bowser Castle's lava
+    physical_jumps = getattr(course, 'physical_jumps', False)
     bare = [under(line[i], 1e9) is None for i in range(count)]
     i = 0
     while i < count:
@@ -810,19 +829,35 @@ def find_flights(course, to_lev, scale):
             land = landing(j)
             start, end = on_ground(i - 2), on_ground(land)
             points = closing(land, arc(start, end, length * 0.1))
-            add('gap', radii[i] * 2.5, 300, GAP_SPEED, points, path_up(points), i, land)
+            boosted = False
+            if physical_jumps:
+                for step in range(1, int(BOOST_LOOKBACK / FLIGHT_SAMPLE) + 1):
+                    p = line[(i - step) % count]
+                    same_cell = cells.get((int(p[0] // 128), int(p[2] // 128)), ())
+                    hit = ground_under(p[0], p[2], p[1] + ROUTE_UNDER_BUMP, same_cell)
+                    if hit is not None and kcl_type(hit[1][4]) == KCL_BOOST_RAMP:
+                        boosted = True
+                        break
+            if boosted:
+                add('boost jump', radii[i] * 2.5, 300, jump_gravity(start, end, BOOST_JUMP_SPEED), points, path_up(points), i, land)
+            elif not physical_jumps:
+                add('gap', radii[i] * 2.5, 300, GAP_SPEED, points, path_up(points), i, land)
+            else:
+                log.append(f'long gap without a boost ramp at {np.round(start).astype(int).tolist()}')
         i = j
 
-    # Ground rising at once: a floor that lifts karts in MKDS
-    heights = [under(line[i], line[i][1] + ROUTE_UNDER_BUMP) for i in range(count)]
-    for i in range(count):
-        before, after = heights[i - 1], heights[i]
-        if before is not None and after is not None and after - before >= FLIGHT_STEP and i not in taken:
-            first, land = (i - 10) % count, (i + 10) % count
-            start = np.array([line[first][0], before + FLIGHT_LAND, line[first][2]])
-            end = on_ground(land)
-            points = closing(land, arc(start, end, FLIGHT_STEP))
-            add('step', radii[i] * 2.5, 300, STEP_SPEED, points, path_up(points), first, land)
+    # This height discontinuity detects moving floors in MKDS. MK64 has
+    # stacked sections of ordinary road that can look like the same thing.
+    if not physical_jumps:
+        heights = [under(line[i], line[i][1] + ROUTE_UNDER_BUMP) for i in range(count)]
+        for i in range(count):
+            before, after = heights[i - 1], heights[i]
+            if before is not None and after is not None and after - before >= FLIGHT_STEP and i not in taken:
+                first, land = (i - 10) % count, (i + 10) % count
+                start = np.array([line[first][0], before + FLIGHT_LAND, line[first][2]])
+                end = on_ground(land)
+                points = closing(land, arc(start, end, FLIGHT_STEP))
+                add('step', radii[i] * 2.5, 300, STEP_SPEED, points, path_up(points), first, land)
     return flights, log, paths, exit_walls, hops
 
 
@@ -1001,6 +1036,19 @@ def quantize(img, colours_of=None):
     return Image.fromarray(qa, 'RGBA'), colours
 
 
+def cte_palette_size(image):
+    """Number of distinct 16-bit colours CrashTeamEditor actually packs."""
+    colours = set()
+    for _, (r, g, b, alpha) in image.getcolors(256):
+        if alpha == 0:
+            colours.add(0)
+            continue
+        r, g, b = ((channel * 249 + 1014) >> 11 for channel in (r, g, b))
+        colour = r | g << 5 | b << 10 | int(alpha != 255) << 15
+        colours.add(colour or 1 << 10)
+    return len(colours)
+
+
 def fit_to_lev(course, centre, limit):
     """LEV positions are 16 bits, and a few courses reach further than that from their centre: sea and
     backdrop, not the road. A triangle wholly past the limit is dropped, and a corner of one that crosses
@@ -1149,11 +1197,13 @@ def convert(course, out_dir, name, scale, max_edge, crate, fruit_crate, vram_sha
         # a texture page is 256 texels each way: CTE refuses more, and the material ends up with no texture
         tiled = tiled[::math.ceil(tiled.shape[0] / 256), ::math.ceil(tiled.shape[1] / 256)]
         return quantize(np.ascontiguousarray(tiled), colours_of)[0]
-    pattern_mats, patterns = [], []
+    pattern_mats, patterns, blend_palette_sizes = [], [], []
     for i_mat, m in enumerate(course.mats):
         mname = f'v{i_mat:02d}_{m.tex}'
         mat_names[i_mat] = mname
         img = material_image(i_mat, m)
+        if i_mat in blended:
+            blend_palette_sizes.append(cte_palette_size(img))
         fn = f'{mname}.png'
         img.save(os.path.join(tex_dir, fn))
         mtl += [f'newmtl {mname}', f'map_Kd {fn}', '']
@@ -1307,7 +1357,8 @@ def convert(course, out_dir, name, scale, max_edge, crate, fruit_crate, vram_sha
                     if flip_t and tiles[mi][1] == 1 and tv % 2: fv = 1 - fv
                     out.append({'pos': p['pos'], 'uv': np.array([fu, 1 - fv]), 'col': p['col']})
                 render.append((out, mi))
-    refined = refine(render, lambda mi: max_edge * (WATER_EDGE if mi in course.water_mats else FAR_EDGE if mi in course.far_mats else 1), weld_tol=1.5 / 64)
+    refined = refine(render, lambda mi: max_edge * (WATER_EDGE if mi in course.water_mats else FAR_EDGE if mi in course.far_mats else 1),
+                     weld_tol=1.5 / 64, tjunction_tol=2 / 64)
     refined, stats['render corners moved over an edge'] = overlap_tjunctions(refined, 2 / 64, 1.5 / 64)
     refined = [(tri, mi) for tri, mi in refined if area(tri) >= 1e-9]
     quads, tris = pair_quads(refined, max_dev=2 / 64)
@@ -1336,15 +1387,22 @@ def convert(course, out_dir, name, scale, max_edge, crate, fruit_crate, vram_sha
     boost_blocks = {}
     jump_pads = []  # where each pad's middle is: CrashTeamEditor knows two triggers, and lev_patch sets these
     collision = []
-    for a, b, c, nrm, attr in collision_kcl + exit_walls:
+    tumble_materials = {}
+    mud_variants = getattr(course, 'mud_variants', ())
+    source_mesh = {id(t) for t in course.kcl[:course.ground_triangles]}
+    for triangle in collision_kcl + exit_walls:
+        a, b, c, _, attr = triangle
         ty = kcl_type(attr)
         info = COLLISION.get(ty)
         if info is None:
             stats[f'kcl skipped type {ty:#x}'] += 1
             continue
-        if (ty, (attr >> 5) & 7) in KCL_MUD:
+        if (ty, (attr >> 5) & 7) in mud_variants:
             info = COLLISION['mud']
         cname, _, _, pathable = info
+        if attr & TUMBLE_GROUND and pathable:
+            cname += '_tumble'
+            tumble_materials[cname] = (info[1], info[2] | TUMBLE_QUAD_FLAG, pathable)
         tri = [{'pos': np.array(p), 'uv': np.array(uv), 'col': np.array([.5, .5, .5])}
                for p, uv in zip((a, b, c), ((0, 0), (1, 0), (0, 1)))]
         pieces = [tri]
@@ -1360,7 +1418,10 @@ def convert(course, out_dir, name, scale, max_edge, crate, fruit_crate, vram_sha
                 for v in tri: v.pop('d', None)
         src_n = np.cross(np.subtract(b, a), np.subtract(c, a))
         src_n = src_n / (np.linalg.norm(src_n) or 1)
-        collision += [(p, (cname, crossing, src_n)) for p in pieces if area(p) >= 1e-6]
+        # Only source mesh walls can be approached from either side. Generated walls
+        # at flight exits keep their one-sided approach.
+        two_sided = cname == 'col_wall' and id(triangle) in source_mesh
+        collision += [(p, (cname, crossing, src_n, two_sided)) for p in pieces if area(p) >= 1e-6]
     # Collision is checked by the game on integer LEV coordinates, so the mesh is snapped to that
     # grid here and checked as the game will test it. Splitting near-parallel source edges leaves
     # corners closer than the source weld, a unit or two apart on the grid: those are welded
@@ -1384,7 +1445,8 @@ def convert(course, out_dir, name, scale, max_edge, crate, fruit_crate, vram_sha
         snapped.append(([{'pos': grid_weld(v['pos']), 'mk': np.asarray(v['pos'], float), 'uv': v['uv'], 'col': v['col']}
                          for v in piece], meta))
     snapped, stats['collision slivers closed'] = close_slivers(snapped, SLIVER_WIDTH / 64)
-    for piece, (cname, crossing, src_n) in snapped:
+    emitted_walls = set()
+    for piece, (cname, crossing, src_n, two_sided) in snapped:
             if area(piece) < 1e-9:
                 stats['collision degenerate on the LEV grid'] += 1
                 continue
@@ -1394,13 +1456,23 @@ def convert(course, out_dir, name, scale, max_edge, crate, fruit_crate, vram_sha
                 stats['collision triangles turned by the LEV grid, dropped'] += 1
                 print('collision triangle turned by the LEV grid, dropped, at LEV', [[int(round(c * 64)) for c in v['pos']] for v in piece], cname)
                 continue
+            if two_sided:
+                corners = tuple(sorted(tuple(v['pos']) for v in piece))
+                if corners in emitted_walls:
+                    continue
+                emitted_walls.add(corners)
             stats['collision'] += 1
             bname = f'c{stats["collision"]:05d}'
             cte = [{'pos': v['pos'], 'uv': v['uv'], 'col': v['col']} for v in piece]
             write_triblock(bname, cname, cte, tri_normal(cte))
-            if cname in BOOST_MATERIALS:
-                boost_blocks[bname] = TRIGGER_SUPER_TURBO_PAD if cname == 'col_ramp' else TRIGGER_TURBO_PAD
-            if cname == 'col_jump':
+            surface_material = cname.removesuffix('_tumble')
+            if two_sided:
+                reverse = [cte[0], cte[2], cte[1]]
+                stats['collision'] += 1
+                write_triblock(f'c{stats["collision"]:05d}', cname, reverse, tri_normal(reverse))
+            if surface_material in BOOST_MATERIALS:
+                boost_blocks[bname] = TRIGGER_SUPER_TURBO_PAD if surface_material == 'col_ramp' else TRIGGER_TURBO_PAD
+            if surface_material == 'col_jump':
                 jump_pads.append([int(round(c * 64)) for c in sum(v['pos'] for v in cte) / 3])
             if crossing:
                 d = [np.dot(np.array([v['mk'][0], v['mk'][2]]) - line_a, fwd) for v in piece]
@@ -1438,6 +1510,9 @@ def convert(course, out_dir, name, scale, max_edge, crate, fruit_crate, vram_sha
             stats['item boxes over a gap, at the height of the ground beside them'] += 1
         q = to_lev((pos[0], found[0], pos[2]))
         crates.append([int(round(q[0])), int(round(q[1])) + CRATE_LIFT, int(round(q[2]))])
+    for pos in getattr(course, 'raised_item_boxes', ()):
+        x, y, z = (int(round(c)) for c in to_lev(pos))
+        crates.append([x, y - CRATE_LIFT, z])  # LEV hitbox centres are lifted from the instance origin
     stats['item boxes'] = len(crates)
     fruit_crates = []  # MKDS's breakable wooden boxes: the crate CTR breaks
     for pos in course.wood_boxes:
@@ -1482,18 +1557,22 @@ def convert(course, out_dir, name, scale, max_edge, crate, fruit_crate, vram_sha
     with open(os.path.join(out_dir, name + '.obj'), 'w') as f:
         f.write('\n'.join(lines) + '\n')
     with open(os.path.join(out_dir, name + '.mtl'), 'w') as f:
+        for cname in sorted(tumble_materials):
+            mtl += [f'newmtl {cname}', 'map_Kd collision.png', '']
         f.write('\n'.join(mtl) + '\n')
 
     # ---- presets
     pre = os.path.join(out_dir, name + '_presets')
     os.makedirs(pre, exist_ok=True)
-    mats = {'header': 3, 'materials': sorted(set(mat_names.values()) | {c[0] for c in COLLISION.values()} | set(item_mats))}
+    collision_materials = {cname: (terrain, flags, pathable) for cname, terrain, flags, pathable in COLLISION.values()}
+    collision_materials.update(tumble_materials)
+    mats = {'header': 3, 'materials': sorted(set(mat_names.values()) | collision_materials.keys() | set(item_mats))}
     for i, mname in mat_names.items():
         mats[mname + '_quadflags'] = 0  # drawn only
         mats[mname + '_checkpoint'] = False
         # fences, rails and signs MKDS draws from both sides (polygon attribute bit 6, back faces)
         mats[mname + '_drawflags'] = bool((course.mats[i].polygon_attr >> 6) & 1)
-    for cname, terrain, flags, pathable in COLLISION.values():
+    for cname, (terrain, flags, pathable) in collision_materials.items():
         mats[cname + '_terrain'] = terrain
         mats[cname + '_quadflags'] = flags
         mats[cname + '_checkpoint'] = True
@@ -1573,8 +1652,9 @@ def convert(course, out_dir, name, scale, max_edge, crate, fruit_crate, vram_sha
     stats['wumpa fruit'] = len(fruit)
     stats['fruit rows dropped'] = dropped
     for line in flight_log:
-        print('flight', line)
-    stats['flights'] = len(flights)
+        print(line if line.startswith('boost jump') else f'flight {line}')
+    stats['physical jumps'] = sum(flight['gate'][2] < 0 for flight in flights)
+    stats['flights'] = len(flights) - stats['physical jumps']
     def settle(p, standing=[t for t in course.kcl if t[3][1] > 0.1]):
         found = ground_under(p[0], p[2], p[1] + OBJECT_ABOVE_GROUND, standing)
         return p if found is None else np.array([p[0], found[0], p[2]])
@@ -1582,9 +1662,20 @@ def convert(course, out_dir, name, scale, max_edge, crate, fruit_crate, vram_sha
         found = ground_under(p[0], p[2], p[1] + 40, floor)
         return None if found is None else found[0]
     motion_context = {'ground': ground_height, 'settled': settle, **course.motion_context()}
-    movers, mover_lists = mkds_movers.place(course.movers, mover_index, mover_halves, to_lev, lev_unit, rotate, settle, motion_context)
+    mover_input = []
+    for mover in course.movers:
+        if mover.get('distant_billboard'):
+            relative = mover['pos'] - centre
+            extent = np.max(np.abs(relative)) * scale
+            if extent > MAX_COORD:
+                share = MAX_COORD / extent
+                mover = dict(mover, pos=centre + relative * share, size=mover['size'] * share)
+        mover_input.append(mover)
+    movers, mover_lists = mkds_movers.place(mover_input, mover_index, mover_halves, to_lev, lev_unit, rotate, settle, motion_context)
     stats['movers'], stats['blended materials'] = len(movers), len(blended)
-    json.dump({'crates': crates, 'fruit': fruit, 'fruit_crates': fruit_crates, 'carriers': item_carriers, 'blends': blend_carriers, 'patterns': patterns, 'map': ui_map, 'jump_pads': jump_pads, 'flights': flights, 'movers': movers, 'mover_lists': mover_lists},
+    json.dump({'crates': crates, 'fruit': fruit, 'fruit_crates': fruit_crates, 'carriers': item_carriers,
+               'blends': blend_carriers, 'blend_palette_sizes': blend_palette_sizes, 'patterns': patterns, 'map': ui_map,
+               'jump_pads': jump_pads, 'flights': flights, 'movers': movers, 'mover_lists': mover_lists},
               open(os.path.join(out_dir, name + '_items.json'), 'w'))
 
     cells = {}
@@ -1726,7 +1817,9 @@ def build(course, a, work, source):
     env = dict(os.environ, PATH='C:/msys64/mingw32/bin' + os.pathsep + os.environ.get('PATH', ''))
     lev = os.path.join(lev_dir, name + '.lev')
     vrm = os.path.join(lev_dir, name + '.vrm')
-    # Blocks grow until the vertices fit 16-bit indices, textures shrink until they fit the VRM
+    patched = os.path.join(lev_dir, name + '_patched.lev')
+    patched_vrm = os.path.join(lev_dir, name + '_patched.vrm')
+    # Blocks grow until the level fits memory, textures shrink until they fit the VRM.
     max_edge, vram_share = a.max_edge, VRAM_SHARE
     for attempt in range(MAX_FIT_ATTEMPTS):
         for stale in (lev, vrm):
@@ -1741,20 +1834,32 @@ def build(course, a, work, source):
         print(r.stdout.strip())
         if r.returncode != 0:
             sys.exit('cte_headless failed:\n' + r.stderr)
-        if os.path.exists(vrm):
+        if not os.path.exists(vrm):
+            print(f'the textures do not fit the VRM at {vram_share} of it')
+            vram_share = round(vram_share * 0.85, 3)
+            continue
+        if lev_patch.vertex_count(lev) > 0xffff:
+            print(f'more vertices than a quadblock can index at --max-edge {max_edge}')
+            max_edge = round(max_edge * 1.25, 1)
+            continue
+        with open(os.path.join(work, name + '_items.json')) as placed_file:
+            placed = json.load(placed_file)
+        # Patching rebases the model textures in place. Keep the original
+        # retail layouts for a retry with different texture pages.
+        patch_items = {key: ctr_items.ItemModel(bytearray(model.blob), model.pointers, model.groups)
+                       for key, model in items.items()}
+        patch_items['movers'] = course.mover_items
+        patched_stats = lev_patch.patch(lev, vrm, os.path.join(work, name + '_nav.json'), patched, patched_vrm,
+                                        *course.sky_colours(), patch_items, placed, course.below_horizon,
+                                        extra_flags=getattr(course, 'level_flags', 0))
+        lev_bytes = os.path.getsize(patched)
+        if lev_bytes <= MAX_LEV_BYTES:
             break
-        print(f'the textures do not fit the VRM at {vram_share} of it')
-        vram_share = round(vram_share * 0.85, 3)
+        print(f'the patched LEV needs {lev_bytes} bytes at --max-edge {max_edge}; limit is {MAX_LEV_BYTES}')
+        max_edge = round(max_edge * 1.25, 1)
     else:
         sys.exit(f'nothing fits after {MAX_FIT_ATTEMPTS} attempts')
     print(f'fits at --max-edge {max_edge}, {vram_share} of the VRM')
-    if lev_patch.vertex_count(lev) > 0xffff:
-        sys.exit('more vertices than a quadblock can index')
-    patched = os.path.join(lev_dir, name + '_patched.lev')
-    patched_vrm = os.path.join(lev_dir, name + '_patched.vrm')
-    placed = json.load(open(os.path.join(work, name + '_items.json')))
-    items['movers'] = course.mover_items
-    patched_stats = lev_patch.patch(lev, vrm, os.path.join(work, name + '_nav.json'), patched, patched_vrm, *course.sky_colours(), items, placed, course.below_horizon)
     print('lev_patch', patched_stats)
     if patched_stats['quadblocks over 2%']:
         sys.exit('collision normals the game cannot represent within 2% (the kart would stop against them)')

@@ -39,10 +39,11 @@ NEUTRAL = 128  # a texture is multiplied by a vertex colour over this
 LAYERED_BILLBOARD_SIZE = 128  # a square page region at 8 bits
 CUTOUT_LIFT = -2.0  # world units along z, which a picture turns away from the camera: an animated picture's cutouts over its soft layers (lift_cutouts)
 
-PATH, SPIN, SWING, _HOP, ORBIT, PULSE, KEYS, STILL, TURNS, CHOMP, LINK, GHOST = range(12)
+PATH, SPIN, SWING, _HOP, ORBIT, PULSE, KEYS, STILL, TURNS, CHOMP, LINK, GHOST, GRASS_PROJECTILE, SKY_SPRITES, EXHAUST, BURST_SPRITES = range(16)
 LOOP, BACK_AND_FORTH, RESTART = range(3)
 FACE_PATH, ROLL, SOLID, CARRIES, ANIM_KEYS, DROPS = 0x100, 0x200, 0x1000, 0x2000, 0x4000, 0x8000  # Mover.c's MOVER_FLAG_
 STAR_WALL, STRIKE_SHIFT = 0x400, 4  # Mover.c's MOVER_FLAG_STAR_WALL, MOVER_STRIKE_SHIFT
+STRIKE_ON_HIT = 0x8  # play the strike reaction after ordinary hazard damage too
 SWAY = 0x800  # Mover.c's MOVER_FLAG_SWAY: a Pokey's part, its last record its part and the gaps under it
 TICKS = 60  # a second: the game's objects
 SPIN_RATE = 4.8  # 4096ths of a turn a second per unit of a spinner's speed setting: (s << 7) / 100 of 65536 a tick
@@ -716,7 +717,16 @@ def key_records(track, damage, half, middle, base, flags, to_lev, lev_unit, size
     keys = [[0, KEY_HIDDEN, 0] if p is None else [int(round(c)) for c in to_lev(p)] for p in track.ticks[::step]]
     ticks_a_second = mkds_motion.TICKS
     rise, top = track.grow if track.grow else (0.0, 0.0)
-    grow = [[int(round(rise * ticks_a_second * SCALE_ONE)), int(round(top * SCALE_ONE)), len(track.gates)]]
+    growth_limit = int(round(top * SCALE_ONE))
+    if track.drop_key is not None:
+        if track.grow or not flags & DROPS:
+            raise ValueError('A custom drop threshold requires a non-growing drop hazard')
+        growth_limit = max(1, int(round(track.drop_key * lev_unit)))
+    if track.yaw_rate:
+        if track.grow or flags & (DROPS | FACE_PATH | ROLL):
+            raise ValueError('Keyed yaw cannot share the growth, drop, facing or roll fields')
+        growth_limit = int(round(track.yaw_rate))
+    grow = [[int(round(rise * ticks_a_second * SCALE_ONE)), growth_limit, len(track.gates)]]
     gates = []
     for tick, radius, lap, point in track.gates:
         gates += [[tick // step, int(radius * lev_unit), lap], [int(round(c)) for c in to_lev(point)] if point is not None else [0, 0, 0]]
@@ -727,13 +737,14 @@ def key_records(track, damage, half, middle, base, flags, to_lev, lev_unit, size
     if track.damage is not None:
         damage = track.damage
     anim = track.anim if track.anim is not None and loop else None
-    if anim is not None or track.pattern is not None:
-        # a key's animation tick, and the frame of its texture pattern it shows (KEYED_PATTERNS)
+    if anim is not None or track.pattern is not None or track.roll is not None:
+        # A key may select its animation tick, texture frame and local roll.
         flags |= ANIM_KEYS
         count = len(track.ticks[::step])
         animated = [int(round(a * loop)) % loop for a in anim[::step]] if anim is not None else [0] * count
         shown = list(track.pattern[::step]) if track.pattern is not None else [0] * count
-        keys += [[a, f, 0] for a, f in zip(animated, shown)]
+        roll = list(track.roll[::step]) if track.roll is not None else [0] * count
+        keys += [[a, f, r] for a, f, r in zip(animated, shown, roll)]
     args = (track.restart // step, track.lap_step, track.start // step)
     return records(KEYS, KEY_MS * step // 3, damage | flags, half, middle, base, args, grow + gates + keys), track.ticks
 
@@ -794,14 +805,22 @@ def place(movers, model_index, halves, to_lev, lev_unit, rotate, settle, context
     context: what mkds_motion's objects need of the course. halves[model_index[key]]: (half its size, its
     middle, its pieces, its lowest corner, whether it is a picture, its animation's loop in ticks or 0)."""
     placed, lists = [], []
+    source_lists = {}
     for mover in movers:
+        source_lists[id(mover)] = len(lists)
         spec, pos, rot, size = mover['spec'], mover['pos'], mover['rot'], mover['size']
         if spec.model is None:
             base = np.eye(3)
-            for track in mkds_motion.tracks(spec.kind[1], mover, context):
-                listed, ticks = key_records(track, spec.damage, np.zeros(3), CRATE_MIDDLE, base, 0, to_lev, lev_unit, np.ones(3))
+            tracks = mover.get('tracks')
+            if tracks is None:
+                tracks = mkds_motion.tracks(spec.kind[1], mover, context)
+            crate_origin = to_lev
+            if mover.get('crate_centered'):
+                crate_origin = lambda point: to_lev(point) - CRATE_MIDDLE
+            for track in tracks:
+                listed, ticks = key_records(track, spec.damage, np.zeros(3), CRATE_MIDDLE, base, 0, crate_origin, lev_unit, np.ones(3))
                 at = next(p for p in ticks if p is not None)
-                placed.append({'model': 'crate', 'pos': [int(round(c)) for c in to_lev(at)], 'scale': [SCALE_ONE] * 3, 'list': len(lists), 'reach': 64.0, 'name': 'crate',
+                placed.append({'model': 'crate', 'pos': [int(round(c)) for c in crate_origin(at)], 'scale': [SCALE_ONE] * 3, 'list': len(lists), 'reach': 64.0, 'name': 'crate',
                                'offset': [0, 0, 0], 'drawn_only': False})
                 lists.append(listed)
             continue
@@ -854,10 +873,38 @@ def place(movers, model_index, halves, to_lev, lev_unit, rotate, settle, context
             continue
         if kind == GHOST:
             unit = unit_256(lev_unit)
-            for n in range(GHOSTS):
+            for n in range(mover.get('ghost_count', GHOSTS)):
                 face = halves[model_index.get(mover['key'][:2] + (n & 1,), model_index[mover['key']])][2]  # every other one shows the other face
                 placed += instances(face, to_lev(pos), size, size, len(lists), reach, spec.model)
                 lists.append(records(GHOST, 0, damage | flags, half, middle, base, (round(mover['settings'][0] * lev_unit), n, unit), [to_lev(pos)]))
+            continue
+        if kind == GRASS_PROJECTILE:
+            route = [to_lev(point) for point in mover['path'].points]
+            for player in range(spec.count):
+                placed += instances(pieces, to_lev(pos), size, size, len(lists), reach, spec.model)
+                lists.append(records(kind, unit_256(lev_unit * mover['source_scale']), damage, half, middle, base,
+                                     (player, 0, 0), route))
+            continue
+        if kind == SKY_SPRITES:
+            placed += instances(pieces, to_lev(pos), size, size, len(lists), reach, spec.model)
+            lists.append(records(kind, 0, 0, half, middle, base, args, mover['sky_sprites']))
+            continue
+        if kind == EXHAUST:
+            parent = source_lists[id(mover['parent'])]
+            interval, life = args
+            offsets = np.array(mover['exhaust_offset']) * lev_unit
+            count = math.ceil(life / interval)
+            for puff in range(count):
+                placed += instances(pieces, to_lev(pos), size, size, len(lists), reach, spec.model)
+                lists.append(records(kind, unit_256(mover['source_scale'] * lev_unit), 0, half, middle, base,
+                                     (parent, count * interval, puff * interval), [offsets, (life, 0, 0)]))
+            continue
+        if kind == BURST_SPRITES:
+            parent = source_lists[id(mover['parent'])]
+            launch = mover.get('launch')
+            placed += instances(pieces, to_lev(pos), size, size, len(lists), reach, spec.model)
+            lists.append(records(kind, unit_256(mover['source_scale'] * lev_unit), 0, half, middle, base,
+                                 (parent, int(launch is not None), launch or 0), [to_lev(pos)] if launch is not None else []))
             continue
         if kind == KEYS:
             foot = -low[1] / lev_unit * size[1]

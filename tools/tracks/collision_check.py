@@ -12,16 +12,21 @@ game's reader gives as one: <course>_check.json, written by the converter). For 
   height       ground found, but not on any MKDS layer within 64 units, here or 3 units away
                (a point on a wall's line can land on the top of the wall)
   wall footprint  the probe line ran down a wall face (point on the wall's base line)
-and how far the drawn surface is from the ground the game found.
+and how far the drawn surface is from the ground the game found. Large gaps include their
+LEV coordinates, terrain and render material so they can be checked in a fixed-camera capture.
 """
-import csv, json, os, sys
+import argparse, csv, json, os, sys
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import levtri
 
-if len(sys.argv) < 4:
-    sys.exit('usage: collision_check.py <probe.csv> <work folder> <course>')
-probe_csv, work, course = sys.argv[1:4]
+parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+parser.add_argument('probe_csv')
+parser.add_argument('work', help='converter work folder')
+parser.add_argument('course')
+parser.add_argument('--draw-gaps', help='write all large draw gaps to this CSV')
+args = parser.parse_args()
+probe_csv, work, course = args.probe_csv, args.work, args.course
 obj_path = os.path.join(work, course + '.obj')
 lev_path = os.path.join(work, 'lev', course + '_patched.lev')
 # the source game's own ground, centre and route, as the converter took them (trackconv.convert)
@@ -30,6 +35,8 @@ centre = np.array(source['centre'])
 LEV = 64 * source['scale']
 ENGINE_EDGE = 3  # LEV units
 PROBE_STEP = 64  # LEV units between the converter's probe points
+DRAW_GAP = 16  # LEV units between the collision hit and nearest rendering
+EDGE_CELL = 1024  # LEV units for the nearby quadblock lookup
 OUT_OF_REACH = 440  # MKDS units from the route; the widest road is half that
 route = np.array(source['route'])
 KILL_PLANE = 0x200  # the steep out-of-bounds curtains MKDS hangs round a course are fall surfaces, not ground
@@ -51,9 +58,11 @@ def heights(grid, x, z):
         d = lambda u, v: (v[0] - u[0]) * (z - u[2]) - (v[2] - u[2]) * (x - u[0])
         s = (d(a, b), d(b, c), d(c, a))
         if min(s) >= 0 or max(s) <= 0:
-            n = np.cross(np.array(b) - a, np.array(c) - a)
-            if abs(n[1]) < 1e-6: continue
-            out.append((a[1] - (n[0] * (x - a[0]) + n[2] * (z - a[2])) / n[1], payload))
+            # Use the three XZ edge weights already computed for containment.
+            area = sum(s)
+            if abs(area) < 1e-6:
+                continue
+            out.append(((s[1] * a[1] + s[2] * b[1] + s[0] * c[1]) / area, payload))
     return out
 
 
@@ -71,18 +80,28 @@ for l in open(obj_path):
         faces += [(poly[0], poly[i], poly[i + 1], cur) for i in range(1, len(poly) - 1)]
 drawn_grid = tri_grid(faces)
 LV, LQ = levtri.load(lev_path)
+edge_quads = {}
+for quad in LQ:
+    _, flags, (x0, _, z0, x1, _, z1) = quad
+    if flags & 0x3000:
+        for cx in range(x0 // EDGE_CELL, x1 // EDGE_CELL + 1):
+            for cz in range(z0 // EDGE_CELL, z1 // EDGE_CELL + 1):
+                edge_quads.setdefault((cx, cz), []).append(quad)
 
 
 def near_edge(x, z, y):
     for a in np.linspace(0, 2 * np.pi, 8, endpoint=False):
         px, pz = x + ENGINE_EDGE * np.cos(a), z + ENGINE_EDGE * np.sin(a)
-        if any(abs(sum(v[1] for v in tri) / 3 - y) < 0x80 for _, _, tri in levtri.containing(LV, LQ, px, pz)):
+        cell = (int(px // EDGE_CELL), int(pz // EDGE_CELL))
+        if any(abs(sum(v[1] for v in tri) / 3 - y) < 0x80
+               for _, _, tri in levtri.containing(LV, edge_quads.get(cell, ()), px, pz)):
             return True
     return False
 
 
 counts = {'probes': 0, 'hole': 0, 'out of reach': 0, 'edge': 0, 'engine edge': 0, 'height': 0, 'wall footprint': 0}
 holes = []; heights_off = []; dh_coll = []; dh_draw = []
+draw_gaps = []
 engine_missed = {}  # (x, z) -> y of the points the game missed within ENGINE_EDGE of a block
 for r in csv.DictReader(open(probe_csv)):
     x, y, z = int(r['x']), int(r['y']), int(r['z'])
@@ -119,9 +138,13 @@ for r in csv.DictReader(open(probe_csv)):
         counts['height'] += 1
         heights_off.append((x, y, z, hy))
     dh_coll.append(hy - (gy - centre[1]) * LEV)
-    drawn = [dy for dy, _ in heights(drawn_grid, x, z)]
+    drawn = heights(drawn_grid, x, z)
     if drawn and not int(r['flags']) & KILL_PLANE:  # nothing is drawn on a fall surface
-        dh_draw.append(min(drawn, key=lambda dy: abs(dy - hy)) - hy)
+        draw_y, material = min(drawn, key=lambda surface: abs(surface[0] - hy))
+        gap = draw_y - hy
+        dh_draw.append(gap)
+        if abs(gap) > DRAW_GAP:
+            draw_gaps.append((gap, x, hy, z, r['terrain'], material))
 
 # A miss on a thin block's edge is one probe, which the kart's radius spans; a patch of them is a block the game
 # does not find at all (its probe neighbours, PROBE_STEP away, all missed too): a hole
@@ -133,8 +156,18 @@ for (x, z), y in engine_missed.items():
 print(counts)
 for h in holes[:20]: print('  hole at LEV', h)
 for h in heights_off[:20]: print('  ground off its MKDS layer at LEV', h)
-a = np.array(dh_coll); b = np.array(dh_draw)
-print('game ground - MKDS ground: p1 %.1f  median %.1f  p99 %.1f' % (np.percentile(a, 1), np.median(a), np.percentile(a, 99)))
-print('drawn surface - game ground: p1 %.1f  median %.1f  p99 %.1f  over 16 units: %d of %d' % (
-    np.percentile(b, 1), np.median(b), np.percentile(b, 99), (np.abs(b) > 16).sum(), len(b)))
+for label, differences in (('game ground - source ground', dh_coll), ('drawn surface - game ground', dh_draw)):
+    if differences:
+        p1, median, p99 = np.percentile(differences, [1, 50, 99])
+        print(f'{label}: p1 {p1:.1f}  median {median:.1f}  p99 {p99:.1f}')
+    else:
+        print(f'{label}: no comparable samples')
+print(f'draw gaps over {DRAW_GAP} units: {len(draw_gaps)} of {len(dh_draw)}')
+for gap, x, y, z, terrain, material in sorted(draw_gaps, key=lambda point: -abs(point[0]))[:20]:
+    print(f'  draw gap {gap:+.1f} at LEV ({x}, {y}, {z}), terrain {terrain}, material {material}')
+if args.draw_gaps:
+    with open(args.draw_gaps, 'w', newline='') as report:
+        writer = csv.writer(report)
+        writer.writerow(('gap', 'x', 'y', 'z', 'terrain', 'material'))
+        writer.writerows(draw_gaps)
 sys.exit(1 if counts['hole'] or counts['height'] else 0)

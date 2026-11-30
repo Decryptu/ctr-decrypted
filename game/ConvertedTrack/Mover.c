@@ -80,6 +80,10 @@ enum
 	MOVER_CHOMP,
 	MOVER_LINK,
 	MOVER_GHOST,
+	MOVER_GRASS_PROJECTILE,
+	MOVER_SKY_SPRITES,
+	MOVER_EXHAUST,
+	MOVER_BURST_SPRITES,
 
 	MOVER_PATH_LOOP = 0,
 	MOVER_PATH_BACK_AND_FORTH = 1,
@@ -93,7 +97,8 @@ enum
 	MOVER_FLAG_ANIM_KEYS = 0x4000, // KEYS: the second half of its keys are its animation's tick at each key
 	MOVER_ITEM_BOX = 4,          // in place of a damage: it breaks as a weapon crate does
 	MOVER_MOST_LISTS = 512,
-	MOVER_DAMAGE_MASK = 0x0f,
+	MOVER_DAMAGE_MASK = 0x07,
+	MOVER_FLAG_STRIKE_ON_HIT = 0x08, // ordinary hazard damage can trigger the strike reaction
 	MOVER_STRIKE_SHIFT = 4,      // what a kart with the mask does to it (MOVER_STRUCK_*), CTR's Star
 	MOVER_STRIKE_MASK = 0xf0,
 	MOVER_FLAG_STAR_WALL = 0x400, // SOLID stops a kart with the mask too; else it rams through
@@ -146,6 +151,9 @@ static const SVec3 *Mover_Records(const struct ConvertedMover *mover)
 
 // Where each mover is, for a shot to start from the cannon that fires it.
 static s32 s_moverAt[MOVER_MOST_LISTS][3];
+static s16 s_moverForward[MOVER_MOST_LISTS][2];
+static u32 s_moverTimeMS[MOVER_MOST_LISTS];
+static int s_hasViewEffects;
 
 static int Mover_NumPoints(const struct ConvertedMover *mover)
 {
@@ -748,6 +756,8 @@ static int Mover_FollowKeys(struct Instance *inst, struct ConvertedMover *mover,
 	const float dx = (float)to->x - from->x, dy = (float)to->y - from->y, dz = (float)to->z - from->z;
 	const float flat = sqrtf(dx * dx + dz * dz);
 	const u32 loop = Mover_AnimLoop(inst);
+	const SVec3 *growth = &records[MOVER_RECORD_POINTS];
+	const s32 dropKey = (growth->x == 0 && growth->y > 0) ? growth->y : MOVER_DROP_KEY;
 
 	Mover_Base(records, m);
 	if ((flags & MOVER_FLAG_ANIM_KEYS) && (loop != 0))
@@ -762,6 +772,14 @@ static int Mover_FollowKeys(struct Instance *inst, struct ConvertedMover *mover,
 	if (flags & MOVER_FLAG_ANIM_KEYS)
 	{
 		mover->patternStep = (u16)keys[count + key].y;
+		const s32 startRoll = keys[count + key].z;
+		const s32 endRoll = keys[count + ((to == from) ? key : key + 1)].z;
+		if ((startRoll != 0) || (endRoll != 0))
+		{
+			s32 roll[3][3];
+			Mover_AxisTurn(roll, 2, (s32)(startRoll + (endRoll - startRoll) * part) & 0xfff);
+			Mover_Multiply(m, m, roll);
+		}
 	}
 	if ((from->y == MOVER_KEY_HIDDEN) || (to->y == MOVER_KEY_HIDDEN))
 	{
@@ -782,12 +800,19 @@ static int Mover_FollowKeys(struct Instance *inst, struct ConvertedMover *mover,
 	inst->matrix.t[0] = (s32)(from->x + dx * part);
 	inst->matrix.t[1] = (s32)(from->y + dy * part);
 	inst->matrix.t[2] = (s32)(from->z + dz * part);
-	mover->harmless = (flags & MOVER_FLAG_DROPS) && (dy > -MOVER_DROP_KEY);
+	mover->harmless = (flags & MOVER_FLAG_DROPS) && (dy > -dropKey);
 	if (flat > 0)
 	{
 		Mover_Face(mover, flags, m, dx / flat, dz / flat, dt);
 	}
 	Mover_Roll(mover, records, flags, m, sqrtf(dx * dx + dy * dy + dz * dz) * dt / step);
+	if (growth->x == 0 && growth->y != 0 && !(flags & (MOVER_FLAG_DROPS | MOVER_FLAG_FACE_PATH | MOVER_FLAG_ROLL)))
+	{
+		s32 yaw[3][3];
+		mover->along = fmodf(mover->along + growth->y * dt / 1000.0f, 4096.0f);
+		Mover_AxisTurn(yaw, 1, (s32)mover->along & 0xfff);
+		Mover_Multiply(m, m, yaw);
+	}
 
 	if (records[MOVER_RECORD_POINTS].x != 0)
 	{
@@ -1035,7 +1060,7 @@ static void Mover_Strike(struct ConvertedMover *mover, struct Instance *inst, co
 		break;
 	}
 
-	if ((driver->actionsFlagSet & ACTION_BOT) == 0)
+	if ((driver->actionsFlagSet & (ACTION_MASK_WEAPON | ACTION_BOT)) == ACTION_MASK_WEAPON)
 	{
 		OtherFX_Play_Echo(MOVER_STAR_SOUND, 1, (driver->actionsFlagSet & ACTION_ENGINE_ECHO) != 0);
 	}
@@ -1794,6 +1819,11 @@ static void Mover_HitKarts(struct ConvertedMover *mover, struct Instance *inst, 
 			s_moverGraceUntil[i] = GAME_TRACKER->framesInThisLEV + MOVER_HIT_GRACE;
 			Mover_LogHit(mover, records, i, driver, "hit");
 			NativeDev_MoverHit(mover->list, i, MOVER_EVENT_HURT);
+			if ((u16)records[0].z & MOVER_FLAG_STRIKE_ON_HIT)
+			{
+				Mover_Strike(mover, inst, records, driver);
+				NativeDev_MoverHit(mover->list, i, MOVER_EVENT_STRUCK);
+			}
 			if (((u16)records[0].z & MOVER_FLAG_SWAY) && (Mover_SwayBottom(mover) >= 0))
 			{
 				s_moverSway[Mover_SwayBottom(mover)].hitTicks = SWAY_HIT_TICKS;
@@ -2340,6 +2370,140 @@ static void Mover_Pattern(struct Instance *inst, struct ConvertedMover *mover, u
 	}
 }
 
+// A projectile for each local driver. On grass it comes in from the outer side of
+// the racing line, follows that kart until it lands, then bounces away.
+static int Mover_GrassProjectile(struct Instance *inst, struct ConvertedMover *mover, const SVec3 *records, s32 dt)
+{
+	const int player = records[2].x;
+	struct Driver *driver = (player >= 0 && player < GAME_TRACKER->numPlyrCurrGame) ? GAME_TRACKER->drivers[player] : NULL;
+	inst->flags |= HIDE_MODEL;
+	if (driver == NULL || driver->currBlockTouching == NULL || (driver->actionsFlagSet & ACTION_BOT))
+	{
+		mover->segment = 0;
+		return 1;
+	}
+
+	if (mover->segment == 0)
+	{
+		if (driver->currBlockTouching->terrain_type != TERRAIN_SLOWGRASS)
+		{
+			return 1;
+		}
+		mover->segment = 1;
+		mover->rollAngle = 0;
+		mover->heldMS = 0;
+	}
+
+	mover->heldMS += dt * 30;
+	mover->rollAngle += mover->heldMS / 1000;
+	mover->heldMS %= 1000;
+	const s32 age = mover->rollAngle;
+	const float unit = (u16)records[0].y / 256.0f;
+	const s32 *kart = driver->instSelf->matrix.t;
+
+	if (mover->segment == 1)
+	{
+		const SVec3 *path = &records[MOVER_RECORD_POINTS];
+		const int count = Mover_NumPoints(mover);
+		float nearest = HUGE_VALF;
+		float dx = 0, dy = 0, dz = 0;
+		for (int i = 0; i < count; i++)
+		{
+			const float x = (float)kart[0] - path[i].x, z = (float)kart[2] - path[i].z;
+			const float y = (float)kart[1] - path[i].y;
+			const float dist = x*x + y*y + z*z;
+			if (dist < nearest)
+			{
+				dx = x;
+				dy = y;
+				dz = z;
+				nearest = dist;
+			}
+		}
+		const float reach = (age < 40 && nearest > 1.0f) ? (80 - 2 * age) * unit / sqrtf(nearest) : 0;
+		inst->matrix.t[0] = kart[0] + (s32)(dx * reach);
+		inst->matrix.t[1] = kart[1] + (s32)(dy * reach);
+		inst->matrix.t[2] = kart[2] + (s32)(dz * reach);
+		if (age >= 40)
+		{
+			mover->segment = 2;
+			mover->rollAngle = 0;
+			mover->homeX = kart[0];
+			mover->homeY = kart[1];
+			mover->homeZ = kart[2];
+			if (!(driver->actionsFlagSet & ACTION_MASK_WEAPON) &&
+			    RB_Hazard_HurtDriver(driver, records[0].z & MOVER_DAMAGE_MASK, 0, 0))
+			{
+				const float push = nearest > 1.0f ? 8 * unit * 256 / sqrtf(nearest) : 0;
+				COLL_MOVED_AddCarry(driver, -(s32)(dx * push), 0, -(s32)(dz * push));
+				Mover_LogHit(mover, records, player, driver, "hit");
+				NativeDev_MoverHit(mover->list, player, MOVER_EVENT_HURT);
+			}
+		}
+	}
+	else
+	{
+		if (age > 30)
+		{
+			mover->segment = 0;
+			return 1;
+		}
+		inst->matrix.t[0] = mover->homeX;
+		inst->matrix.t[1] = mover->homeY + (s32)((2.3f * age - 0.15f * age * (age + 1)) * unit);
+		inst->matrix.t[2] = mover->homeZ;
+	}
+	mover->patternStep = (age / 8) % 3;
+	inst->flags &= ~HIDE_MODEL;
+	return 0;
+}
+
+static int Mover_Exhaust(struct Instance *inst, struct ConvertedMover *mover, const SVec3 *records)
+{
+	const int parent = records[2].x;
+	const u32 period = (u16)records[2].y;
+	const u32 first = (u16)records[2].z;
+	const u32 life = (u16)records[MOVER_RECORD_POINTS + 1].x;
+	inst->flags |= HIDE_MODEL;
+	if (parent < 0 || parent >= MOVER_MOST_LISTS || period == 0 || life == 0 || mover->timeMS < first)
+	{
+		return 1;
+	}
+
+	const s16 sin = s_moverForward[parent][0];
+	const s16 cos = s_moverForward[parent][1];
+	if (sin == 0 && cos == 0)
+	{
+		return 1;
+	}
+	const u32 phase = (mover->timeMS - first) % period;
+	const u32 cycle = (mover->timeMS - first) / period;
+	if (phase >= life)
+	{
+		return 1;
+	}
+	if (mover->segment == 0 || mover->direction != (s32)cycle)
+	{
+		const SVec3 *mount = &records[MOVER_RECORD_POINTS];
+		mover->homeX = s_moverAt[parent][0] + ((mount->x * cos + mount->z * sin) >> 12);
+		mover->homeY = s_moverAt[parent][1] + mount->y;
+		mover->homeZ = s_moverAt[parent][2] + ((mount->z * cos - mount->x * sin) >> 12);
+		mover->segment = 1;
+		mover->direction = (s32)cycle;
+	}
+
+	const float elapsed = phase * 0.03f; // 30 source updates a second
+	const float unit = (u16)records[0].y / 256.0f;
+	inst->matrix.t[0] = mover->homeX;
+	inst->matrix.t[1] = mover->homeY + (s32)((1.1f * elapsed - 0.012f * elapsed * elapsed) * unit);
+	inst->matrix.t[2] = mover->homeZ;
+	const float size = 0.5f + 0.5f * phase / life;
+	inst->scale.x = (s16)(inst->instDef->scale.x * size);
+	inst->scale.y = (s16)(inst->instDef->scale.y * size);
+	inst->scale.z = (s16)(inst->instDef->scale.z * size);
+	inst->flags &= ~HIDE_MODEL;
+	return 0;
+}
+
 static void ConvertedMover_ThTick(struct Thread *t)
 {
 	struct ConvertedMover *mover = t->object;
@@ -2415,6 +2579,19 @@ static void ConvertedMover_ThTick(struct Thread *t)
 		hidden = Mover_Ghost(inst, mover, records, dt);
 		break;
 
+	case MOVER_GRASS_PROJECTILE:
+		hidden = Mover_GrassProjectile(inst, mover, records, dt);
+		break;
+
+	case MOVER_SKY_SPRITES:
+	case MOVER_BURST_SPRITES:
+		inst->flags |= HIDE_MODEL;
+		return;
+
+	case MOVER_EXHAUST:
+		hidden = Mover_Exhaust(inst, mover, records);
+		break;
+
 	case MOVER_SWING:
 		if (records[2].y == 0)
 		{
@@ -2463,6 +2640,9 @@ static void ConvertedMover_ThTick(struct Thread *t)
 		s_moverAt[mover->list][0] = inst->matrix.t[0];
 		s_moverAt[mover->list][1] = inst->matrix.t[1];
 		s_moverAt[mover->list][2] = inst->matrix.t[2];
+		s_moverForward[mover->list][0] = m[0][2];
+		s_moverForward[mover->list][1] = m[2][2];
+		s_moverTimeMS[mover->list] = mover->timeMS;
 	}
 	Mover_DevView(inst);
 	if (records[0].x == MOVER_PULSE)
@@ -2498,11 +2678,207 @@ static void ConvertedMover_ThTick(struct Thread *t)
 			return;
 		}
 	}
-	if (!hidden && !struck)
+	if (!hidden && !struck && records[0].x != MOVER_GRASS_PROJECTILE)
 	{
 		Mover_HitKarts(mover, inst, records, m);
 	}
 	Mover_Place(mover, inst, m);
+}
+
+static void Mover_ViewSprite(struct PrimMem *primMem, u32 *ot, const struct TextureLayout *texture,
+                             int x, int y, int w, int h, int light)
+{
+	POLY_FT4 *poly = primMem->cursor;
+	if ((u8 *)poly + sizeof(*poly) > (u8 *)primMem->end)
+	{
+		return;
+	}
+	// Mover textures describe triangle corners. Reconstruct the full sprite rectangle.
+	const u8 texU[3] = {texture->u0, texture->u1, texture->u2};
+	const u8 texV[3] = {texture->v0, texture->v1, texture->v2};
+	u8 left = texU[0], right = texU[0], top = texV[0], bottom = texV[0];
+	for (int i = 1; i < 3; i++)
+	{
+		if (texU[i] < left) left = texU[i];
+		if (texU[i] > right) right = texU[i];
+		if (texV[i] < top) top = texV[i];
+		if (texV[i] > bottom) bottom = texV[i];
+	}
+	setUV4(poly, left, top, right, top, left, bottom, right, bottom);
+	poly->clut = texture->clut;
+	poly->tpage = texture->tpage;
+	setPolyFT4(poly);
+	setRGB0(poly, light, light, light);
+	setXY4(poly, x, y, x + w, y, x, y + h, x + w, y + h);
+	AddPrim(ot, poly);
+	primMem->cursor = poly + 1;
+}
+
+static void Mover_WorldSprite(const struct PushBuffer *view, struct PrimMem *primMem,
+                              const struct TextureLayout *texture, const float pos[3], float extent)
+{
+	const MATRIX *matrix = &view->matrix_ViewProj;
+	float camera[3];
+	for (int i = 0; i < 3; i++)
+	{
+		camera[i] = matrix->t[i] + (matrix->m[i][0] * pos[0] + matrix->m[i][1] * pos[1] +
+		                           matrix->m[i][2] * pos[2]) / 4096.0f;
+	}
+	if (camera[2] <= 32 || camera[2] >= 0x7fe0)
+	{
+		return;
+	}
+	const float project = view->distanceToScreen_PREV / camera[2];
+	const int size = (int)(extent * project + 0.5f);
+	const int x = view->rect.w / 2 + (int)(camera[0] * project) - size / 2;
+	const int y = view->rect.h / 2 + (int)(camera[1] * project) - size / 2;
+	if (size > 0 && x + size >= 0 && y + size >= 0 && x < view->rect.w && y < view->rect.h)
+	{
+		Mover_ViewSprite(primMem, &view->ptrOT[(int)camera[2] >> 5], texture, x, y, size, size, 128);
+	}
+}
+
+static void Mover_RenderBurst(const struct GameTracker *gGT, const struct PushBuffer *view,
+                              struct PrimMem *primMem, const struct TextureLayout *texture, const SVec3 *records)
+{
+	const int parent = records[2].x;
+	if (parent < 0 || parent >= MOVER_MOST_LISTS)
+	{
+		return;
+	}
+	const int scheduled = records[2].y != 0;
+	float origin[3], age, fall;
+	int count;
+	if (scheduled)
+	{
+		const u32 start = (u16)records[2].z;
+		const u32 clock = s_moverTimeMS[parent];
+		if (clock < start || clock - start >= 570)
+		{
+			return;
+		}
+		const SVec3 *hole = &records[MOVER_RECORD_POINTS];
+		origin[0] = hole->x;
+		origin[1] = hole->y;
+		origin[2] = hole->z;
+		age = (clock - start) * 0.06f;
+		fall = 0.15f;
+		count = gGT->numPlyrCurrGame == 1 ? 8 : 4;
+	}
+	else
+	{
+		const struct MoverStruck *strike = &s_moverStruck[parent];
+		if (strike->kind != MOVER_STRUCK_BURST || strike->ticks >= 52)
+		{
+			return;
+		}
+		for (int i = 0; i < 3; i++)
+		{
+			origin[i] = (float)strike->at[i];
+		}
+		age = strike->ticks * 0.5f;
+		fall = 0.37f;
+		count = gGT->numPlyrCurrGame == 1 ? 40 : gGT->numPlyrCurrGame == 4 ? 16 : 24;
+	}
+	const float unit = (u16)records[0].y / 256.0f;
+	u32 seed = 401u + parent;
+	for (int i = 0; i < count; i++)
+	{
+		seed = seed * 1664525u + 1013904223u;
+		const int yaw = i * 4096 / count;
+		const float speed = scheduled ? 0.8f + (seed & 3) * 0.01f : 4.5f + (seed & 7) * 0.1f;
+		const float reach = speed * age * unit;
+		const float velocityY = scheduled ? 4.8f + ((seed >> 8) % 10) * 0.1f : 2.6f + ((seed >> 8) % 20) * 0.5f;
+		const float y = velocityY * age - fall * age * (age + 1);
+		if (y < -3.0f)
+		{
+			continue;
+		}
+		const float pos[3] = {
+			origin[0] + (MATH_Sin(yaw) / 4096.0f) * reach,
+			origin[1] + (y - (scheduled ? 4.0f : 0.0f)) * unit,
+			origin[2] + (MATH_Cos(yaw) / 4096.0f) * reach,
+		};
+		Mover_WorldSprite(view, primMem, texture, pos, (1.6f + ((seed >> 16) & 7) * 0.4f) * unit);
+	}
+}
+
+void ConvertedMover_RenderEffects(struct GameTracker *gGT, const struct PushBuffer *view, struct PrimMem *primMem)
+{
+	if (!s_hasViewEffects)
+	{
+		return;
+	}
+
+	const int width = view->rect.w;
+	const int height = view->rect.h;
+	const int horizon = height / 2 + (view->rot.x - 0x800) * height / 2048;
+	u32 *ot = &view->ptrOT[0x3ff];
+
+	for (struct Thread *thread = gGT->threadBuckets[STATIC].thread; thread != NULL; thread = thread->siblingThread)
+	{
+		if (thread->funcThTick != ConvertedMover_ThTick)
+		{
+			continue;
+		}
+		const struct ConvertedMover *mover = thread->object;
+		const SVec3 *records = Mover_Records(mover);
+		if (records[0].x != MOVER_SKY_SPRITES && records[0].x != MOVER_BURST_SPRITES)
+		{
+			continue;
+		}
+		const struct Model *model = thread->inst->model;
+		if (model == NULL || model->numHeaders <= 0)
+		{
+			continue;
+		}
+		const struct ModelHeader *header = PSX_GET(model->headers);
+		const PsxTextureLayoutPtr *layouts = PSX_GET(header->ptrTexLayout);
+		const struct TextureLayout *texture = layouts != NULL ? PSX_GET(layouts[0]) : NULL;
+		if (texture == NULL)
+		{
+			continue;
+		}
+		if (records[0].x == MOVER_BURST_SPRITES)
+		{
+			Mover_RenderBurst(gGT, view, primMem, texture, records);
+			continue;
+		}
+		if (records[2].z == 2)
+		{
+			const u32 frames = gGT->framesInThisLEV;
+			const int capacity = gGT->numPlyrCurrGame == 1 ? 50 : 25;
+			u32 random = 0x13f97u + (u32)(view - gGT->pushBuffer);
+			for (int i = 0; i < capacity; i++)
+			{
+				random = random * 1664525u + 1013904223u;
+				const int speed = 8 + (random & 15);
+				const int y = (int)(((random >> 16) + frames * speed) & 0xfff) * height / 4096;
+				const int sway = MATH_Sin((frames * 19 + (random >> 12)) & 0xfff) >> 10;
+				const int baseX = (int)(((random >> 4) - view->rot.y * (1 + i % 3)) & 0xfff) * width / 4096;
+				const int size = 2 + (random >> 29) % 3;
+				Mover_ViewSprite(primMem, &view->ptrOT[24], texture, baseX + sway, y, size, size, 128);
+			}
+			continue;
+		}
+		const SVec3 *sprites = &records[MOVER_RECORD_POINTS];
+		const int count = Mover_NumPoints(mover);
+		for (int i = 0; i < count; i++)
+		{
+			const s16 relativeYaw = (s16)(sprites[i].x + (view->rot.y - 0x800) * 16);
+			const int cx = width / 2 + relativeYaw * width / 14564;
+			const int cy = horizon - sprites[i].y * height / 240;
+			const int w = (records[2].x * sprites[i].z * height + 12000) / 24000;
+			const int h = (records[2].y * sprites[i].z * height + 12000) / 24000;
+			const int x = cx - w / 2, y = cy - h / 2;
+			if (w <= 0 || h <= 0 || x + w < 0 || x >= width || y + h < 0 || y >= height)
+			{
+				continue;
+			}
+			const int light = records[2].z ? 96 + MATH_Sin((gGT->framesInThisLEV * 25 + i * 541) & 0xfff) / 128 : 128;
+			Mover_ViewSprite(primMem, ot, texture, x, y, w, h, light);
+		}
+	}
 }
 
 // The texture layouts an instance draws with this frame: its model's, or for a mover whose
@@ -2555,6 +2931,9 @@ void ConvertedMover_LevelStart(const struct InstDef *definitions, int count)
 	memset(s_moverPieceHead, 0, sizeof(s_moverPieceHead));
 	memset(s_moverPieceTail, 0, sizeof(s_moverPieceTail));
 	memset(s_moverAt, 0, sizeof(s_moverAt));
+	memset(s_moverForward, 0, sizeof(s_moverForward));
+	memset(s_moverTimeMS, 0, sizeof(s_moverTimeMS));
+	s_hasViewEffects = 0;
 	memset(s_moverGraceUntil, 0, sizeof(s_moverGraceUntil));
 	memset(s_moverStruck, 0, sizeof(s_moverStruck));
 	memset(s_moverChase, 0, sizeof(s_moverChase));
@@ -2605,6 +2984,11 @@ void ConvertedMover_LInB(struct Instance *inst)
 	mover->homeZ = inst->matrix.t[2];
 
 	records = Mover_Records(mover);
+	if (records[0].x == MOVER_SKY_SPRITES || records[0].x == MOVER_BURST_SPRITES)
+	{
+		s_hasViewEffects = 1;
+		inst->flags |= HIDE_MODEL;
+	}
 	if ((u16)records[0].z & MOVER_FLAG_CARRIES)
 	{
 		inst->depthBiasNormal = MOVER_FLOOR_DEPTH_BIAS;

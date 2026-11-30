@@ -1,4 +1,7 @@
 #include "VehCommon.h"
+#ifdef CTR_NATIVE
+#include <platform/native_draw_distance.h>
+#endif
 
 enum
 {
@@ -195,6 +198,13 @@ void VehStuckProc_MaskGrab_FindDestPos(struct Driver *d, struct QuadBlock *quad)
 	CTR_PSX_OBSERVE_VALUE(restartCount);
 	CTR_PSX_OBSERVE_VALUE(inputQuad);
 	sourceQuad = inputQuad;
+#ifdef CTR_NATIVE
+	const int converted = !NativeLevel_MudAtWorldZero(initialLevel->configFlags);
+	if (converted && (sourceQuad == NULL || (sourceQuad->quadFlags & QUADBLOCK_FLAG_KILL_PLANE) != 0))
+		goto startGrid;
+	if (converted && sourceQuad->checkpointIndex >= restartCount)
+		goto fallback;
+#endif
 	if (restartCount < 1)
 	{
 		goto fallback;
@@ -237,8 +247,17 @@ void VehStuckProc_MaskGrab_FindDestPos(struct Driver *d, struct QuadBlock *quad)
 		CTR_PSX_KEEP_VALUE(respawn);
 		nextRespawn = respawn;
 
+#ifdef CTR_NATIVE
+	// Converted checkpoint paths can cycle without yielding drivable ground.
+	// In that case fall back to the last grounded quad.
+	int convertedAttempts = restartCount;
+#endif
 	searchRespawn:
 	{
+#ifdef CTR_NATIVE
+		if (converted && convertedAttempts-- <= 0)
+			goto fallback;
+#endif
 		CTR_PSX_KEEP_VALUE(respawn);
 		if (searchDirection != 0)
 		{
@@ -248,6 +267,10 @@ void VehStuckProc_MaskGrab_FindDestPos(struct Driver *d, struct QuadBlock *quad)
 			register u32 restartIndex CTR_PSX_REGISTER("$4") = respawn->nextIndex_backward;
 			register size_t restartOffset CTR_PSX_REGISTER("$2");
 
+#ifdef CTR_NATIVE
+			if (converted && restartIndex >= (u32)restartCount)
+				goto fallback;
+#endif
 			restartOffset = CTR_MipsSll(restartIndex, 1);
 			loopLevel = loopTracker->level1;
 			CTR_PSX_OBSERVE_VALUE(loopLevel);
@@ -270,6 +293,10 @@ void VehStuckProc_MaskGrab_FindDestPos(struct Driver *d, struct QuadBlock *quad)
 			register u32 restartIndex CTR_PSX_REGISTER("$4") = respawn->nextIndex_forward;
 			register size_t restartOffset CTR_PSX_REGISTER("$2");
 
+#ifdef CTR_NATIVE
+			if (converted && restartIndex >= (u32)restartCount)
+				goto fallback;
+#endif
 			restartOffset = CTR_MipsSll(restartIndex, 1);
 			loopLevel = loopTracker->level1;
 			CTR_PSX_OBSERVE_VALUE(loopLevel);
@@ -357,6 +384,23 @@ void VehStuckProc_MaskGrab_FindDestPos(struct Driver *d, struct QuadBlock *quad)
 
 fallback:
 {
+#ifdef CTR_NATIVE
+	if (converted)
+	{
+		struct mesh_info *mesh = PSX_GET(initialLevel->ptr_mesh_info);
+		if (mesh == NULL || sourceQuad->index[0] >= mesh->numVertex || sourceQuad->index[3] >= mesh->numVertex)
+			goto startGrid;
+		const struct LevVertex *vertices = PSX_GET(mesh->ptrVertexArray);
+		if (vertices == NULL)
+			goto startGrid;
+		const struct LevVertex *a = &vertices[sourceQuad->index[0]];
+		const struct LevVertex *b = &vertices[sourceQuad->index[3]];
+		driver->posCurr.x = (a->pos.x + b->pos.x) * 128;
+		driver->posCurr.y = (a->pos.y + b->pos.y + VEH_STUCK_RESPAWN_Y_OFFSET) * 128;
+		driver->posCurr.z = (a->pos.z + b->pos.z) * 128;
+		goto finish;
+	}
+#endif
 	register struct GameTracker *fallbackTracker CTR_PSX_REGISTER("$5");
 
 	fallbackTracker = GAME_TRACKER;
@@ -373,6 +417,19 @@ fallback:
 	                                7);
 }
 
+#ifdef CTR_NATIVE
+	goto finish;
+startGrid:
+{
+	const unsigned slot = VEH_KART_SPAWN_ORDER[driver->driverID];
+	driver->posCurr.x = initialLevel->DriverSpawn[slot].pos.x * 256;
+	driver->posCurr.y = initialLevel->DriverSpawn[slot].pos.y * 256;
+	driver->posCurr.z = initialLevel->DriverSpawn[slot].pos.z * 256;
+	driver->rotCurr.x = initialLevel->DriverSpawn[slot].rot.x;
+	driver->rotCurr.y = ANG_MODULO_TWO_PI(initialLevel->DriverSpawn[slot].rot.y + ANG_HALF_PI);
+	driver->rotCurr.z = initialLevel->DriverSpawn[slot].rot.z;
+}
+#endif
 finish:
 	GAME_TRACKER->cameraDC[driver->driverID].flags |= 1;
 }

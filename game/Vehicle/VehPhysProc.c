@@ -1451,6 +1451,14 @@ CheckJumpDone:
 		if ((actionsFlagSetNext & (ACTION_MASK_WEAPON | ACTION_BRAKE_WITH_ACCEL)) == 0)
 		{
 			gasScratchValue = driver->terrainMeta2->speedMultiplier;
+#if defined(CTR_NATIVE)
+			// The source's four tires give about 30% of road speed on grass.
+			if ((GAME_TRACKER->level1->configFlags & LEVEL_CONFIG_MK64_GRASS_SPEED) != 0 &&
+			    driver->terrainMeta2 == VehAfterColl_GetTerrain(TERRAIN_SLOWGRASS))
+			{
+				gasScratchValue = 77; // 77 / 256
+			}
+#endif
 
 			if (gasScratchValue != VEH_PHYS_PROC_TERRAIN_SPEED_NEUTRAL)
 			{

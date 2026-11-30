@@ -186,7 +186,7 @@ def decode_texture(data, fmt, siz, width, height, palette=None):
     elif fmt == FMT_IA and siz == 0:
         a = np.frombuffer(data[:(n + 1) // 2], np.uint8)
         nib = np.stack([a >> 4, a & 15], -1).reshape(-1)[:n]
-        i, al = (nib >> 1) * 255 // 7, (nib & 1) * 255
+        i, al = (nib.astype(np.uint16) >> 1) * 255 // 7, (nib & 1) * 255
         px = np.stack([i, i, i, al], -1)
     elif fmt == FMT_I and siz == 1:
         a = np.frombuffer(data[:n], np.uint8)
@@ -215,6 +215,19 @@ class RSP:
                                      'texture': (0, 0xffff, 0xffff), 'tlut': None})
 
 
+# Runtime vertex overrides used by course_generate_collision_mesh. A zero red
+# component means preserve the original RGB (Banshee Boardwalk).
+COURSE_VERTEX_COLOURS = {
+    3: [((0x0878,), (0, 0, 0, 128))],
+    6: [((0xADE0, 0xA540, 0x9E70, 0x0358), (255, 255, 255, 150))],
+    12: [((0x1EB8,), (255, 255, 255, 180)), ((0x2308,), (255, 255, 255, 150))],
+    13: [((0x2068, 0x1E18), (255, 255, 255, 150)), ((0x1318,), (255, 255, 0, 255)),
+         ((0x1FB8,), (255, 255, 255, 150))],
+    14: [((0x0C50, 0x0BD8, 0x0B60, 0x0AE8, 0x0CC8, 0x0D50, 0x0DD0, 0x0E48), (255, 255, 255, 100))],
+    18: [((0x3FA8,), (255, 255, 255, 120))],
+}
+
+
 class Course:
     """One course's segments and vertices, as load_course leaves them, and its display lists to run."""
 
@@ -234,6 +247,8 @@ class Course:
             self.vertices.append(((x, y, z), (s, t), (c0 & 0xfc, c1 & 0xfc, c2, 0xff), (c0 & 3) | ((c1 << 2) & 0xc)))
         gfx = unpack_displaylists(block[packed_at & 0xffffff:])
         self.seg[SEG7] = b''.join(struct.pack('>II', *g) for g in gfx)
+        for lists, rgba in COURSE_VERTEX_COLOURS.get(course_id, ()):
+            self.set_course_vertex_colours(lists, rgba)
         # segment 5: the course's textures, decompressed one after another (decompress_textures)
         self.texture_table = []
         o = 0
@@ -272,7 +287,16 @@ class Course:
             o += 4
         return out
 
-    def run(self, address, rsp=None, skip=()):
+    def set_course_vertex_colours(self, lists, rgba):
+        indices = set()
+        for offset in lists:
+            for _ in self.run((SEG7 << 24) | offset, vertex_indices=indices):
+                pass
+        for i in indices:
+            pos, uv, colour, flag = self.vertices[i]
+            self.vertices[i] = (pos, uv, (rgba[:3] if rgba[0] else colour[:3]) + rgba[3:], flag)
+
+    def run(self, address, rsp=None, skip=(), *, vertex_indices=None):
         """Run a display list as the RSP would, and yield what it draws: (triangle as three vertices, state).
         A vertex is (position, texture coordinate, colour, flag); state is the RDP's at that moment (a dict,
         shared until it next changes). rsp: an RSP to carry on from, as a list called with G_DL does. skip: lists
@@ -293,13 +317,15 @@ class Course:
             if cmd == G_ENDDL:
                 return
             if cmd == G_DL:
-                yield from self.run(w1, rsp, skip)
+                yield from self.run(w1, rsp, skip, vertex_indices=vertex_indices)
                 if (w0 >> 16) & 0xff:  # a branch: no return
                     return
             elif cmd == G_VTX:
                 count, first = (w0 >> 10) & 0x3f, ((w0 >> 16) & 0xff) >> 1
                 start = (w1 & 0xffffff) // 16
                 if w1 >> 24 == SEG4:
+                    if vertex_indices is not None:
+                        vertex_indices.update(range(start, start + count))
                     for i in range(count):
                         rsp.buffer[first + i] = self.vertices[start + i]
                 else:  # a Vtx array in another segment: x, y, z, flag, s, t, r, g, b, a

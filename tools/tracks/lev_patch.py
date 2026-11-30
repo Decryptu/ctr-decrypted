@@ -25,6 +25,7 @@ QUAD_TERRAIN = 0x38
 OFF_CLEAR_SPLIT = 0x160  # clearColor[0] above the horizon, [1] below: r, g, b, enable
 LEVEL_CONFIG_DEPTH_TESTED = 0x80000000  # include/platform/native_gpu.h
 LEVEL_CONFIG_ONE_TEXTURE_LOD = 0x40000000  # include/platform/native_draw_distance.h
+LEVEL_CONFIG_MK64_GRASS_SPEED = 0x20000000  # include/namespace_Level.h
 QUAD_FLAG_FAR_FACES = 0x0100  # include/namespace_Level.h
 SEAM_TEXELS = 3  # faces further apart than this at a shared corner are in different repeats of a texture
 SHIFT_TEXELS = 4  # a grid so uneven that one quad over its corners moves the texture this far
@@ -468,10 +469,12 @@ def add_items(data, ptrs, items, placed, collision_leaves):
 
     map_clut = add_minimap(data, pointer, carrier_quads[tuple(placed['carriers'][len(crate.groups)])], placed['map'])
     blends = []
-    for key in placed['blends']:
+    sizes = placed.get('blend_palette_sizes')
+    for i, key in enumerate(placed['blends']):
         layout = struct.unpack_from('<I', data, carrier_quads[tuple(key)] + QUAD_TEXTURE_LOW)[0]
         clut, tpage = struct.unpack_from('<H', data, layout + 2)[0], struct.unpack_from('<H', data, layout + 6)[0]
-        blends.append((clut, 16 << 4 * ((tpage >> 7) & 1)))
+        colours = sizes[i] if sizes is not None else 16 << 4 * ((tpage >> 7) & 1)
+        blends.append((clut, colours))
     movers = items.get('movers', [])
     at_carrier = len(crate.groups) + 1
     carrier_of = {}  # the pieces of one mover's model share its images, and so their carriers
@@ -653,7 +656,7 @@ def add_patterns(data, ptrs, carrier_quads, patterns):
     return blends, {'texture patterns': len(patterns), 'their bytes': len(data) - table}
 
 
-def patch(lev_path, vrm_path, nav_path, out_path, out_vrm, zenith, horizon, items, placed, below=None):
+def patch(lev_path, vrm_path, nav_path, out_path, out_vrm, zenith, horizon, items, placed, below=None, extra_flags=0):
     lev = open(lev_path, 'rb').read()
     data_len = struct.unpack_from('<I', lev, 0)[0]
     data = bytearray(lev[4:4 + data_len])
@@ -768,7 +771,8 @@ def patch(lev_path, vrm_path, nav_path, out_path, out_vrm, zenith, horizon, item
     pattern_blends, pattern_stats = add_patterns(data, ptrs, find_carriers(data, nq, qoff), placed.get('patterns', []))
     blends += pattern_blends
     struct.pack_into('<I', data, OFF_CONFIG_FLAGS,
-                     struct.unpack_from('<I', data, OFF_CONFIG_FLAGS)[0] | LEVEL_CONFIG_DEPTH_TESTED | LEVEL_CONFIG_ONE_TEXTURE_LOD)
+                     struct.unpack_from('<I', data, OFF_CONFIG_FLAGS)[0] |
+                     LEVEL_CONFIG_DEPTH_TESTED | LEVEL_CONFIG_ONE_TEXTURE_LOD | extra_flags)
     # CrashTeamEditor reads the clear colour from a LEV but never writes it: without this the backdrop is black
     data[OFF_CLEAR_COLOR:OFF_CLEAR_COLOR + 4] = bytes(round(c) for c in horizon) + b'\0'
     # The clear split above and below the horizon, as retail levels set it (the bands blend across it)

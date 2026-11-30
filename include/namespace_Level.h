@@ -173,6 +173,8 @@ enum
 	QUADBLOCK_FLAG_LOW_GRAVITY = 0x0002,
 	QUADBLOCK_FLAG_REFLECT_SPLIT_LINE_0 = 0x0004,
 	QUADBLOCK_FLAG_NO_COLLISION_RESPONSE = 0x0010,
+	// Converted tracks only: rough ground disrupts a kart driving across it.
+	QUADBLOCK_FLAG_TUMBLE = 0x0020,
 	QUADBLOCK_FLAG_TRIGGER = 0x0040,
 	QUADBLOCK_FLAG_ENGINE_ECHO = 0x0080,
 	// Converted tracks only (LEVEL_CONFIG_ONE_TEXTURE_LOD): far quads cannot stand for this block's
@@ -187,6 +189,8 @@ enum
 	QUADBLOCK_FLAG_SKIP_WATER_LIST = 0x8000,
 };
 typedef u16 QuadBlockFlags;
+
+#define LEVEL_CONFIG_MK64_GRASS_SPEED 0x20000000u
 
 enum QuadBlockTriNormalDividendIndex
 {

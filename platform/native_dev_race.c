@@ -12,6 +12,9 @@
 #include "platform/native_custom_offline.h"
 #include "platform/native_custom_package.h"
 #endif
+#ifdef CTR_CUSTOM_TRACKS
+#include "platform/native_custom_tracks.h"
+#endif
 
 #include <math.h>
 #include <stdio.h>
@@ -1548,7 +1551,7 @@ void NativeDev_RaceFrame(void)
 	{
 		dev->trace = fopen(dev->tracePath, "w");
 		if (dev->trace != NULL)
-			fprintf(dev->trace, "frame,fps60,level,lights,end,raceMS,x,y,z,angle,speed,air,kart,lap,reserves,anim,animFrame,gx,gy,gz,gvis,nav,navTarget,want,steer,vx,vy,vz,coll,timer,fireCap,cx,cy,cz,crx,cry,crz,turn,rotW,camSpeed,pcx,pcy,pcz,pcrx,pcry,pcrz,spin,wobble,lerpVel,rotPrevW,drift,clock,base,fire,kx,ky,kz,rollIn,roll,zoomOff,tilt,terrain\n");
+			fprintf(dev->trace, "frame,fps60,level,lights,end,raceMS,x,y,z,angle,speed,air,kart,lap,reserves,anim,animFrame,gx,gy,gz,gvis,nav,navTarget,want,steer,vx,vy,vz,coll,timer,fireCap,cx,cy,cz,crx,cry,crz,turn,rotW,camSpeed,pcx,pcy,pcz,pcrx,pcry,pcrz,spin,wobble,lerpVel,rotPrevW,drift,clock,base,fire,kx,ky,kz,rollIn,roll,zoomOff,tilt,terrain,terrainSound\n");
 	}
 
 	if (dev->trace != NULL)
@@ -1593,7 +1596,8 @@ void NativeDev_RaceFrame(void)
 			fprintf(dev->trace, ",%.2f", atan2(forward, d->AxisAngle2_normalVec.y) * (4096.0 / 6.283185307179586));
 		}
 		// The terrain the kart drives on (TerrainType: 6 is ice).
-		fprintf(dev->trace, ",%d\n", d->currentTerrain);
+		fprintf(dev->trace, ",%d,%d\n", d->currentTerrain,
+			d->driverAudioPtrs[1] ? (int)(d->driverAudioPtrs[1] & 0xffff) : -1);
 	}
 	dev->raceFrame++;
 
@@ -1721,6 +1725,33 @@ void NativeDev_RaceWriteWhere(const char *path)
 	if (gGT != NULL)
 	{
 		fprintf(f, "level=%d players=%d gameMode1=0x%08x\n", gGT->levelID, (u8)gGT->numPlyrCurrGame, (u32)gGT->gameMode1);
+#ifdef CTR_CUSTOM_PACKAGES
+		struct CustomPackageManifest manifest;
+		if (gGT->level1 != NULL && CustomOffline_RuntimeLoaded() && CustomOffline_RuntimeManifest(&manifest))
+			fprintf(f, "CTR_DEV_CUSTOM=%s\ntrack_title=%s\n", manifest.sha256, manifest.title);
+#ifdef CTR_CUSTOM_TRACKS
+		else
+#endif
+#endif
+#ifdef CTR_CUSTOM_TRACKS
+		if (gGT->level1 != NULL)
+		{
+			const struct CustomTrackLoadContext ctx = {
+				.levelID = gGT->levelID,
+				.adventureCupActive = (gGT->gameMode1 & ADVENTURE_CUP) != 0,
+				.cupID = gGT->cup.cupID,
+				.bossID = gGT->bossID,
+				.adventureBossActive = (gGT->gameMode1 & ADVENTURE_BOSS) != 0,
+			};
+			const char *lev, *vrm, *title;
+			if (CustomTrack_IdentityForLoad(&ctx, &lev, &vrm, &title))
+			{
+				fprintf(f, "track_lev_sha256=%s\ntrack_vrm_sha256=%s\n", lev, vrm);
+				if (*title)
+					fprintf(f, "track_title=%s\n", title);
+			}
+		}
+#endif
 		struct Driver *d = gGT->drivers[0];
 		if (d != NULL)
 			fprintf(f, "CTR_DEV_WARP=%d,%d,%d,%d\n", d->posCurr.x >> 8, d->posCurr.y >> 8, d->posCurr.z >> 8, d->angle);

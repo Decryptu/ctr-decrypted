@@ -1436,20 +1436,42 @@ int CustomTrack_ServingLoad(int levelID, int adventureCupActive, int cupID)
 	return CustomTrack_LoadServes(&ctx);
 }
 
-int CustomTrack_FinishTerrain(const struct CustomTrackLoadContext *ctx)
+int CustomTrack_IdentityForLoad(const struct CustomTrackLoadContext *ctx,
+                                const char **lev, const char **vrm, const char **title)
 {
 	int garage;
-	if (!ctx) return -1;
+	if (!ctx) return 0;
 	CustomTrack_Config();
 	/* Match GetOverride's precedence, including its separate boss venues. */
 	garage = CustomTrack_GarageVenueServing(ctx->levelID, ctx->bossID, ctx->adventureBossActive);
 	if (garage >= 0)
-		return CustomFinish_Terrain(s_garageVenue[garage].levSha256, s_garageVenue[garage].vrmSha256);
-	if (CustomTrack_OxideFinalServing(ctx->levelID, ctx->bossID, ctx->adventureBossActive) ||
-	    CustomTrack_CortexTrackServing(ctx->levelID, ctx->adventureBossActive))
-		return CustomFinish_Terrain(s_oxideFinalDescriptor.levSha256, s_oxideFinalDescriptor.vrmSha256);
-	return CustomTrack_LoadServes(ctx) ?
-	       CustomFinish_Terrain(s_descriptor.levSha256, s_descriptor.vrmSha256) : -1;
+	{
+		*lev = s_garageVenue[garage].levSha256;
+		*vrm = s_garageVenue[garage].vrmSha256;
+		*title = "";
+	}
+	else if (CustomTrack_OxideFinalServing(ctx->levelID, ctx->bossID, ctx->adventureBossActive) ||
+	         CustomTrack_CortexTrackServing(ctx->levelID, ctx->adventureBossActive))
+	{
+		*lev = s_oxideFinalDescriptor.levSha256;
+		*vrm = s_oxideFinalDescriptor.vrmSha256;
+		*title = "CORTEX VORTEX";
+	}
+	else if (CustomTrack_LoadServes(ctx))
+	{
+		*lev = s_descriptor.levSha256;
+		*vrm = s_descriptor.vrmSha256;
+		*title = s_customTrackConfig.raceName;
+	}
+	else
+		return 0;
+	return 1;
+}
+
+int CustomTrack_FinishTerrain(const struct CustomTrackLoadContext *ctx)
+{
+	const char *lev, *vrm, *title;
+	return CustomTrack_IdentityForLoad(ctx, &lev, &vrm, &title) ? CustomFinish_Terrain(lev, vrm) : -1;
 }
 
 int CustomTrack_RetailPodiumLevelID(int levelID, int adventureCupActive, int cupID)

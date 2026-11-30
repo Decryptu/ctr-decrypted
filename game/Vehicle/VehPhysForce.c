@@ -286,6 +286,10 @@ void VehPhysForce_OnGravity(struct Driver *driver, Vec3 *velocity)
 #endif
 	}
 
+#ifdef CTR_NATIVE
+	gravityY = VehFlight_JumpGravity(driver, gravityY);
+#endif
+
 #ifdef CTR_AP
 	// Low-gravity trap: scale gravity down for the local player while firing.
 	gravityY = AP_TrapGravity(driver, gravityY);

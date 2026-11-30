@@ -309,6 +309,9 @@ int CustomTrack_RaceFeatureEnabled(void);
 int CustomTrack_ServingLoad(int levelID, int adventureCupActive, int cupID);
 /* Authored one-lap finish terrain, or -1 for ordinary circuit racing. */
 int CustomTrack_FinishTerrain(const struct CustomTrackLoadContext *ctx);
+// Verified LEV and VRM SHA-256s for this load, with a title when available.
+int CustomTrack_IdentityForLoad(const struct CustomTrackLoadContext *ctx,
+                                const char **lev, const char **vrm, const char **title);
 
 // The retail trophy-track identity eligible for podium checks on this load, or
 // -1 while custom bytes are being served. A borrowed host levelID is a loading
