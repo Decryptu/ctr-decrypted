@@ -297,6 +297,10 @@ class Course:
         self.flare_arc = nds.carc(rom_files[f'data/Course/{FLARE_COURSE}.carc'])
         self.model = nitro3d.Model(arc['course_model.nsbmd'])
         self.kcl = mkdsmap.kcl(arc['course_collision.kcl'])
+        ramps = [t for t in self.kcl if kcl_type(t[4]) == KCL_BOOST_RAMP and t[3][1] > 0.3]
+        if ramps:
+            wall_types = {ty for ty, info in COLLISION.items() if info[0] == 'col_wall'}
+            self.kcl = [t for t in self.kcl if kcl_type(t[4]) not in wall_types or not ramp_skirt(t, ramps, 1.5)]
         self.mud_variants = KCL_MUD
         # no collision: a flight carries a kart past these (find_flights)
         self.loop_road = [t for t in self.kcl if mkdsmap.kcl_type(t[4]) == KCL_LOOP]

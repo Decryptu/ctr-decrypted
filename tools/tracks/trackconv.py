@@ -557,6 +557,20 @@ def ground_under(x, z, top, tris):
     return best
 
 
+def ramp_skirt(triangle, floors, unit):
+    """A low wall directly below the take-off surface can catch CTR's kart sphere."""
+    normal = triangle[3]
+    if abs(normal[1]) >= 0.5:
+        return False
+    top = max(p[1] for p in triangle[:3])
+    if top - min(p[1] for p in triangle[:3]) > 12 * unit:
+        return False
+    crest = [p for p in triangle[:3] if p[1] >= top - 0.5 * unit]
+    back = sum(crest) / len(crest) - normal * 4 * unit
+    hit = ground_under(back[0], back[2], top + unit, floors)
+    return hit is not None and hit[0] >= top - unit and kcl_type(hit[1][4]) == KCL_BOOST_RAMP
+
+
 def minimap(kcl, to_lev, forward, route):
     """The road from above: a white edge round a blended fill, as retail's, turned so that forward
     (x, z, the way the start line faces) is as near up as a quarter turn gets; a diagonal start, with

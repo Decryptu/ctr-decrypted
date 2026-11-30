@@ -36,6 +36,7 @@ RESCUE_VERTEX_FLAG = 2  # three flagged vertices set 0x800, which Lakitu checks 
 NO_COLLISION_FLAG = 4  # a triangle whose three vertices all carry it is drawn only (add_collision_triangle)
 FLOOR_FLAG, WALL_FLAG = 0x8000, 0x2000  # a section's flags: only its walls collide, or only its floors
 SEAM = 1  # MK64 units: collision corners this close are one
+ROAD_OVERLAY_GAP = 12  # MK64 units: maximum height difference between two copies of the same road
 BURIED_PROBE = 4  # MK64 units in front of a wall's top edge where the floor is looked for
 FALL_DEPTH = 30  # func_80295C6C subtracts 20 from gCourseMinY, then the rescue code subtracts another 10
 FALL_CELL = 32  # MK64 units: the squares of the fall floor left out over dry ground under it
@@ -446,8 +447,6 @@ class Course:
         self.surfaces = []  # each collision triangle's MK64 surface
         self.kcl = self.collision()
         self.ground_triangles = len(self.kcl)
-        self.kcl += self.drawn_road_collision()
-        self.ground_triangles = len(self.kcl)
         self.add_foliage()
         if spec.palms:
             self.add_palms()
@@ -689,7 +688,58 @@ class Course:
                       for face, materials in present.items()}
             self.triangles = [entry for face, entry in zip(faces, self.triangles)
                               if face is None or entry[0] == chosen[face]]
+        self.trim_draw_only_overlaps()
         self.clip_section_overlaps(opaque_entries, views)
+
+    def trim_draw_only_overlaps(self):
+        """Keep the original road where a raised, display-only copy repeats its material."""
+        draw_only = {id(tri) for _, tri in self.draw_only_ground}
+        cells = defaultdict(list)
+        axes = (2, 0)  # upward triangles wind counterclockwise in Z,X
+        gap = ROAD_OVERLAY_GAP * self.scale
+
+        def footprint(points):
+            low = points.min(0) // 256
+            high = points.max(0) // 256
+            return [(x, z) for x in range(int(low[0]), int(high[0]) + 1)
+                    for z in range(int(low[2]), int(high[2]) + 1)]
+
+        surfaces = {}
+        for index, (mi, tri) in enumerate(self.triangles):
+            material = self.mats[mi]
+            if (material.polygon_attr >> 16) & 31 != 31 or np.any(self.textures.images[material.tex][..., 3] != 255):
+                continue
+            points = np.array([v[0] for v in tri])
+            n = np.cross(points[1] - points[0], points[2] - points[0])
+            if n[1] <= 0 or n[1] < np.linalg.norm(n) * 0.9:
+                continue
+            keys = [(mi, x, z) for x, z in footprint(points)]
+            surfaces[index] = points, n / n[1], keys
+            if id(tri) not in draw_only:
+                for key in keys:
+                    cells[key].append(index)
+
+        replacements = {}
+        for index, (points, normal, keys) in surfaces.items():
+            mi, tri = self.triangles[index]
+            if id(tri) not in draw_only:
+                continue
+            poly = [dict(pos=p, uv=np.asarray(uv), col=np.asarray(c)) for p, uv, c, _ in tri]
+            pieces = [poly]
+            for other in sorted({i for key in keys for i in cells[key]}):
+                base = surfaces[other][0]
+                cutter = [dict(pos=p, delta=np.array([normal @ (p - points[0])])) for p in base]
+                cutter = clip(clip(cutter, 'delta', 0, -gap, True), 'delta', 0, gap, False)
+                if len(cutter) >= 3:
+                    pieces = [part for piece in pieces
+                              for part in subtract_face(piece, [v['pos'] for v in cutter], axes, 1e-6)]
+                if not pieces:
+                    break
+            if len(pieces) != 1 or pieces[0] is not poly:
+                replacements[index] = [(mi, [(v['pos'], v['uv'], v['col'], None) for v in t])
+                                       for piece in pieces for t in fan(piece) if area(t) > 1e-6]
+        self.triangles = [entry for i, original in enumerate(self.triangles)
+                          for entry in replacements.get(i, (original,))]
 
     def clip_section_overlaps(self, opaque_entries, views):
         """Bake overlapping opaque section faces into a mesh with one layer per surface."""
@@ -1955,30 +2005,6 @@ class Course:
                                     'hit': self.world((width, TRAFFIC_HEIGHT, length))})
 
     # ---- collision (src/racing/collision.c: generate_collision_mesh, add_collision_triangle)
-    def drawn_road_collision(self):
-        """Give visible road overlays collision where they closely follow continuous road below."""
-        cells = self.ground_cells()
-        out = []
-        samples = ((.05, .05), (.9, .05), (.05, .9), (.45, .45), (.45, .05), (.05, .45), (1 / 3, 1 / 3))
-        for mi, tri in self.draw_only_ground:
-            material = self.mats[mi]
-            if (material.polygon_attr >> 16) & 31 != 31 or np.any(self.textures.images[material.tex][..., 3] != 255):
-                continue
-            a, b, c = [v[0] for v in tri]
-            n = np.cross(b - a, c - a)
-            if n[1] <= 0 or n[1] < np.linalg.norm(n) * 0.9:
-                continue
-            gaps = []
-            for u, v in samples:
-                p = a + (b - a) * u + (c - a) * v
-                hit = ground_under(p[0], p[2], p[1] + 2 * self.scale, cells.get((int(p[0] // 256), int(p[2] // 256)), ()))
-                if hit is None or kcl_type(hit[1][4]) != ROAD:
-                    break
-                gaps.append(p[1] - hit[0])
-            if len(gaps) == len(samples) and 3 * self.scale < max(gaps) <= 12 * self.scale:
-                out.append((a, b, c, n / np.linalg.norm(n), ROAD << 8))
-        return out
-
     def collision(self):
         out = []
         sources = [(a, s, 0) for a, s in self.spec.collide]
@@ -2052,6 +2078,9 @@ class Course:
                 found = ground_under(front[0], front[2], top + SEAM * self.scale,
                                      cells.get((int(front[0] // 64), int(front[2] // 64)), ()))
                 if found is not None and found[0] >= top - SEAM * self.scale:
+                    continue
+                back = sum(edge) / len(edge) - t[3] * BURIED_PROBE * self.scale
+                if ramp_skirt(t, cells.get((int(back[0] // 64), int(back[2] // 64)), ()), self.scale):
                     continue
             keep.append(t)
             surfaces.append(surface)
