@@ -9,12 +9,13 @@ from trackconv import KCL_BOOST_RAMP, ramp_skirt
 
 def road(height):
     return [(np.array((x, height, z), float), (x, z), (128, 128, 128), None)
-            for x, z in ((0, 0), (0, 40), (40, 0))]
+            for x, z in ((0, 0), (0, 40), (80, 0))]
 
 
 class SurfaceConversionTests(unittest.TestCase):
     def test_raised_copy_over_existing_road(self):
-        base, duplicate, deck = road(0), road(7), road(37)
+        base, duplicate, deck = road(0), road(20), road(37)
+        duplicate[2][0][1] = 0  # sloped copy that rises from the base to 20 units above it
         course = Course.__new__(Course)
         course.scale = 1
         course.mats = [SimpleNamespace(polygon_attr=31 << 16, tex='road')]
