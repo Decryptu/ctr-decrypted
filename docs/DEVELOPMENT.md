@@ -18,7 +18,7 @@ A fork of [dowlle/ctr-native-ap](https://github.com/dowlle/ctr-native-ap) (the n
 | `externals/SDL` | SDL 3.4.10, vendored, static |
 | `externals/libusb` | libusb 1.0.30 Windows backend, vendored, for Switch 2 controllers |
 | `tools/decrypted/` | Our own scripts: upstream sync and status, unattended runs, render diagnostics, save and Archipelago progress editing |
-| `tools/racers/`, `tools/tracks/` | Converters for custom racers ([CUSTOM_RACERS.md](CUSTOM_RACERS.md)) and for Mario Kart DS and Mario Kart 64 courses ([TRACK-CONVERTER.md](TRACK-CONVERTER.md)); games to convert next: [TRACK-SOURCES.md](TRACK-SOURCES.md); open MK64 fixes: [MK64-FIXES.md](MK64-FIXES.md) |
+| `tools/racers/`, `tools/tracks/` | Converters for custom racers ([CUSTOM_RACERS.md](CUSTOM_RACERS.md)) and for Mario Kart DS and Mario Kart 64 courses ([TRACK-CONVERTER.md](TRACK-CONVERTER.md)); games to convert next: [TRACK-SOURCES.md](TRACK-SOURCES.md) |
 | `docs/` | Project docs |
 | `site/` | The project site ([Site](#site)) |
 
