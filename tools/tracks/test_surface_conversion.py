@@ -7,7 +7,7 @@ import numpy as np
 import lev_patch
 import mk64
 from mk64_convert import Course, WALL, lit_colour, split_face
-from trackconv import KCL_BOOST_RAMP, ONE_SIDED_WALL, ground_under, overlap_floor_wall_seams, ramp_skirt
+from trackconv import KCL_BOOST_RAMP, ONE_SIDED_WALL, ground_under, overlap_floor_wall_seams, pair_quads, ramp_skirt
 
 
 def road(height):
@@ -173,6 +173,41 @@ class SurfaceConversionTests(unittest.TestCase):
         old, new = (struct.unpack_from('<I', data, table + i * 8 + 4)[0] for i in range(2))
         self.assertEqual(struct.unpack_from('<h', data, old + 6)[0], 0)
         self.assertEqual(struct.unpack_from('<h', data, new + 6)[0], lev_patch.FLIGHT_GATE_FROM_GROUND)
+
+    def test_thin_fence_kept_while_wide_stair_dropped(self):
+        # A 10-unit-high wall with a 6-unit-wide top cap (wooden fence) stays solid;
+        # a 10-unit-high wall with a 30-unit-wide upper tread (staircase) is dropped.
+        def quad_floor(x0, x1, y, z0=-20, z1=20):
+            up = np.array((0.0, 1.0, 0.0))
+            return [
+                (np.array((x0, y, z0)), np.array((x0, y, z1)), np.array((x1, y, z0)), up, 0),
+                (np.array((x1, y, z0)), np.array((x0, y, z1)), np.array((x1, y, z1)), up, 0),
+            ]
+        wall = (np.array((0.0, 10.0, -20.0)), np.array((0.0, 10.0, 20.0)), np.array((0.0, 0.0, 0.0)),
+                np.array((1.0, 0.0, 0.0)), WALL << 8)
+        lower = quad_floor(0.0, 30.0, 0.0)
+
+        course = Course.__new__(Course)
+        course.scale = 1.0
+        fence_tris = lower + quad_floor(-6.0, 0.0, 10.0) + [wall]
+        course.surfaces = [0] * len(fence_tris)
+        kept_fence = course.drop_buried_walls(fence_tris)
+        self.assertEqual(sum(1 for t in kept_fence if (t[4] >> 8) & 0xff == WALL), 1)
+
+        stair_tris = lower + quad_floor(-30.0, 0.0, 10.0) + [wall]
+        course.surfaces = [0] * len(stair_tris)
+        kept_stair = course.drop_buried_walls(stair_tris)
+        self.assertEqual(sum(1 for t in kept_stair if (t[4] >> 8) & 0xff == WALL), 0)
+
+    def test_pair_quads_rejects_near_straight_corner(self):
+        # Two triangles sharing (0,0)-(10,0) where the 4th corner (5, 0.05) creates a ~179 deg corner
+        def v(x, z):
+            return {'pos': np.array((x, 0.0, z)), 'uv': np.array((x / 10.0, z / 10.0)), 'col': np.array((1.0, 1.0, 1.0))}
+        t1 = ([v(0, 0), v(10, 0), v(5, -10)], 'm')
+        t2 = ([v(10, 0), v(0, 0), v(5, 0.05)], 'm')
+        quads, tris = pair_quads([t1, t2], max_dev=0.05)
+        self.assertEqual(len(quads), 0)
+        self.assertEqual(len(tris), 2)
 
 
 if __name__ == '__main__':

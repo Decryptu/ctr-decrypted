@@ -751,7 +751,8 @@ static int Mover_FollowKeys(struct Instance *inst, struct ConvertedMover *mover,
 	const u32 clock = Mover_KeyClock(mover, records, count, &held);
 	const u32 key = clock / step;
 	const SVec3 *from = &keys[key];
-	const SVec3 *to = &keys[(key + 1 < (u32)count) ? (key + 1) : key];
+	const SVec3 *next = &keys[(key + 1 < (u32)count) ? (key + 1) : key];
+	const SVec3 *to = (next->y == MOVER_KEY_HIDDEN) ? from : next;
 	const float part = (float)(clock % step) / step;
 	const float dx = (float)to->x - from->x, dy = (float)to->y - from->y, dz = (float)to->z - from->z;
 	const float flat = sqrtf(dx * dx + dz * dz);
@@ -765,7 +766,7 @@ static int Mover_FollowKeys(struct Instance *inst, struct ConvertedMover *mover,
 		const u32 at = (u16)keys[count + key].x % loop;
 		const u32 ahead = ((u16)keys[count + ((to == from) ? key : key + 1)].x + loop - at) % loop;
 
-		if (held && (from->y != MOVER_KEY_HIDDEN) && (to->y != MOVER_KEY_HIDDEN))
+		if (held && (from->y != MOVER_KEY_HIDDEN))
 		{
 			mover->heldMS += dt;
 		}
@@ -784,7 +785,7 @@ static int Mover_FollowKeys(struct Instance *inst, struct ConvertedMover *mover,
 			Mover_Multiply(m, m, roll);
 		}
 	}
-	if ((from->y == MOVER_KEY_HIDDEN) || (to->y == MOVER_KEY_HIDDEN))
+	if (from->y == MOVER_KEY_HIDDEN)
 	{
 		inst->flags |= HIDE_MODEL;
 		if (Mover_DevHeld())

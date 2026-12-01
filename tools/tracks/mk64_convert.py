@@ -40,6 +40,7 @@ ROAD_OVERLAY_GAP = 24  # MK64 units: includes sloped road copies rising 20 units
 ROAD_COPY_MIN_AREA, ROAD_COPY_MIN_SHARE = 16, 0.07  # discard narrow cuts between section variants
 BURIED_PROBE = 4  # MK64 units in front of a wall's top edge where the floor is looked for
 WALKABLE_STEP = 18  # maximum MK64 riser between adjacent driving surfaces
+WALKABLE_TREAD = 16  # minimum MK64 tread depth behind a riser; thin fence caps are walls, not stairs
 FLOOR_MATCH = 16  # maximum vertical correction from a source floor to its visible cover
 FLOOR_MATCH_MIN = 2.25  # leave room for the render seam overlap within the floor check's height tolerance
 FLOOR_SLIT = 16  # MK64 units: widest slit between a ground edge and a wall's foot that collision bridges
@@ -716,20 +717,29 @@ class Course:
                         if w1 not in self.spec.skip:
                             dl_views[w1].add((li, i))
                             if w1 not in dl_tris:
-                                dl_tris[w1] = [np.array([v[0] for v in vs], float)
-                                               for vs, _ in self.data.run(w1, skip=self.spec.skip)]
+                                tris = []
+                                for vs, _ in self.data.run(w1, skip=self.spec.skip):
+                                    pts = np.array([v[0] for v in vs], float)
+                                    n = np.cross(pts[1] - pts[0], pts[2] - pts[0])
+                                    nl = np.linalg.norm(n)
+                                    if nl > 1e-6:
+                                        tris.append((pts, n / nl))
+                                dl_tris[w1] = tris
                         if (w0 >> 16) & 0xff:  # branch
                             break
         grid = defaultdict(list)
+        sec_verts = set()
         for dl in sec_dls:
             if dl not in dl_views:
                 continue
             vset = dl_views[dl]
-            for pts in dl_tris.get(dl, ()):
+            for pts, n in dl_tris.get(dl, ()):
+                for p in pts:
+                    sec_verts.add(tuple(np.round(p, 1)))
                 lo, hi = pts.min(0), pts.max(0)
                 for gx in range(int(lo[0] // 128), int(hi[0] // 128) + 1):
                     for gz in range(int(lo[2] // 128), int(hi[2] // 128) + 1):
-                        grid[gx, gz].append((pts, vset))
+                        grid[gx, gz].append((pts, n, vset))
 
         def tri_y(pts, x, z):
             a, b, c = pts[0], pts[1], pts[2]
@@ -755,10 +765,12 @@ class Course:
             if not tris:
                 continue
             disjoint_hits, covis_hits = 0, 0
-            for pts in tris:
+            for pts, n in tris:
                 cx, cy, cz = pts.mean(0)
                 hit_disj, hit_covis = False, False
-                for spts, svset in grid.get((int(cx // 128), int(cz // 128)), ()):
+                for spts, sn, svset in grid.get((int(cx // 128), int(cz // 128)), ()):
+                    if n @ sn < 0.7:
+                        continue
                     sy = tri_y(spts, cx, cz)
                     if sy is not None and abs(sy - cy) < 80:
                         if vset & svset:
@@ -771,6 +783,38 @@ class Course:
                     covis_hits += 1
             if disjoint_hits > 0 and covis_hits == 0:
                 far_lods.add(dl)
+
+        # Also catch non-section far-LOD substitutes (such as Yoshi Valley's coarse cliffs):
+        # two non-section DLs drawn in disjoint views whose same-facing triangles overlap in 3D.
+        # Keep the higher-detail mesh (more vertices stitched to section geometry, more triangles,
+        # fuller vertical span) and skip the coarser or duplicate substitute.
+        rem = [dl for dl in dl_views if dl not in sec_dls and dl not in far_lods and dl_tris.get(dl)]
+        rgrid = defaultdict(list)
+        for dl in rem:
+            for pts, n in dl_tris[dl]:
+                lo, hi = pts.min(0), pts.max(0)
+                for gx in range(int(lo[0] // 128), int(hi[0] // 128) + 1):
+                    for gz in range(int(lo[2] // 128), int(hi[2] // 128) + 1):
+                        rgrid[gx, gz].append((dl, pts, n))
+        detail = {}
+        for dl in rem:
+            tris = dl_tris[dl]
+            shared = len({tuple(np.round(p, 1)) for pts, _ in tris for p in pts} & sec_verts)
+            ys = [p[1] for pts, _ in tris for p in pts]
+            detail[dl] = (shared, len(tris), max(ys) - min(ys), -dl)
+        pairs = set()
+        for dl in rem:
+            vset = dl_views[dl]
+            for pts, n in dl_tris[dl]:
+                cx, cy, cz = pts.mean(0)
+                for odl, opts, on in rgrid.get((int(cx // 128), int(cz // 128)), ()):
+                    if odl <= dl or (vset & dl_views[odl]) or n @ on < 0.7:
+                        continue
+                    sy = tri_y(opts, cx, cz)
+                    if sy is not None and abs(sy - cy) < 80:
+                        pairs.add((dl, odl))
+        for a, b in pairs:
+            far_lods.add(b if detail[a] > detail[b] else a)
         return far_lods
 
     def draw(self):
@@ -2242,12 +2286,16 @@ class Course:
                 back = anchor - nh * BURIED_PROBE * self.scale
                 if top - bottom <= WALKABLE_STEP * self.scale:
                     # A shallow riser between two treads is a change of ground height.
-                    # Keep curbs whose lower side is missing or is a rescue surface.
+                    # Require a full kart-width tread behind the top so thin fence or
+                    # guardrail caps (such as D.K.'s Jungle Parkway's wooden fences) keep
+                    # their wall collision.
                     middle = sum(t[:3]) / 3
                     offset = nh * BURIED_PROBE * self.scale
                     high = find_floor(middle - offset, top + tolerance)
+                    far_high = find_floor(middle - nh * WALKABLE_TREAD * self.scale, top + tolerance)
                     low = find_floor(middle + offset, bottom + tolerance)
                     if (high is not None and high[0] >= top - tolerance and kcl_type(high[1][4]) != FALL
+                            and far_high is not None and far_high[0] >= top - tolerance and kcl_type(far_high[1][4]) != FALL
                             and low is not None and low[0] >= bottom - tolerance and kcl_type(low[1][4]) != FALL):
                         continue
                 if ramp_skirt(t, cells.get((int(back[0] // 64), int(back[2] // 64)), ()), self.scale):

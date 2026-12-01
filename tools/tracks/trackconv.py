@@ -533,8 +533,18 @@ def pair_quads(items, max_dev):
             continue
         quad = [a, d, b, c]
         Q = [np.asarray(v['pos'], float) for v in quad]
-        if any(np.dot(np.cross(Q[(q + 1) % 4] - Q[q], Q[(q + 2) % 4] - Q[(q + 1) % 4]), n) <= 0 for q in range(4)):
-            continue  # concave or degenerate corner
+        n_unit = n / np.linalg.norm(n)
+        collinear = False
+        for q in range(4):
+            e1 = Q[(q + 1) % 4] - Q[q]
+            e2 = Q[(q + 2) % 4] - Q[(q + 1) % 4]
+            # Reject concave or nearly straight (~180 deg) corners: int16 LEV rounding
+            # of quadblock midpoints flips a near-collinear corner sub-triangle backwards.
+            if np.dot(np.cross(e1, e2), n_unit) <= 0.08 * np.linalg.norm(e1) * np.linalg.norm(e2):
+                collinear = True
+                break
+        if collinear:
+            continue
         # prefer merging across the longest edge: the two triangles of a split rectangle
         cands.append((-np.linalg.norm(P[1] - P[0]), i, j, quad, mi))
     cands.sort(key=lambda x: x[0])
