@@ -1141,17 +1141,6 @@ void COLL_FIXED_PlayerSearch(struct Thread *t, struct Driver *d)
 #ifdef CTR_AP
 	int naturalTerrain = 0;
 #endif
-#ifdef CTR_NATIVE
-	// Reuse the kart's spin reaction on rough ground. Low speed still lets
-	// the driver back away from the edge after recovering.
-	if ((quad->quadFlags & QUADBLOCK_FLAG_TUMBLE) != 0 && !NativeLevel_MudAtWorldZero(level->configFlags) &&
-	    (d->collisionFlags & DRIVER_COLL_FLAG_MASK_GRAB_REQUEST) == 0 &&
-	    (d->kartState == KS_NORMAL || d->kartState == KS_DRIFTING) &&
-	    Coll_MipsAbsS32(d->speedApprox) >= 0x180)
-	{
-		RB_Hazard_HurtDriver(d, 1, NULL, 0);
-	}
-#endif
 	if ((d->rainCloudEffect == RAIN_CLOUD_EFFECT_ICE_TERRAIN) || ((gGT->gameMode2 & CHEAT_ICY) != 0))
 	{
 		d->currentTerrain = TERRAIN_ICE;

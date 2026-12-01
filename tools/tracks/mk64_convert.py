@@ -31,7 +31,7 @@ SURFACES = {
     0x10: ROAD, 0x11: ROAD, 0xfc: BOOST_RAMP, 0xfd: FALL, 0xfe: BOOST_RAMP, 0xff: ROAD,
 }
 SURFACE_DEFAULT = 0xff  # -1 as the s8 the game stores: walls and guard rails
-TUMBLE_VERTEX_FLAG = 1  # three flagged vertices set the source ground flag 0x400
+TUMBLE_VERTEX_FLAG = 1  # three flagged vertices set the source ground flag 0x400: off-course ground, a rescue here
 RESCUE_VERTEX_FLAG = 2  # three flagged vertices set 0x800, which Lakitu checks on the ground face
 NO_COLLISION_FLAG = 4  # a triangle whose three vertices all carry it is drawn only (add_collision_triangle)
 FLOOR_FLAG, WALL_FLAG = 0x8000, 0x2000  # a section's flags: only its walls collide, or only its floors
@@ -42,7 +42,8 @@ BURIED_PROBE = 4  # MK64 units in front of a wall's top edge where the floor is 
 WALKABLE_STEP = 18  # maximum MK64 riser between adjacent driving surfaces
 FLOOR_MATCH = 16  # maximum vertical correction from a source floor to its visible cover
 FLOOR_MATCH_MIN = 2.25  # leave room for the render seam overlap within the floor check's height tolerance
-FLOOR_PATCH_MIN_AREA = 64  # ignore tiny overlaps and the slivers they would create
+FLOOR_SLIT = 16  # MK64 units: widest slit between a ground edge and a wall's foot that collision bridges
+COPY_PARALLEL = 0.99  # cosine: a display copy of a road lies parallel to it, within about 8 degrees
 FALL_DEPTH = 30  # func_80295C6C subtracts 20 from gCourseMinY, then the rescue code subtracts another 10
 FALL_CELL = 32  # MK64 units: the squares of the fall floor left out over dry ground under it
 SNOW = 0x05
@@ -473,6 +474,7 @@ class Course:
         self.kcl = self.collision()
         self.trim_draw_only_overlaps(self.kcl)
         self.match_drawn_floor()
+        self.close_floor_slits()
         self.ground_triangles = len(self.kcl)
         self.add_foliage()
         if spec.palms:
@@ -769,7 +771,13 @@ class Course:
             min_area = max(ROAD_COPY_MIN_AREA * self.scale ** 2, area(poly) * ROAD_COPY_MIN_SHARE) if supported else 1e-6
             highest = -FLOOR_MATCH_MIN * self.scale if supported else gap
             for other in sorted({i for key in keys for i in cells[key]}):
-                base = surfaces[other][0]
+                base, base_normal = surfaces[other][:2]
+                # Against collision, any face without a collision twin counts as a copy, so it must also lie
+                # parallel to the road it repeats. A slope rising out of the ground (a rock's foot in the
+                # sand, a bank from a lawn) is near the ground only along its foot: cutting that strip away
+                # opened a slit down to the ground (Koopa Troopa Beach's rocks).
+                if supported and np.dot(normal, base_normal) < COPY_PARALLEL * np.linalg.norm(normal) * np.linalg.norm(base_normal):
+                    continue
                 if supported:
                     offsets = points[:, None, (0, 2)] - base[None, :, (0, 2)]
                     shared_edge = np.any(np.max(np.abs(offsets), axis=2) <= SEAM * self.scale, axis=1)
@@ -2082,14 +2090,15 @@ class Course:
             # the game tests a triangle facing most along y as ground, the rest as walls
             floor = abs(n[1]) >= abs(n[0]) and abs(n[1]) >= abs(n[2])
             kind = SURFACES.get(surface, ROAD) if floor else WALL
-            if floor and vertex_flag == RESCUE_VERTEX_FLAG:
+            # MK64 throws a kart back from its off-course ground (0x400); a converted course
+            # rescues it there instead, so the zone cannot be crossed as a shortcut
+            if floor and vertex_flag in (RESCUE_VERTEX_FLAG, TUMBLE_VERTEX_FLAG):
                 kind = FALL
             # A flat default-surface basin far below the driveable route is a
             # landing floor for the fall, not a place to resume driving.
             if surface == SURFACE_DEFAULT and n[1] > 0.99 and max(v[1] for v in p) < path_bottom - FALL_DEPTH:
                 kind = FALL
             q = [self.world(x) for x in p]
-            response = TUMBLE_GROUND if floor and n[1] > 0 and vertex_flag == TUMBLE_VERTEX_FLAG else 0
             height = self.spec.fall
             # The dry exception is spatial. A default floor can overlap the
             # snow mesh exactly, so its rescue height comes from the cut-out plane.
@@ -2098,11 +2107,11 @@ class Course:
                 for above, terrain in ((True, kind), (False, FALL)):
                     for tri in fan(clip(poly, 'pos', 1, height * self.scale, above)):
                         if area(tri) > 1e-6:
-                            attr = (terrain << 8) | (response if above else 0)
+                            attr = terrain << 8
                             out.append((*[v['pos'] for v in tri], n, attr))
                             self.surfaces.append(surface)
             else:
-                attr = (kind << 8) | (response if kind != FALL else 0)
+                attr = kind << 8
                 out.append((q[0], q[1], q[2], n, attr))
                 self.surfaces.append(surface)
         return self.drop_buried_walls(out)
@@ -2147,31 +2156,131 @@ class Course:
                 if ramp_skirt(t, cells.get((int(back[0] // 64), int(back[2] // 64)), ()), self.scale):
                     continue
                 # The reverse face of a drop wall catches the kart as it leaves
-                # a road lip. Keep the exposed face so the valley remains bounded.
+                # a road lip, whatever lies below: a valley, a rescue surface, or
+                # lower road (Koopa Troopa Beach's jump crests). Keep the exposed
+                # face so the ground below remains bounded.
                 base = find_floor(back, top + tolerance)
-                if (base is not None and base[0] >= top - 2 * tolerance and kcl_type(base[1][4]) != FALL
-                        and (found is None or kcl_type(found[1][4]) == FALL)):
+                if base is not None and base[0] >= top - 2 * tolerance and kcl_type(base[1][4]) != FALL:
                     t = (*t[:4], t[4] | ONE_SIDED_WALL)
             keep.append(t)
             surfaces.append(surface)
         self.surfaces = surfaces
         return keep
 
+    def close_floor_slits(self):
+        """Bridge a drivable edge that stops short of a wall's foot. MK64 cut its ground around a rock's whole
+        footprint, and the rock's face leans out over the cut, so the ground ended a little before the face rose:
+        a kart rolled into the slit under the lean and fell to the rescue plane (Koopa Troopa Beach's rocks). The
+        edge reaches across, at its own height, until it meets the face."""
+        reach = FLOOR_SLIT * self.scale
+        lift = 2 * self.scale
+        floors, walls = [], []
+        for i, t in enumerate(self.kcl):
+            kind = kcl_type(t[4])
+            if kind == WALL:
+                walls.append(t)
+            elif kind != FALL and t[3][1] > 0.7:
+                floors.append(i)
+        cell = max(reach * 2, 64)
+
+        def cells(points):
+            points = np.asarray(points)
+            for x in range(int(points[:, 0].min() // cell), int(points[:, 0].max() // cell) + 1):
+                for z in range(int(points[:, 2].min() // cell), int(points[:, 2].max() // cell) + 1):
+                    yield x, z
+        wall_grid, floor_grid = defaultdict(list), defaultdict(list)
+        for t in walls:
+            for c in cells(t[:3]):
+                wall_grid[c].append(t)
+        for i in floors:
+            for c in cells(self.kcl[i][:3]):
+                floor_grid[c].append(self.kcl[i])
+
+        def key(p):
+            return tuple(np.round(p / (SEAM * self.scale)).astype(int))
+        uses = defaultdict(list)
+        for i in floors:
+            t = self.kcl[i]
+            for j in range(3):
+                uses[frozenset((key(t[j]), key(t[(j + 1) % 3])))].append((i, j))
+
+        def hit(origin, direction, tri):
+            """Distance along a horizontal ray to a triangle, Moller-Trumbore."""
+            a, b, c = tri[:3]
+            e1, e2 = b - a, c - a
+            h = np.cross(direction, e2)
+            det = np.dot(e1, h)
+            if abs(det) < 1e-9:
+                return None
+            s = origin - a
+            u = np.dot(s, h) / det
+            if u < 0 or u > 1:
+                return None
+            q = np.cross(s, e1)
+            v = np.dot(direction, q) / det
+            if v < 0 or u + v > 1:
+                return None
+            d = np.dot(e2, q) / det
+            return d if d >= 0 else None
+
+        added = []
+        for edge, used in uses.items():
+            if len(used) != 1:
+                continue
+            i, j = used[0]
+            t = self.kcl[i]
+            a, b = t[j], t[(j + 1) % 3]
+            centre = sum(t[:3]) / 3
+            along = b - a
+            along[1] = 0
+            if np.linalg.norm(along) < 2 * self.scale:
+                continue
+            along /= np.linalg.norm(along)
+            out = (a + b) / 2 - centre
+            out[1] = 0
+            out -= along * np.dot(out, along)
+            if np.linalg.norm(out) == 0:
+                continue
+            out /= np.linalg.norm(out)
+            spans = []
+            for p in (a, b, (a + b) / 2):
+                nearest = None
+                for c in cells([p, p + out * reach]):
+                    for w in wall_grid.get(c, ()):
+                        d = hit(p + np.array((0, lift, 0)), out, w)
+                        if d is not None and d <= reach and (nearest is None or d < nearest):
+                            nearest = d
+                spans.append(nearest)
+            if None in spans or max(spans) < SEAM * self.scale:
+                continue
+            gap = max(spans)
+            middle = (a + b) / 2 + out * (gap / 2)
+            nearby = [f for c in cells([middle]) for f in floor_grid.get(c, ())]
+            found = ground_under(middle[0], middle[2], middle[1] + WALKABLE_STEP * self.scale, nearby)
+            if found is not None and found[0] >= middle[1] - WALKABLE_STEP * self.scale:
+                continue
+            far_a, far_b = a + out * (gap + SEAM * self.scale), b + out * (gap + SEAM * self.scale)
+            # same winding as the floor: a, b run along it, the bridge lies beyond
+            added.append(((b, a, far_a), i))
+            added.append(((b, far_a, far_b), i))
+        for (p, q, r), i in added:
+            t = self.kcl[i]
+            self.kcl.append((p, q, r, t[3], t[4]))
+            self.surfaces.append(self.surfaces[i])
+        return len(added) // 2
+
     def match_drawn_floor(self):
-        """Raise drivable collision where opaque ground covers it a few source units above."""
+        """Raise drivable collision where opaque ground covers it a few source units above. Each collision corner
+        rises to the highest cover over it within FLOOR_MATCH, the same at every triangle sharing it, walls
+        included: cutting the collision at the cover's outline left a riser with no wall between raised and
+        unraised ground, which a kart caught on or slipped under (D.K.'s Jungle Parkway's banks, Bowser's Castle's
+        corners)."""
         grid = defaultdict(list)
         cell = 128
         limit = FLOOR_MATCH * self.scale
         clearance = FLOOR_MATCH_MIN * self.scale
-        patch_area = FLOOR_PATCH_MIN_AREA * self.scale ** 2
-        axes = (2, 0)
 
-        def limits(points):
-            low, high = points.min(0) // cell, points.max(0) // cell
-            return [(x, z) for x in range(int(low[0]), int(high[0]) + 1)
-                    for z in range(int(low[2]), int(high[2]) + 1)]
-
-        for i, (mi, vertices) in enumerate(self.triangles):
+        for mi, vertices in self.triangles:
             material = self.mats[mi]
             if (material.polygon_attr >> 16) & 31 != 31 or np.any(self.textures.images[material.tex][..., 3] != 255):
                 continue
@@ -2179,57 +2288,66 @@ class Course:
             n = np.cross(points[1] - points[0], points[2] - points[0])
             if n[1] <= 0 or n[1] < np.linalg.norm(n) * 0.8:
                 continue
-            candidate = (i, points, n / n[1])
-            for key in limits(points):
-                grid[key].append(candidate)
+            low, high = points.min(0) // cell, points.max(0) // cell
+            for x in range(int(low[0]), int(high[0]) + 1):
+                for z in range(int(low[2]), int(high[2]) + 1):
+                    grid[x, z].append((points, n / n[1]))
 
-        out, surfaces = [], []
-        for tri, surface in zip(self.kcl, self.surfaces):
-            a, b, c, normal, attr = tri
+        margin = FLOOR_MATCH_MIN * self.scale
+
+        def cover_height(cover, slope, p):
+            """The cover's height over p, if p lies inside its outline by margin: a corner on the outline is
+            where the cover meets something else (a wall's foot under its top), not under the cover."""
+            corners = cover[:, [0, 2]]
+            d = (corners[1, 0] - corners[0, 0]) * (corners[2, 1] - corners[0, 1]) - (corners[1, 1] - corners[0, 1]) * (corners[2, 0] - corners[0, 0])
+            if d == 0:
+                return None
+            for i in range(3):
+                a, b = corners[i], corners[(i + 1) % 3]
+                edge = b - a
+                length = np.hypot(*edge)
+                if length == 0 or ((edge[0] * (p[2] - a[1]) - edge[1] * (p[0] - a[0])) * np.sign(d)) / length < margin:
+                    return None
+            return cover[0][1] - (slope[0] * (p[0] - cover[0][0]) + slope[2] * (p[2] - cover[0][2]))
+
+        key = lambda p: (round(float(p[0]), 3), round(float(p[1]), 3), round(float(p[2]), 3))
+        lift = {}
+        for a, b, c, normal, attr in self.kcl:
             if kcl_type(attr) in (WALL, FALL, BOOST_RAMP) or normal[1] < 0.7:
-                out.append(tri)
-                surfaces.append(surface)
                 continue
-            points = np.array((a, b, c))
-            planes = {i: (cover, slope) for key in limits(points) for i, cover, slope in grid[key]}
-            # Highest cover first. The distance bound is checked across every clipped piece.
-            covers = sorted(planes.values(), key=lambda entry: -float(entry[0][:, 1].mean()))
-            floor = normal / normal[1]
-            pieces = [[dict(pos=p) for p in points]]
-            first = len(out)
-            for cover, slope in covers:
-                if (np.any(cover.min(0)[[0, 2]] >= points.max(0)[[0, 2]])
-                        or np.any(cover.max(0)[[0, 2]] <= points.min(0)[[0, 2]])):
+            for p in (a, b, c):
+                k = key(p)
+                if k in lift:
                     continue
-                delta = (cover - a) @ floor
-                if delta.max() <= clearance or delta.min() >= limit:
-                    continue
-                cutter = [dict(pos=p, delta=np.array([d])) for p, d in zip(cover, delta)]
-                cutter = clip(clip(cutter, 'delta', 0, clearance, True), 'delta', 0, limit, False)
-                if len(cutter) < 3:
-                    continue
-                polygon = [v['pos'] for v in cutter]
-                matched, remaining = [], []
-                for piece in pieces:
-                    inside, outside = split_face(piece, polygon, axes)
-                    if sum(area(t) for t in fan(inside)) <= patch_area:
-                        remaining.append(piece)
-                        continue
-                    remaining.extend(outside)
-                    matched.extend(part for part in fan(inside) if area(part) > 1e-6)
-                for piece in matched:
-                    lifted = [v['pos'] - ((v['pos'] - cover[0]) @ slope) * np.array([0, 1, 0]) for v in piece]
-                    out.append((*lifted, slope / np.linalg.norm(slope), attr))
-                pieces = remaining
-                if not pieces:
-                    break
-            if len(out) == first:
-                out.append(tri)
-            else:
-                out.extend((*[v['pos'] for v in part], normal, attr)
-                           for piece in pieces for part in fan(piece) if area(part) > 1e-6)
-            surfaces.extend([surface] * (len(out) - first))
-        self.kcl, self.surfaces = out, surfaces
+                best = 0.0
+                for cover, slope in grid.get((int(p[0] // cell), int(p[2] // cell)), ()):
+                    h = cover_height(cover, slope, p)
+                    if h is not None and clearance < h - p[1] <= limit:
+                        best = max(best, h - p[1])
+                lift[k] = best
+
+        # A corner of a triangle out in the open rises no more than clearance: a corner under a ledge lifted the
+        # triangles round it off the road drawn there (Choco Mountain's last bend).
+        for a, b, c, normal, attr in self.kcl:
+            if kcl_type(attr) in (WALL, FALL, BOOST_RAMP) or normal[1] < 0.7:
+                continue
+            middle = (np.array(a) + np.array(b) + np.array(c)) / 3
+            if not any(cover_height(cover, slope, middle) is not None
+                       and clearance < cover_height(cover, slope, middle) - middle[1] <= limit
+                       for cover, slope in grid.get((int(middle[0] // cell), int(middle[2] // cell)), ())):
+                for p in (a, b, c):
+                    lift[key(p)] = min(lift[key(p)], clearance)
+
+        out = []
+        for a, b, c, normal, attr in self.kcl:
+            moved = [np.array(p, float) + (0, lift.get(key(p), 0.0), 0) for p in (a, b, c)]
+            n = np.cross(moved[1] - moved[0], moved[2] - moved[0])
+            length = np.linalg.norm(n)
+            if length > 0 and any(lift.get(key(p), 0.0) for p in (a, b, c)):
+                n /= length
+                normal = -n if n @ normal < 0 else n
+            out.append((*moved, normal, attr))
+        self.kcl = out
 
     def fall_plane(self):
         """Lakitu comes for a kart under the course's height (func_802AAB4C): a floor of fall surface there, past

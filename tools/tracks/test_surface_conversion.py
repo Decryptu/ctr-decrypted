@@ -83,22 +83,41 @@ class SurfaceConversionTests(unittest.TestCase):
         self.assertEqual(lit_colour((0, 127, 0), rsp.state), (15, 53, 229))
         self.assertEqual(lit_colour((0, 128, 0), rsp.state), (4, 15, 65))
 
-    def test_banked_collision_matches_close_visible_floor(self):
+    def test_collision_rises_to_close_visible_floor_without_a_step(self):
         course = Course.__new__(Course)
         course.scale = 1
         course.mats = [SimpleNamespace(polygon_attr=31 << 16, tex='road')]
         course.textures = SimpleNamespace(images={'road': np.full((2, 2, 4), 255, dtype=np.uint8)})
-        course.triangles = [(0, road(5)), (0, road(40))]
-        collision = [v[0] for v in road(0)]
-        collision[1][1] = -20
-        normal = np.cross(collision[1] - collision[0], collision[2] - collision[0])
-        course.kcl = [(*collision, normal / np.linalg.norm(normal), 0)]
-        course.surfaces = [0xff]
+        cover = [(np.array((x, 5, z), float), (x, z), (128, 128, 128), None) for x, z in ((-10, -10), (-10, 100), (140, -10))]
+        course.triangles = [(0, cover)]  # over the first collision triangle, not the far corner of the second
+        up = np.array((0, 1, 0), float)
+        covered = [np.array(p, float) for p in ((0, 0, 0), (0, 0, 40), (80, 0, 0))]
+        beside = [np.array(p, float) for p in ((0, 0, 40), (80, 0, 40), (80, 0, 0))]
+        course.kcl = [(*covered, up, 0), (*beside, up, 0)]
+        course.surfaces = [0xff, 0xff]
 
         course.match_drawn_floor()
 
         self.assertAlmostEqual(ground_under(20, 10, 100, course.kcl)[0], 5)
-        self.assertAlmostEqual(ground_under(5, 28, 100, course.kcl)[0], -14)
+        # the neighbour shares the raised corners, so the two meet: no riser between them
+        corners = {tuple(np.round(p, 6)) for tri in course.kcl for p in tri[:3]}
+        self.assertEqual(len(corners), 4)
+        self.assertAlmostEqual(ground_under(79.9, 39.9, 100, course.kcl)[0], 0, delta=0.2)
+
+    def test_ground_reaches_the_foot_of_a_leaning_face(self):
+        course = Course.__new__(Course)
+        course.scale = 1
+        up = np.array((0, 1, 0), float)
+        sand = [np.array(p, float) for p in ((0, 0, 0), (0, 0, 40), (-80, 0, 0))]
+        # a rock face rising from 6 units beyond the sand's edge and leaning back over it
+        foot, top = 6, -10
+        rock = [np.array(p, float) for p in ((foot, -1, -10), (foot, -1, 50), (top, 30, 20))]
+        lean = np.cross(rock[1] - rock[0], rock[2] - rock[0])
+        course.kcl = [(*sand, up, 0), (*rock, lean / np.linalg.norm(lean), WALL << 8)]
+        course.surfaces = [0xff, 0xff]
+
+        self.assertEqual(course.close_floor_slits(), 1)
+        self.assertIsNotNone(ground_under(3, 20, 10, course.kcl))
 
     def test_collapsed_footprint_leaves_floor_intact(self):
         floor = [dict(pos=v[0]) for v in road(0)]
@@ -119,6 +138,31 @@ class SurfaceConversionTests(unittest.TestCase):
         np.testing.assert_array_equal(render_floor[0]['pos'], (-1, 1, 0))
         np.testing.assert_array_equal(render_floor[1]['pos'], (-1, 1, 40))
         np.testing.assert_array_equal(render_floor[2]['pos'], (80, 0, 0))
+
+    def test_floor_on_top_of_a_wall_overlaps_level(self):
+        floor = [dict(pos=v[0]) for v in road(0)]
+        wall = [floor[0], floor[1], dict(pos=np.array((0, -20, 0), float))]
+        [(render_floor, _), _] = overlap_floor_wall_seams([(floor, 'road'), (wall, 'wall')], 1)
+
+        np.testing.assert_array_equal(render_floor[0]['pos'], (-1, 0, 0))
+        np.testing.assert_array_equal(render_floor[1]['pos'], (-1, 0, 40))
+
+    def test_floor_edge_tucks_under_a_bank(self):
+        floor = [dict(pos=v[0]) for v in road(0)]
+        bank = [floor[0], floor[1], dict(pos=np.array((-20, -10, 0), float))]  # falls away at about 27 degrees
+        [(render_floor, _), _] = overlap_floor_wall_seams([(floor, 'road'), (bank, 'bank')], 4)
+
+        np.testing.assert_allclose(render_floor[0]['pos'], (-4, -3, 0))
+        np.testing.assert_allclose(render_floor[1]['pos'], (-4, -3, 40))
+
+    def test_floor_reaches_across_a_slit_to_a_face_it_never_met(self):
+        floor = [dict(pos=v[0]) for v in road(0)]
+        rock = [dict(pos=np.array(p, float)) for p in ((-2, 0, 40), (-2, 0, 0), (-30, 20, 20))]
+        [(render_floor, _), (render_rock, _)] = overlap_floor_wall_seams([(floor, 'sand'), (rock, 'rock')], 1)
+
+        self.assertIs(render_rock, rock)
+        np.testing.assert_allclose(render_floor[0]['pos'], (-3, -0.25, 0))
+        np.testing.assert_allclose(render_floor[1]['pos'], (-3, -0.25, 40))
 
     def test_physical_jump_gate_flags(self):
         data = bytearray(512)

@@ -34,7 +34,7 @@ $shots = Join-Path $Work 'shots'
 $moverLog = Join-Path $Work 'movers.log'
 Remove-Item $moverLog, $probe, $trace, (Join-Path $RunDir 'crash.txt'), $shots -Recurse -Force -ErrorAction SilentlyContinue
 & (Join-Path $repo 'tools\decrypted\devrun.ps1') -Track -1 -Frames $Frames -From 1500 -Every 1500 -Exe $Exe -RunDir $RunDir -Out $shots -TimeoutSec 1200 `
-	-Env @{CTR_DEV_CUSTOM = $pin; CTR_DEV_AUTOPILOT = 3; CTR_DEV_TRACE = $trace; CTR_DEV_COLL_PROBE = $probe; CTR_DEV_COLL_PROBE_IN = (Join-Path $Work "${Course}_probe.txt"); CTR_DEV_MOVER_LOG = $moverLog; CTR_DEV_HOP_AT = (Join-Path $Work "${Course}_hops.txt")} | Out-Null
+	-Env @{CTR_DEV_CUSTOM = $pin; CTR_DEV_AUTOPILOT = 3; CTR_DEV_NO_ITEMS = 1; CTR_DEV_TRACE = $trace; CTR_DEV_COLL_PROBE = $probe; CTR_DEV_COLL_PROBE_IN = (Join-Path $Work "${Course}_probe.txt"); CTR_DEV_MOVER_LOG = $moverLog; CTR_DEV_HOP_AT = (Join-Path $Work "${Course}_hops.txt")} | Out-Null
 
 $failed = @()
 # release builds put the version in the log's name

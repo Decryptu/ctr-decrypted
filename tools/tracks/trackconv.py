@@ -148,9 +148,7 @@ KCL_DASH = 0x07
 KCL_WALL = 0x08
 KCL_BOOST_RAMP = 0x12
 TURNING_ROAD = 1 << 16  # on a KCL triangle's attribute: static collision under a mover that draws it
-TUMBLE_GROUND = 1 << 17  # source ground that disrupts a moving kart
 ONE_SIDED_WALL = 1 << 18  # a drop face below a road lip, approached from its exposed side
-TUMBLE_QUAD_FLAG = 0x0020
 
 # ---------------------------------------------------------------- geometry helpers
 
@@ -299,10 +297,68 @@ def overlap_tjunctions(items, tol, push):
     return out, len(moved)
 
 
+def close_open_floor_gaps(items, edges, normals, push, offsets, max_gap=2.5):
+    """An upward-facing edge used by one face, with another face's open edge running beside it no more than max_gap * push
+    away, stretches across the gap and push past it, a little under: the two never met in the source, and the slit
+    between them showed what lay behind (Koopa Troopa Beach's sand at the foot of its rocks)."""
+    opened = [(np.array(sorted(e)), adjacent[0]) for e, adjacent in edges.items() if len(adjacent) == 1]
+    cell = max_gap * push * 4
+    grid = defaultdict(list)
+    for k, (ends, _) in enumerate(opened):
+        for x in range(int(np.floor(ends[:, 0].min() / cell)), int(np.floor(ends[:, 0].max() / cell)) + 1):
+            for z in range(int(np.floor(ends[:, 2].min() / cell)), int(np.floor(ends[:, 2].max() / cell)) + 1):
+                grid[x, z].append(k)
+    for k, (ends, face) in enumerate(opened):
+        own = normals.get(face)
+        if own is None or own[1] < 0.5:
+            continue
+        a, b = ends
+        along = b - a
+        length = np.linalg.norm(along)
+        if length < push * 2:
+            continue
+        along /= length
+        centre = sum(v['pos'] for v in items[face][0]) / 3
+        outward = (a + b) / 2 - centre
+        outward -= along * np.dot(outward, along)
+        outward[1] = 0
+        if np.linalg.norm(outward) == 0:
+            continue
+        outward /= np.linalg.norm(outward)
+        gap = None
+        for x in range(int(np.floor(min(a[0], b[0]) / cell)) - 1, int(np.floor(max(a[0], b[0]) / cell)) + 2):
+            for z in range(int(np.floor(min(a[2], b[2]) / cell)) - 1, int(np.floor(max(a[2], b[2]) / cell)) + 2):
+                for j in grid.get((x, z), ()):
+                    if j == k or opened[j][1] == face:
+                        continue
+                    if normals.get(opened[j][1], (0, -1, 0))[1] > own[1] + 1e-3:
+                        continue  # the flatter of the two reaches across
+                    c, d = opened[j][0]
+                    other = d - c
+                    if np.linalg.norm(other) < push * 2 or abs(np.dot(other / np.linalg.norm(other), along)) < 0.98:
+                        continue
+                    t = sorted(np.dot(p - a, along) for p in (c, d))
+                    if min(length, t[1]) - max(0, t[0]) < push * 2:
+                        continue
+                    away = [np.dot(p - a, outward) for p in (c, d)]
+                    off = [np.linalg.norm((p - a) - along * np.dot(p - a, along)) for p in (c, d)]
+                    if min(away) > push / 4 and max(off) <= max_gap * push:
+                        gap = max(gap or 0, max(away))
+        if gap is not None:
+            delta = outward * (gap + push)
+            delta[1] = -(own[0] * delta[0] + own[2] * delta[2]) / own[1] - push / 4
+            for p in (a, b):
+                offsets[tuple(p)].append(delta)
+
+
 def overlap_floor_wall_seams(items, push):
-    """Overlap floor-wall render edges without changing collision or the surface textures."""
+    """Overlap floor-wall render edges without changing collision or the surface textures. A floor's edge moves
+    push past the edge, and into the face beside it: up or down push into a wall, onto a slope's plane and a little
+    under it, so a bank falling from a lawn or rising from a road hides the join rather than leaving a crack
+    (D.K.'s Jungle Parkway's river banks)."""
     edges = defaultdict(list)
     floors = set()
+    normals = {}
     for i, (tri, _) in enumerate(items):
         a, b, c = (v['pos'] for v in tri)
         normal = np.cross(b - a, c - a)
@@ -311,8 +367,7 @@ def overlap_floor_wall_seams(items, push):
             continue
         if normal[1] > length * 0.98:
             floors.add(i)
-        elif abs(normal[1]) > length * 0.5:
-            continue
+        normals[i] = normal / length
         for j in range(3):
             edge = frozenset((tuple(tri[j]['pos']), tuple(tri[(j + 1) % 3]['pos'])))
             if len(edge) == 2:
@@ -329,6 +384,12 @@ def overlap_floor_wall_seams(items, push):
         if length == 0:
             continue
         along /= length
+        # Into the wall where it rises from the floor; level, straight out over the top, where it falls away (a low
+        # wall's or a ledge's top). Raised there, the floor stood clear of the wall's top edge; lowered, it sank
+        # under it; either way the slit between them showed what lay behind (Bowser's Castle's low walls).
+        rise = [sum(v['pos'][1] for v in items[i][0]) / 3 - (a[1] + b[1]) / 2 for i in adjacent if i not in floors]
+        up = 1.0 if sum(rise) >= 0 else -1.0
+        side = normals[next(i for i in adjacent if i not in floors)]
         for i in adjacent:
             if i not in floors:
                 continue
@@ -338,12 +399,32 @@ def overlap_floor_wall_seams(items, push):
             length = np.linalg.norm(across)
             if length > 0:
                 delta = across * (push / length)
-                delta[1] = push
+                if abs(side[1]) < 0.5:
+                    delta[1] = push if up > 0 else 0
+                else:
+                    on_plane = -(side[0] * delta[0] + side[2] * delta[2]) / side[1]
+                    delta[1] = min(push, max(-push, on_plane)) - push / 4
                 for p in edge:
                     offsets[p].append(delta)
     moved = {p: np.array(p) + np.mean(vectors, axis=0) for p, vectors in offsets.items()}
-    return [([dict(v, pos=moved.get(tuple(v['pos']), v['pos'])) for v in tri] if i in floors else tri, mi)
-            for i, (tri, mi) in enumerate(items)]
+    # A slit's edge moves in every upward face that has it, so stretching one face opens no crack beside it
+    reach = defaultdict(list)
+    close_open_floor_gaps(items, edges, normals, push, reach)
+    stretched = {p: np.array(p) + np.mean(vectors, axis=0) for p, vectors in reach.items()}
+
+    def place(i, v):
+        p = tuple(v['pos'])
+        if p in stretched and i in normals and normals[i][1] >= 0.5:
+            return dict(v, pos=stretched[p])
+        if p in moved and i in floors:
+            return dict(v, pos=moved[p])
+        return v
+
+    out = []
+    for i, (tri, mi) in enumerate(items):
+        placed = [place(i, v) for v in tri]
+        out.append((tri if all(p is v for p, v in zip(placed, tri)) else placed, mi))
+    return out
 
 
 def refine(items, max_edge, weld_tol, snap=4, tjunction_tol=0.0):
@@ -1464,7 +1545,6 @@ def convert(course, out_dir, name, scale, max_edge, crate, fruit_crate, vram_sha
     boost_blocks = {}
     jump_pads = []  # where each pad's middle is: CrashTeamEditor knows two triggers, and lev_patch sets these
     collision = []
-    tumble_materials = {}
     mud_variants = getattr(course, 'mud_variants', ())
     source_mesh = {id(t) for t in course.kcl[:course.ground_triangles]}
     for triangle in collision_kcl + exit_walls:
@@ -1477,9 +1557,6 @@ def convert(course, out_dir, name, scale, max_edge, crate, fruit_crate, vram_sha
         if (ty, (attr >> 5) & 7) in mud_variants:
             info = COLLISION['mud']
         cname, _, _, pathable = info
-        if attr & TUMBLE_GROUND and pathable:
-            cname += '_tumble'
-            tumble_materials[cname] = (info[1], info[2] | TUMBLE_QUAD_FLAG, pathable)
         tri = [{'pos': np.array(p), 'uv': np.array(uv), 'col': np.array([.5, .5, .5])}
                for p, uv in zip((a, b, c), ((0, 0), (1, 0), (0, 1)))]
         pieces = [tri]
@@ -1542,14 +1619,13 @@ def convert(course, out_dir, name, scale, max_edge, crate, fruit_crate, vram_sha
             bname = f'c{stats["collision"]:05d}'
             cte = [{'pos': v['pos'], 'uv': v['uv'], 'col': v['col']} for v in piece]
             write_triblock(bname, cname, cte, tri_normal(cte))
-            surface_material = cname.removesuffix('_tumble')
             if two_sided:
                 reverse = [cte[0], cte[2], cte[1]]
                 stats['collision'] += 1
                 write_triblock(f'c{stats["collision"]:05d}', cname, reverse, tri_normal(reverse))
-            if surface_material in BOOST_MATERIALS:
-                boost_blocks[bname] = TRIGGER_SUPER_TURBO_PAD if surface_material == 'col_ramp' else TRIGGER_TURBO_PAD
-            if surface_material == 'col_jump':
+            if cname in BOOST_MATERIALS:
+                boost_blocks[bname] = TRIGGER_SUPER_TURBO_PAD if cname == 'col_ramp' else TRIGGER_TURBO_PAD
+            if cname == 'col_jump':
                 jump_pads.append([int(round(c * 64)) for c in sum(v['pos'] for v in cte) / 3])
             if crossing:
                 d = [np.dot(np.array([v['mk'][0], v['mk'][2]]) - line_a, fwd) for v in piece]
@@ -1634,15 +1710,12 @@ def convert(course, out_dir, name, scale, max_edge, crate, fruit_crate, vram_sha
     with open(os.path.join(out_dir, name + '.obj'), 'w') as f:
         f.write('\n'.join(lines) + '\n')
     with open(os.path.join(out_dir, name + '.mtl'), 'w') as f:
-        for cname in sorted(tumble_materials):
-            mtl += [f'newmtl {cname}', 'map_Kd collision.png', '']
         f.write('\n'.join(mtl) + '\n')
 
     # ---- presets
     pre = os.path.join(out_dir, name + '_presets')
     os.makedirs(pre, exist_ok=True)
     collision_materials = {cname: (terrain, flags, pathable) for cname, terrain, flags, pathable in COLLISION.values()}
-    collision_materials.update(tumble_materials)
     mats = {'header': 3, 'materials': sorted(set(mat_names.values()) | collision_materials.keys() | set(item_mats))}
     for i, mname in mat_names.items():
         mats[mname + '_quadflags'] = 0  # drawn only
