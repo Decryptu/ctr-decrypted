@@ -37,7 +37,12 @@ NO_COLLISION_FLAG = 4  # a triangle whose three vertices all carry it is drawn o
 FLOOR_FLAG, WALL_FLAG = 0x8000, 0x2000  # a section's flags: only its walls collide, or only its floors
 SEAM = 1  # MK64 units: collision corners this close are one
 ROAD_OVERLAY_GAP = 24  # MK64 units: includes sloped road copies rising 20 units above the collision surface
+ROAD_COPY_MIN_AREA, ROAD_COPY_MIN_SHARE = 16, 0.07  # discard narrow cuts between section variants
 BURIED_PROBE = 4  # MK64 units in front of a wall's top edge where the floor is looked for
+WALKABLE_STEP = 18  # maximum MK64 riser between adjacent driving surfaces
+FLOOR_MATCH = 16  # maximum vertical correction from a source floor to its visible cover
+FLOOR_MATCH_MIN = 2.25  # leave room for the render seam overlap within the floor check's height tolerance
+FLOOR_PATCH_MIN_AREA = 64  # ignore tiny overlaps and the slivers they would create
 FALL_DEPTH = 30  # func_80295C6C subtracts 20 from gCourseMinY, then the rescue code subtracts another 10
 FALL_CELL = 32  # MK64 units: the squares of the fall floor left out over dry ground under it
 SNOW = 0x05
@@ -284,12 +289,16 @@ def turn_rate(degrees):
     return degrees * VEHICLE_UPDATES * 4096 / 360
 
 
-def lit_colour(normal):
-    """A lit vertex's colour: its normal (signed bytes where an unlit one keeps its colour) under ACTOR_LIGHT."""
+def lit_colour(normal, state):
+    """Bake the actor's directional and ambient lights into its vertex colour."""
     n = np.array([c - 256 if c > 127 else c for c in normal[:3]], float)
     n /= max(float(np.linalg.norm(n)), 1e-9)
-    shade = min(255.0, ACTOR_AMBIENT + ACTOR_DIFFUSE * max(0.0, float(n @ ACTOR_LIGHT)))
-    return (shade, shade, shade)
+    light = np.array(state.get('light_direction', ACTOR_LIGHT), float)
+    light /= max(float(np.linalg.norm(light)), 1e-9)
+    intensity = max(0.0, float(n @ light))
+    ambient = state.get('ambient', (ACTOR_AMBIENT,) * 3)
+    diffuse = state.get('diffuse', (ACTOR_DIFFUSE,) * 3)
+    return tuple(min(255.0, a + d * intensity) for a, d in zip(ambient, diffuse))
 
 
 def sky(*v):
@@ -326,9 +335,9 @@ COURSES = {
     'frappe_snowland': Spec(5, 'Frappe Snowland', 0x36e8, (0x7810, 16), (0x79a0, 48), [(S6, 0x7890, 68, OPA, False, 0)],
                             fall=-50, sky=sky(28, 11, 90, 0, 99, 164),
                          foliage=Foliage(0x7718, 31, [(0x513cc, 0x800), (0x51820, 0x800)], {None: (0x060075a0, None, 3, 17)})),
-    # its sea rises and falls between -20 and 0 (course_update_water): baked at low tide, under the lap
+    # Its sea rises and falls between -20 and 0. Render at high tide so the shallows are visible.
     'koopa_troopa_beach': Spec(6, 'Koopa Troopa Beach', 0xb1a8, (0x18e78, 31), (0x18fd8, 106),
-                               [(S6, 0x19328, 148, OPA, False, 0), (S6, 0x19578, 148, XLU, True, -20)],
+                               [(S6, 0x19328, 148, OPA, False, 0), (S6, 0x19578, 148, XLU, True, 0)],
                                draw=[(0x07009688, OPA, False), (0x070002c0, EDGE, True), (0x07009e70, XLU, True)],
                                fall=-20, sky=sky(48, 1688, 54136, 216, 7144, 32248), palms=True,
                                rescue_zones=[(67, 2233, 239, 2405, 0.8)], raised_boxes=[(328, 70, 2541)]),
@@ -412,11 +421,19 @@ def wrap_bits(cm, mask):
     return 1, cm & mk64.G_TX_MIRROR
 
 
-def subtract_face(poly, cutter, axes, min_area):
-    """Subtract a convex coplanar face, keeping the original UV and colour interpolation."""
+def split_face(poly, cutter, axes):
+    """Split a polygon by a convex projected footprint, interpolating its attributes."""
+    if len(cutter) < 3:
+        return [], [poly]
+    x, y = axes
+    origin = cutter[0]
+    projected = [(corner[x] - origin[x], corner[y] - origin[y]) for corner in cutter]
+    area2 = sum(ax * by - ay * bx for (ax, ay), (bx, by) in zip(projected, projected[1:] + projected[:1]))
+    if area2 <= 1e-6:
+        # A clipped footprint can collapse to one point at a height limit.
+        return [], [poly]
     outside = []
     inside = poly
-    x, y = axes
     for a, b in zip(cutter, cutter[1:] + cutter[:1]):
         dx, dy = b[x] - a[x], b[y] - a[y]
         if abs(dx) + abs(dy) < 1e-9:
@@ -426,10 +443,16 @@ def subtract_face(poly, cutter, axes, min_area):
         outside.append(clip(inside, 'side', 0, 0, False))
         inside = clip(inside, 'side', 0, 0, True)
         if len(inside) < 3:
-            return [poly]
+            return [], [poly]
+    return inside, [part for part in outside if len(part) >= 3]
+
+
+def subtract_face(poly, cutter, axes, min_area):
+    """Subtract a convex coplanar face, keeping the original UV and colour interpolation."""
+    inside, outside = split_face(poly, cutter, axes)
     if sum(area(t) for t in fan(inside)) < min_area:
         return [poly]
-    return [part for part in outside if len(part) >= 3]
+    return outside
 
 
 class Course:
@@ -437,7 +460,9 @@ class Course:
         self.name = name
         self.spec = spec = COURSES[name]
         self.scale = spec.scale
+        self.render_seam_tolerance = 2 * self.scale  # source sections can leave a narrow gap at a T-junction
         self.data = mk64.Course(rom, spec.id)
+        self.course_corners = seam_weld(sorted({p for p, _, _, _ in self.data.vertices}))
         self.textures = Textures()
         self.mats, self.material_index = [], {}
         self.triangles = []
@@ -446,6 +471,8 @@ class Course:
         self.draw()
         self.surfaces = []  # each collision triangle's MK64 surface
         self.kcl = self.collision()
+        self.trim_draw_only_overlaps(self.kcl)
+        self.match_drawn_floor()
         self.ground_triangles = len(self.kcl)
         self.add_foliage()
         if spec.palms:
@@ -645,7 +672,10 @@ class Course:
                     self.draw_only_ground.append((mi, drawn[key][0]))
                     drawn[key] = drawn[key][0], True
                 continue
-            tri = [(self.world((p[0], p[1] + rise, p[2])), (st[0] / 32 * ks, st[1] / 32 * kt), c[:3], None) for p, st, c, _ in vs]
+            tri = []
+            for p, st, c, _ in vs:
+                x, y, z = self.course_corners.get(p, p) if mode != XLU else p
+                tri.append((self.world((x, y + rise, z)), (st[0] / 32 * ks, st[1] / 32 * kt), c[:3], None))
             drawn[key] = tri, draw_only
             self.triangles.append((mi, tri))
             if section_face:
@@ -669,6 +699,8 @@ class Course:
                               views, opaque_entries, (seg, offset, i))
         for address, mode, two_sided in self.spec.draw:
             self.add_list(address, mode, two_sided, drawn, seen)
+        # Blended surfaces do not need the near-road tessellation density.
+        self.water_mats.update(mi for mi, mat in enumerate(self.mats) if (mat.polygon_attr >> 16) & 31 == 16)
         # MK64 shows one section/direction list at a time. When these lists swap
         # the texture on the same opaque face, keep the most common variant in
         # CTR's single mesh. Transparent and decal passes can coexist.
@@ -691,12 +723,15 @@ class Course:
         self.trim_draw_only_overlaps()
         self.clip_section_overlaps(opaque_entries, views)
 
-    def trim_draw_only_overlaps(self):
+    def trim_draw_only_overlaps(self, collision=()):
         """Keep the original road where a raised, display-only copy repeats its material."""
         draw_only = {id(tri) for _, tri in self.draw_only_ground}
+        supported = {frozenset(tuple(p) for p in t[:3]): kcl_type(t[4]) for t in collision
+                     if kcl_type(t[4]) not in (WALL, FALL) and t[3][1] > 0}
         cells = defaultdict(list)
         axes = (2, 0)  # upward triangles wind counterclockwise in Z,X
         gap = ROAD_OVERLAY_GAP * self.scale
+        min_up = 0.75 if supported else 0.9
 
         def footprint(points):
             low = points.min(0) // 256
@@ -711,11 +746,16 @@ class Course:
                 continue
             points = np.array([v[0] for v in tri])
             n = np.cross(points[1] - points[0], points[2] - points[0])
-            if n[1] <= 0 or n[1] < np.linalg.norm(n) * 0.9:
+            if n[1] <= 0 or n[1] < np.linalg.norm(n) * min_up:
                 continue
-            keys = [(mi, x, z) for x, z in footprint(points)]
+            texture = material.tex if supported else mi
+            keys = [(texture, x, z) for x, z in footprint(points)]
             surfaces[index] = points, n / n[1], keys
-            if id(tri) not in draw_only:
+            surface = supported.get(frozenset(tuple(p) for p in points)) if supported else None
+            if supported and surface is None:
+                # Section variants can repeat a slope without marking it as draw-only.
+                draw_only.add(id(tri))
+            if id(tri) not in draw_only and (not supported or surface in ROAD_KINDS):
                 for key in keys:
                     cells[key].append(index)
 
@@ -726,13 +766,20 @@ class Course:
                 continue
             poly = [dict(pos=p, uv=np.asarray(uv), col=np.asarray(c)) for p, uv, c, _ in tri]
             pieces = [poly]
+            min_area = max(ROAD_COPY_MIN_AREA * self.scale ** 2, area(poly) * ROAD_COPY_MIN_SHARE) if supported else 1e-6
+            highest = -FLOOR_MATCH_MIN * self.scale if supported else gap
             for other in sorted({i for key in keys for i in cells[key]}):
                 base = surfaces[other][0]
+                if supported:
+                    offsets = points[:, None, (0, 2)] - base[None, :, (0, 2)]
+                    shared_edge = np.any(np.max(np.abs(offsets), axis=2) <= SEAM * self.scale, axis=1)
+                    if np.count_nonzero(shared_edge) < 2:
+                        continue
                 cutter = [dict(pos=p, delta=np.array([normal @ (p - points[0])])) for p in base]
-                cutter = clip(clip(cutter, 'delta', 0, -gap, True), 'delta', 0, gap, False)
+                cutter = clip(clip(cutter, 'delta', 0, -gap, True), 'delta', 0, highest, False)
                 if len(cutter) >= 3:
                     pieces = [part for piece in pieces
-                              for part in subtract_face(piece, [v['pos'] for v in cutter], axes, 1e-6)]
+                              for part in subtract_face(piece, [v['pos'] for v in cutter], axes, min_area)]
                 if not pieces:
                     break
             if len(pieces) != 1 or pieces[0] is not poly:
@@ -870,7 +917,7 @@ class Course:
                     mats.append(m)
                 ks, kt = ((state['texture'][1] + 1) / 65536, (state['texture'][2] + 1) / 65536) if state.get('texture') else (0.0, 0.0)
                 lit = state['geometry'] & mk64.G_LIGHTING
-                tris.append((index[key], [(tuple(self.world((np.array(p, float) + at) * scale)), (st[0] / 32 * ks, st[1] / 32 * kt), lit_colour(c) if lit else c[:3], None)
+                tris.append((index[key], [(tuple(self.world((np.array(p, float) + at) * scale)), (st[0] / 32 * ks, st[1] / 32 * kt), lit_colour(c, state) if lit else c[:3], None)
                                           for p, st, c, _ in vs]))
         return mats, tris
 
@@ -1066,7 +1113,7 @@ class Course:
                     continue
                 lit = state['geometry'] & mk64.G_LIGHTING
                 ks, kt = ((state['texture'][1] + 1) / 65536, (state['texture'][2] + 1) / 65536)
-                self.triangles.append((mi, [(pos + self.world(p), (st[0] / 32 * ks, st[1] / 32 * kt), lit_colour(c) if lit else c[:3], None) for p, st, c, _ in vs]))
+                self.triangles.append((mi, [(pos + self.world(p), (st[0] / 32 * ks, st[1] / 32 * kt), lit_colour(c, state) if lit else c[:3], None) for p, st, c, _ in vs]))
 
     def add_jungle_trees(self):
         """D.K.'s Jungle Parkway's trees and palms (JUNGLE_TREES): part of the course, where they spawn."""
@@ -1605,6 +1652,8 @@ class Course:
         for frame, name in enumerate(names):
             self.textures.images[name] = self.ci8_sprite(0x6f38, 0x7138 + frame * 1024, 16, 64)
         face.tex, face.width, face.height = names[0], 16, 64
+        # The renderer loads one half of the face with mirrored S wrapping.
+        face.teximage = (1 << 16) | (1 << 18)
         self.mover_models[key] = materials, triangles
         self.mover_patterns[key] = FramePattern({face.name: names}), None
 
@@ -2018,10 +2067,9 @@ class Course:
                 if not all(v[3] == NO_COLLISION_FLAG for v in vs):
                     vertex_flag = vs[0][3] if all(v[3] == vs[0][3] for v in vs) else 0
                     triangles.append(([v[0] for v in vs], surface, flags, vertex_flag))
-        weld = seam_weld([c for tri, _, _, _ in triangles for c in tri])
         path_bottom = min(p[1] for p in self.path_points(self.spec.path))
         for corners, surface, flags, vertex_flag in triangles:
-            p = [np.array(weld[c], float) for c in corners]
+            p = [np.array(self.course_corners.get(c, c), float) for c in corners]
             n = np.cross(p[1] - p[0], p[2] - p[0])
             length = np.linalg.norm(n)
             if length == 0:
@@ -2069,23 +2117,119 @@ class Course:
             for gx in range(int(min(xs) // 64), int(max(xs) // 64) + 1):
                 for gz in range(int(min(zs) // 64), int(max(zs) // 64) + 1):
                     cells.setdefault((gx, gz), []).append(t)
+
+        def find_floor(pos, top):
+            return ground_under(pos[0], pos[2], top,
+                                cells.get((int(pos[0] // 64), int(pos[2] // 64)), ()))
+
         keep, surfaces = [], []
         for t, surface in zip(tris, self.surfaces):
-            if kcl_type(t[4]) == WALL and abs(t[3][1]) < 0.5:
+            if kcl_type(t[4]) == WALL and abs(t[3][1]) < 0.6:
                 top = max(v[1] for v in t[:3])
                 edge = [v for v in t[:3] if v[1] >= top - 0.5 * self.scale]
                 front = sum(edge) / len(edge) + t[3] * BURIED_PROBE * self.scale
-                found = ground_under(front[0], front[2], top + SEAM * self.scale,
-                                     cells.get((int(front[0] // 64), int(front[2] // 64)), ()))
+                tolerance = SEAM * self.scale
+                found = find_floor(front, top + tolerance)
                 if found is not None and found[0] >= top - SEAM * self.scale:
                     continue
                 back = sum(edge) / len(edge) - t[3] * BURIED_PROBE * self.scale
+                bottom = min(v[1] for v in t[:3])
+                if top - bottom <= WALKABLE_STEP * self.scale:
+                    # A shallow riser between two treads is a change of ground height.
+                    # Keep curbs whose lower side is missing or is a rescue surface.
+                    middle = sum(t[:3]) / 3
+                    offset = t[3] * BURIED_PROBE * self.scale
+                    high = find_floor(middle - offset, top + tolerance)
+                    low = find_floor(middle + offset, bottom + tolerance)
+                    if (high is not None and high[0] >= top - tolerance and kcl_type(high[1][4]) != FALL
+                            and low is not None and low[0] >= bottom - tolerance and kcl_type(low[1][4]) != FALL):
+                        continue
                 if ramp_skirt(t, cells.get((int(back[0] // 64), int(back[2] // 64)), ()), self.scale):
                     continue
+                # The reverse face of a drop wall catches the kart as it leaves
+                # a road lip. Keep the exposed face so the valley remains bounded.
+                base = find_floor(back, top + tolerance)
+                if (base is not None and base[0] >= top - 2 * tolerance and kcl_type(base[1][4]) != FALL
+                        and (found is None or kcl_type(found[1][4]) == FALL)):
+                    t = (*t[:4], t[4] | ONE_SIDED_WALL)
             keep.append(t)
             surfaces.append(surface)
         self.surfaces = surfaces
         return keep
+
+    def match_drawn_floor(self):
+        """Raise drivable collision where opaque ground covers it a few source units above."""
+        grid = defaultdict(list)
+        cell = 128
+        limit = FLOOR_MATCH * self.scale
+        clearance = FLOOR_MATCH_MIN * self.scale
+        patch_area = FLOOR_PATCH_MIN_AREA * self.scale ** 2
+        axes = (2, 0)
+
+        def limits(points):
+            low, high = points.min(0) // cell, points.max(0) // cell
+            return [(x, z) for x in range(int(low[0]), int(high[0]) + 1)
+                    for z in range(int(low[2]), int(high[2]) + 1)]
+
+        for i, (mi, vertices) in enumerate(self.triangles):
+            material = self.mats[mi]
+            if (material.polygon_attr >> 16) & 31 != 31 or np.any(self.textures.images[material.tex][..., 3] != 255):
+                continue
+            points = np.array([v[0] for v in vertices])
+            n = np.cross(points[1] - points[0], points[2] - points[0])
+            if n[1] <= 0 or n[1] < np.linalg.norm(n) * 0.8:
+                continue
+            candidate = (i, points, n / n[1])
+            for key in limits(points):
+                grid[key].append(candidate)
+
+        out, surfaces = [], []
+        for tri, surface in zip(self.kcl, self.surfaces):
+            a, b, c, normal, attr = tri
+            if kcl_type(attr) in (WALL, FALL, BOOST_RAMP) or normal[1] < 0.7:
+                out.append(tri)
+                surfaces.append(surface)
+                continue
+            points = np.array((a, b, c))
+            planes = {i: (cover, slope) for key in limits(points) for i, cover, slope in grid[key]}
+            # Highest cover first. The distance bound is checked across every clipped piece.
+            covers = sorted(planes.values(), key=lambda entry: -float(entry[0][:, 1].mean()))
+            floor = normal / normal[1]
+            pieces = [[dict(pos=p) for p in points]]
+            first = len(out)
+            for cover, slope in covers:
+                if (np.any(cover.min(0)[[0, 2]] >= points.max(0)[[0, 2]])
+                        or np.any(cover.max(0)[[0, 2]] <= points.min(0)[[0, 2]])):
+                    continue
+                delta = (cover - a) @ floor
+                if delta.max() <= clearance or delta.min() >= limit:
+                    continue
+                cutter = [dict(pos=p, delta=np.array([d])) for p, d in zip(cover, delta)]
+                cutter = clip(clip(cutter, 'delta', 0, clearance, True), 'delta', 0, limit, False)
+                if len(cutter) < 3:
+                    continue
+                polygon = [v['pos'] for v in cutter]
+                matched, remaining = [], []
+                for piece in pieces:
+                    inside, outside = split_face(piece, polygon, axes)
+                    if sum(area(t) for t in fan(inside)) <= patch_area:
+                        remaining.append(piece)
+                        continue
+                    remaining.extend(outside)
+                    matched.extend(part for part in fan(inside) if area(part) > 1e-6)
+                for piece in matched:
+                    lifted = [v['pos'] - ((v['pos'] - cover[0]) @ slope) * np.array([0, 1, 0]) for v in piece]
+                    out.append((*lifted, slope / np.linalg.norm(slope), attr))
+                pieces = remaining
+                if not pieces:
+                    break
+            if len(out) == first:
+                out.append(tri)
+            else:
+                out.extend((*[v['pos'] for v in part], normal, attr)
+                           for piece in pieces for part in fan(piece) if area(part) > 1e-6)
+            surfaces.extend([surface] * (len(out) - first))
+        self.kcl, self.surfaces = out, surfaces
 
     def fall_plane(self):
         """Lakitu comes for a kart under the course's height (func_802AAB4C): a floor of fall surface there, past
@@ -2101,7 +2245,29 @@ class Course:
             a, b, c, d = (np.array(v, float) for v in ((x0, y, z0), (x1, y, z0), (x1, y, z1), (x0, y, z1)))
             return [(a, c, b, up, FALL << 8), (a, d, c, up, FALL << 8)]
 
-        zones = [tri for zone in self.spec.rescue_zones for tri in quad(*self.world(zone))]
+        zones = []
+        for zone in self.spec.rescue_zones:
+            x0, z0, x1, z1, height = self.world(zone)
+            clearance = BURIED_PROBE * self.scale
+            pieces = [[dict(pos=v) for v in tri[:3]] for tri in quad(x0, z0, x1, z1, height)]
+            for a, b, c, normal, attr in self.kcl:
+                if normal[1] < 0.9 or kcl_type(attr) not in ROAD_KINDS:
+                    continue
+                p = np.array((a, b, c))
+                lo, hi = p.min(0), p.max(0)
+                if (lo[0] >= x1 or lo[2] >= z1 or hi[0] <= x0 or hi[2] <= z0
+                        or hi[1] < height - clearance or lo[1] > height + clearance):
+                    continue
+                # The source compares the kart's center to the water height.
+                # CTR can touch a rescue floor even through a shallow dry road.
+                cover = [dict(pos=v) for v in p]
+                cover = clip(cover, 'pos', 1, height - clearance, True)
+                cover = clip(cover, 'pos', 1, height + clearance, False)
+                if len(cover) >= 3:
+                    pieces = [part for piece in pieces
+                              for part in subtract_face(piece, [v['pos'] for v in cover], (2, 0), 1e-6)]
+            zones.extend((*[v['pos'] for v in face], up, FALL << 8)
+                         for piece in pieces for face in fan(piece) if area(face) > 1e-6)
         if self.spec.fall is None:
             return zones + quad(low[0], low[2], high[0], high[2], lowest)
         y = self.spec.fall * self.scale

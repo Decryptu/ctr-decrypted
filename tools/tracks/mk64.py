@@ -22,7 +22,8 @@ SEG3, SEG6, SEG7, SEG4, SEG5, SEG9, SEG13 = 3, 6, 7, 4, 5, 9, 13
 COURSE_ACTOR_TEXTURES = 0x9000
 
 # F3DEX's commands (include/PR/gbi.h with F3DEX_GBI)
-G_VTX, G_DL, G_TRI1, G_CULLDL, G_TEXTURE, G_SETOTHERMODE_L, G_ENDDL = 0x04, 0x06, 0xbf, 0xbe, 0xbb, 0xb9, 0xb8
+G_MOVEMEM, G_VTX, G_DL, G_TRI1, G_CULLDL, G_TEXTURE, G_SETOTHERMODE_L, G_ENDDL = 0x03, 0x04, 0x06, 0xbf, 0xbe, 0xbb, 0xb9, 0xb8
+G_MV_LIGHT1, G_MV_LIGHT2 = 0x86, 0x88
 G_SETGEOMETRYMODE, G_CLEARGEOMETRYMODE, G_QUAD, G_TRI2 = 0xb7, 0xb6, 0xb5, 0xb1
 G_SETTIMG, G_SETCOMBINE, G_SETTILE, G_LOADTILE, G_LOADBLOCK, G_SETTILESIZE, G_LOADTLUT = 0xfd, 0xfc, 0xf5, 0xf4, 0xf3, 0xf2, 0xf0
 G_SETPRIMCOLOR, G_SETENVCOLOR = 0xfa, 0xfb
@@ -345,6 +346,13 @@ class Course:
                     vs = [rsp.buffer[i // 2] for i in t]
                     if None not in vs:
                         yield vs, state
+            elif cmd == G_MOVEMEM and (w0 >> 16) & 0xff in (G_MV_LIGHT1, G_MV_LIGHT2):
+                slot = (w0 >> 16) & 0xff
+                if slot == G_MV_LIGHT1:
+                    light = struct.unpack('>3B5x3b', self.data(w1, 11))
+                    rsp.state = dict(state, diffuse=light[:3], light_direction=light[3:])
+                else:
+                    rsp.state = dict(state, ambient=tuple(self.data(w1, 3)))
             elif cmd == G_SETGEOMETRYMODE:
                 rsp.state = dict(state, geometry=state['geometry'] | w1)
             elif cmd == G_CLEARGEOMETRYMODE:

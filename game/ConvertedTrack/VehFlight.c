@@ -9,7 +9,8 @@
 // tools/tracks/lev_patch.py. Record 0 is the gate: pos.x and pos.y are how far
 // from the first point, sideways and in height, a kart may cross it, pos.z the
 // speed in level units a second (0: the kart's own). A negative value marks
-// a physical jump and gives the gravity percentage over the gap. The other records are the
+// a physical jump and gives the gravity percentage over the gap. Gate rot.x holds flags.
+// The other records are the
 // path: pos, and rot as the kart's up direction scaled by 4096. A gate is the
 // plane through the first point, square to the path, crossed going forward, so
 // a fast kart cannot pass it between frames and a kart going back never fires it.
@@ -25,6 +26,7 @@ enum
 	VEH_FLIGHT_JOIN_DISTANCE = 500,    // a kart joins the path this far on, so one at the road's edge drifts in
 	VEH_FLIGHT_UPRIGHT = 2867,         // up.y, 4096 is one: at or above it the kart's heading follows the path
 	VEH_FLIGHT_SPEED_TO_UNITS = 30,    // Driver.speed is 1/256 of a level unit per 30th of a second
+	VEH_FLIGHT_GATE_FROM_GROUND = 1,   // takeoff is before the lip
 };
 
 static const struct SpawnPosRot *VehFlight_Records(const struct Level *level, int flight)
@@ -99,7 +101,11 @@ void VehFlight_CheckGates(struct Driver *d)
 
 		if (r[0].pos.z < 0)
 		{
-			d->forcedJumpType = FORCED_JUMP_HIGH;
+			// Older packages place the gate beyond the lip and still need their
+			// original impulse to clear the gap.
+			const int fromGround = r[0].rot.x & VEH_FLIGHT_GATE_FROM_GROUND;
+			if (!fromGround || ((d->actionsFlagSet & ACTION_TOUCH_GROUND) != 0 && d->jump_ForcedMS == 0))
+				d->forcedJumpType = FORCED_JUMP_HIGH;
 			return;
 		}
 		d->KartStates.Flight.flight = (s16)flight;

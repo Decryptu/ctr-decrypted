@@ -6,6 +6,7 @@ Open work only: what is in progress, what is planned, what may come, and what is
 - What the upstream trackers say: [docs/UPSTREAM-ISSUES.md](docs/UPSTREAM-ISSUES.md).
 
 ## In progress
+- Converted-track frame budget ([TRACK-CONVERTER.md](docs/TRACK-CONVERTER.md#checks)): reduce CPU terrain-rendering time in dense and open scenes. The target is 60 FPS at 1080p with eight karts, far camera and increased draw distance. Mario Raceway, Rainbow Road, Kalimari Desert and Royal Raceway are the priority cases.
 - macOS on Apple Silicon ([docs/MACOS.md](docs/MACOS.md)): built, packaged as an app, assembled into releases and updated like the other targets. Not yet checked: the in-game update on a Mac, which needs two releases that carry macOS; check it on the first update after the first release with macOS. Until that release, the Windows exe runs under CrossOver/Wine with GL 3.x (ctr-native #20, #33).
 
 ## Planned

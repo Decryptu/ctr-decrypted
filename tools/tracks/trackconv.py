@@ -149,6 +149,7 @@ KCL_WALL = 0x08
 KCL_BOOST_RAMP = 0x12
 TURNING_ROAD = 1 << 16  # on a KCL triangle's attribute: static collision under a mover that draws it
 TUMBLE_GROUND = 1 << 17  # source ground that disrupts a moving kart
+ONE_SIDED_WALL = 1 << 18  # a drop face below a road lip, approached from its exposed side
 TUMBLE_QUAD_FLAG = 0x0020
 
 # ---------------------------------------------------------------- geometry helpers
@@ -296,6 +297,53 @@ def overlap_tjunctions(items, tol, push):
     for tri, meta in items:
         out.append(([dict(v, pos=moved.get(tuple(v['pos']), v['pos'])) for v in tri], meta))
     return out, len(moved)
+
+
+def overlap_floor_wall_seams(items, push):
+    """Overlap floor-wall render edges without changing collision or the surface textures."""
+    edges = defaultdict(list)
+    floors = set()
+    for i, (tri, _) in enumerate(items):
+        a, b, c = (v['pos'] for v in tri)
+        normal = np.cross(b - a, c - a)
+        length = np.linalg.norm(normal)
+        if length == 0:
+            continue
+        if normal[1] > length * 0.98:
+            floors.add(i)
+        elif abs(normal[1]) > length * 0.5:
+            continue
+        for j in range(3):
+            edge = frozenset((tuple(tri[j]['pos']), tuple(tri[(j + 1) % 3]['pos'])))
+            if len(edge) == 2:
+                edges[edge].append(i)
+
+    offsets = defaultdict(list)
+    for edge, adjacent in edges.items():
+        if all(i in floors for i in adjacent):
+            continue
+        a, b = map(np.array, edge)
+        along = b - a
+        along[1] = 0
+        length = np.linalg.norm(along)
+        if length == 0:
+            continue
+        along /= length
+        for i in adjacent:
+            if i not in floors:
+                continue
+            across = (a + b) / 2 - sum(v['pos'] for v in items[i][0]) / 3
+            across[1] = 0
+            across -= along * np.dot(across, along)
+            length = np.linalg.norm(across)
+            if length > 0:
+                delta = across * (push / length)
+                delta[1] = push
+                for p in edge:
+                    offsets[p].append(delta)
+    moved = {p: np.array(p) + np.mean(vectors, axis=0) for p, vectors in offsets.items()}
+    return [([dict(v, pos=moved.get(tuple(v['pos']), v['pos'])) for v in tri] if i in floors else tri, mi)
+            for i, (tri, mi) in enumerate(items)]
 
 
 def refine(items, max_edge, weld_tol, snap=4, tjunction_tol=0.0):
@@ -733,9 +781,10 @@ def find_flights(course, to_lev, scale):
 
     flights, log, taken, paths, exit_walls, hops = [], [], set(), [], [], []
 
-    def add(kind, gate_width, gate_height, speed, points, ups, first, last):
+    def add(kind, gate_width, gate_height, speed, points, ups, first, last, *, from_ground=False):
         rows = [[*np.round(to_lev(p)).astype(int).tolist(), *np.round(u * 4096).astype(int).tolist()] for p, u in zip(points, ups)]
-        flights.append({'gate': [int(gate_width * lev), int(gate_height * lev), speed], 'points': rows})
+        flights.append({'gate': [int(gate_width * lev), int(gate_height * lev), speed],
+                        'points': rows, 'from_ground': from_ground})
         length = sum(np.linalg.norm(b - a) for a, b in zip(points, points[1:]))
         log.append(f'{kind} {length:.0f} long at {np.round(points[0]).astype(int).tolist()} to {np.round(points[-1]).astype(int).tolist()}')
         paths.append(points)
@@ -842,7 +891,6 @@ def find_flights(course, to_lev, scale):
         if length >= FLIGHT_GAP and not any(k in taken for k in range(i, j)):
             land = landing(j)
             start, end = on_ground(i - 2), on_ground(land)
-            points = closing(land, arc(start, end, length * 0.1))
             boosted = False
             if physical_jumps:
                 for step in range(1, int(BOOST_LOOKBACK / FLIGHT_SAMPLE) + 1):
@@ -853,8 +901,20 @@ def find_flights(course, to_lev, scale):
                         boosted = True
                         break
             if boosted:
-                add('boost jump', radii[i] * 2.5, 300, jump_gravity(start, end, BOOST_JUMP_SPEED), points, path_up(points), i, land)
+                # The first column with no collision at all can be well past the
+                # actual takeoff if a lower ledge extends beneath the jump.
+                for step in range(1, int(BOOST_LOOKBACK / FLIGHT_SAMPLE) + 1):
+                    lip = (i - step) % count
+                    p = line[lip]
+                    h = under(p, p[1] + ROUTE_UNDER_BUMP)
+                    if h is not None and p[1] - h <= ROUTE_IN_THE_AIR:
+                        start = on_ground(lip - 1)
+                        break
+                points = closing(land, arc(start, end, length * 0.1))
+                add('boost jump', radii[i] * 2.5, ROUTE_IN_THE_AIR, jump_gravity(start, end, BOOST_JUMP_SPEED),
+                    points, path_up(points), i, land, from_ground=True)
             elif not physical_jumps:
+                points = closing(land, arc(start, end, length * 0.1))
                 add('gap', radii[i] * 2.5, 300, GAP_SPEED, points, path_up(points), i, land)
             else:
                 log.append(f'long gap without a boost ramp at {np.round(start).astype(int).tolist()}')
@@ -1373,7 +1433,10 @@ def convert(course, out_dir, name, scale, max_edge, crate, fruit_crate, vram_sha
                 render.append((out, mi))
     refined = refine(render, lambda mi: max_edge * (WATER_EDGE if mi in course.water_mats else FAR_EDGE if mi in course.far_mats else 1),
                      weld_tol=1.5 / 64, tjunction_tol=2 / 64)
-    refined, stats['render corners moved over an edge'] = overlap_tjunctions(refined, 2 / 64, 1.5 / 64)
+    seam_tolerance = max(2 / 64, getattr(course, 'render_seam_tolerance', 0) * scale)
+    refined, stats['render corners moved over an edge'] = overlap_tjunctions(refined, seam_tolerance, 1.5 / 64)
+    if getattr(course, 'render_seam_tolerance', 0):
+        refined = overlap_floor_wall_seams(refined, 6 / 64)
     refined = [(tri, mi) for tri, mi in refined if area(tri) >= 1e-9]
     quads, tris = pair_quads(refined, max_dev=2 / 64)
     grids, quads = group_grids(quads, max_dev=2 / 64)
@@ -1434,7 +1497,7 @@ def convert(course, out_dir, name, scale, max_edge, crate, fruit_crate, vram_sha
         src_n = src_n / (np.linalg.norm(src_n) or 1)
         # Only source mesh walls can be approached from either side. Generated walls
         # at flight exits keep their one-sided approach.
-        two_sided = cname == 'col_wall' and id(triangle) in source_mesh
+        two_sided = cname == 'col_wall' and id(triangle) in source_mesh and not (attr & ONE_SIDED_WALL)
         collision += [(p, (cname, crossing, src_n, two_sided)) for p in pieces if area(p) >= 1e-6]
     # Collision is checked by the game on integer LEV coordinates, so the mesh is snapped to that
     # grid here and checked as the game will test it. Splitting near-parallel source edges leaves

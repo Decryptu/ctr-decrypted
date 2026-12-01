@@ -2812,7 +2812,6 @@ void ConvertedMover_RenderEffects(struct GameTracker *gGT, const struct PushBuff
 
 	const int width = view->rect.w;
 	const int height = view->rect.h;
-	const int horizon = height / 2 + (view->rot.x - 0x800) * height / 2048;
 	u32 *ot = &view->ptrOT[0x3ff];
 
 	for (struct Thread *thread = gGT->threadBuckets[STATIC].thread; thread != NULL; thread = thread->siblingThread)
@@ -2865,9 +2864,28 @@ void ConvertedMover_RenderEffects(struct GameTracker *gGT, const struct PushBuff
 		const int count = Mover_NumPoints(mover);
 		for (int i = 0; i < count; i++)
 		{
-			const s16 relativeYaw = (s16)(sprites[i].x + (view->rot.y - 0x800) * 16);
-			const int cx = width / 2 + relativeYaw * width / 14564;
-			const int cy = horizon - sprites[i].y * height / 240;
+			// Project a direction in world space. A sky sprite has no camera translation.
+			const int yaw = ((u16)sprites[i].x >> 4) & 0xfff;
+			const float direction[3] = {
+				-MATH_Sin(yaw) / 4096.0f,
+				sprites[i].y / 180.0f,
+				MATH_Cos(yaw) / 4096.0f,
+			};
+			const MATRIX *matrix = &view->matrix_ViewProj;
+			float camera[3];
+			for (int axis = 0; axis < 3; axis++)
+			{
+				camera[axis] = matrix->m[axis][0] * direction[0] +
+				               matrix->m[axis][1] * direction[1] +
+				               matrix->m[axis][2] * direction[2];
+			}
+			if (camera[2] <= 1024.0f)
+			{
+				continue;
+			}
+			const float project = view->distanceToScreen_PREV / camera[2];
+			const int cx = width / 2 + (int)(camera[0] * project);
+			const int cy = height / 2 + (int)(camera[1] * project);
 			const int w = (records[2].x * sprites[i].z * height + 12000) / 24000;
 			const int h = (records[2].y * sprites[i].z * height + 12000) / 24000;
 			const int x = cx - w / 2, y = cy - h / 2;
