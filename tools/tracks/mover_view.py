@@ -19,7 +19,8 @@ MOST_OFF = 0.12  # of the frame's height, from the middle
 CELL = 8  # pixels: parts of one model this close are one thing
 SWEEPS = {1, 2, 4, 8, 10}  # SPIN, SWING, ORBIT, TURNS, LINK: they go round, so the frame's middle says nothing, and a thin one turns edge on
 COMES_AND_GOES = {5, 11}  # PULSE, GHOST: out of sight for part of its time
-CROWDS = {'wanwan_chain', 'basabasa', 'crate', 'passenger_car', 'tender', 'locomotive'}  # one of several close together (MK64's train cars are coupled): the frame's middle says nothing
+CROWDS = {'wanwan_chain', 'basabasa', 'crate', 'passenger_car', 'tender', 'locomotive',
+          'statue_flame_large', 'statue_flame_small'}  # one of several close together (MK64's train cars and flame streams): the frame's middle says nothing
 ONE_SIDED = {'picture1', 'picture2'}  # mkds_convert.WALL_MODELS: it hangs on a wall, and MKDS draws its face alone
 
 

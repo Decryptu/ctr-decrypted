@@ -27,14 +27,19 @@ def view(list_number, middle, distance, angle):
     return f'{list_number} {int(middle[0] + dx)} {int(middle[1] + height)} {int(middle[2] + dz)} {pitch} {yaw & (TURN - 1)} 0'
 
 
+VIEW_EFFECT_KINDS = {13, 15}  # MOVER_SKY_SPRITES, MOVER_BURST_SPRITES: viewport-drawn, never world instances
+
+
 def main():
     placed = json.load(open(sys.argv[1]))
     lines, views, seen = [], [], set()
     for mover in placed['movers']:
         if mover['name'] in seen or mover.get('drawn_only'):  # one of each model, by its first piece
             continue
-        seen.add(mover['name'])
         records = placed['mover_lists'][mover['list']]
+        if records[0][0] in VIEW_EFFECT_KINDS:
+            continue
+        seen.add(mover['name'])
         base = [[c / TURN for c in row] for row in records[3:6]]
         middle = [sum(a * b for a, b in zip(row, records[6])) for row in base]
         for i in range(VIEWS):

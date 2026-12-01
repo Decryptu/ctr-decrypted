@@ -641,10 +641,11 @@ class Course:
             self.mats.append(m)
         return self.material_index[mkey]
 
-    def add_list(self, address, mode, two_sided, drawn, seen, rise=0, views=None, opaque_entries=None, view=None):
+    def add_list(self, address, mode, two_sided, drawn, seen, rise=0, views=None, opaque_entries=None, view=None, skip=None):
         opaque = {}
         previous_state = None
-        for order, (vs, state) in enumerate(self.data.run(address, skip=self.spec.skip)):
+        skip_set = self.spec.skip if skip is None else skip
+        for order, (vs, state) in enumerate(self.data.run(address, skip=skip_set)):
             if state is not previous_state:
                 mi = self.material(state, mode, two_sided)
                 section_face = (
@@ -687,20 +688,106 @@ class Course:
         for face, (mi, order) in opaque.items():
             views[face][mi][view] = order
 
+    def far_lod_dls(self):
+        """Find view-exclusive far-LOD sub-display-lists that substitute for high-detail section lists.
+        MK64 draws nearby sections with their collision display lists and distant sections with coarser
+        meshes (which cut across hills, road edges and openings such as Koopa Troopa Beach's cave).
+        Merging both into CTR's single mesh leaves coarse geometry floating over the drivable surface."""
+        sec_dls = {struct.unpack_from('>I', self.data.seg[mk64.SEG6], self.spec.sections[0] + 8 * i)[0]
+                   for i in range(self.spec.sections[1])}
+        sec_dls |= {a for a, _ in self.spec.collide}
+        dl_views = defaultdict(set)
+        dl_tris = {}
+        for li, (seg, offset, count, mode, _, _) in enumerate(self.spec.lists):
+            if mode == XLU:
+                continue
+            for i in range(count):
+                vdl = n64.u32(self.data.seg[seg], offset + 4 * i)
+                s, off = vdl >> 24, vdl & 0xffffff
+                buf = self.data.seg[s]
+                pos = off
+                while pos + 8 <= len(buf):
+                    w0, w1 = struct.unpack_from('>II', buf, pos)
+                    pos += 8
+                    op = w0 >> 24
+                    if op == 0xb8:  # G_ENDDL
+                        break
+                    if op == 0x06:  # G_DL
+                        if w1 not in self.spec.skip:
+                            dl_views[w1].add((li, i))
+                            if w1 not in dl_tris:
+                                dl_tris[w1] = [np.array([v[0] for v in vs], float)
+                                               for vs, _ in self.data.run(w1, skip=self.spec.skip)]
+                        if (w0 >> 16) & 0xff:  # branch
+                            break
+        grid = defaultdict(list)
+        for dl in sec_dls:
+            if dl not in dl_views:
+                continue
+            vset = dl_views[dl]
+            for pts in dl_tris.get(dl, ()):
+                lo, hi = pts.min(0), pts.max(0)
+                for gx in range(int(lo[0] // 128), int(hi[0] // 128) + 1):
+                    for gz in range(int(lo[2] // 128), int(hi[2] // 128) + 1):
+                        grid[gx, gz].append((pts, vset))
+
+        def tri_y(pts, x, z):
+            a, b, c = pts[0], pts[1], pts[2]
+            v0 = np.array((c[0] - a[0], c[2] - a[2]))
+            v1 = np.array((b[0] - a[0], b[2] - a[2]))
+            v2 = np.array((x - a[0], z - a[2]))
+            d00, d01, d11, d20, d21 = v0 @ v0, v0 @ v1, v1 @ v1, v2 @ v0, v2 @ v1
+            denom = d00 * d11 - d01 * d01
+            if abs(denom) < 1e-9:
+                return None
+            v = (d11 * d20 - d01 * d21) / denom
+            w = (d00 * d21 - d01 * d20) / denom
+            u = 1.0 - v - w
+            if u >= -0.01 and v >= -0.01 and w >= -0.01:
+                return u * a[1] + w * b[1] + v * c[1]
+            return None
+
+        far_lods = set()
+        for dl, vset in dl_views.items():
+            if dl in sec_dls:
+                continue
+            tris = dl_tris.get(dl, ())
+            if not tris:
+                continue
+            disjoint_hits, covis_hits = 0, 0
+            for pts in tris:
+                cx, cy, cz = pts.mean(0)
+                hit_disj, hit_covis = False, False
+                for spts, svset in grid.get((int(cx // 128), int(cz // 128)), ()):
+                    sy = tri_y(spts, cx, cz)
+                    if sy is not None and abs(sy - cy) < 80:
+                        if vset & svset:
+                            hit_covis = True
+                        else:
+                            hit_disj = True
+                if hit_disj and not hit_covis:
+                    disjoint_hits += 1
+                elif hit_covis:
+                    covis_hits += 1
+            if disjoint_hits > 0 and covis_hits == 0:
+                far_lods.add(dl)
+        return far_lods
+
     def draw(self):
         drawn = {}  # identical oriented faces are drawn once across section lists
         seen = set()  # several section lists can call the same display list
         views = defaultdict(lambda: defaultdict(dict))
         opaque_entries = {}
+        skip = set(self.spec.skip) | self.far_lod_dls()
         if self.spec.water is not None:
-            self.add_list(self.spec.water, XLU, True, drawn, seen)
+            self.add_list(self.spec.water, XLU, True, drawn, seen, skip=skip)
             self.water_mats.update(mi for mi, _ in self.triangles)
         for seg, offset, count, mode, two_sided, rise in self.spec.lists:
             for i in range(count):
                 self.add_list(n64.u32(self.data.seg[seg], offset + 4 * i), mode, two_sided, drawn, seen, rise,
-                              views, opaque_entries, (seg, offset, i))
+                              views, opaque_entries, (seg, offset, i), skip=skip)
         for address, mode, two_sided in self.spec.draw:
-            self.add_list(address, mode, two_sided, drawn, seen)
+            self.add_list(address, mode, two_sided, drawn, seen, skip=skip)
         # Blended surfaces do not need the near-road tessellation density.
         self.water_mats.update(mi for mi, mat in enumerate(self.mats) if (mat.polygon_attr >> 16) & 31 == 16)
         # MK64 shows one section/direction list at a time. When these lists swap
@@ -1559,7 +1646,7 @@ class Course:
                             'path': None, 'settings': [0] * 8, 'over': 0.0, 'id': None, 'tracks': [bin_track]})
 
         images = [self.ci8_sprite(0x7bb8, 0x7db8 + frame * 2048, 32, 64) for frame in range(4)]
-        key = self.add_actor_sprite('boardwalk_bat', images, 3.2 * self.scale, 3.2 * self.scale)
+        key = self.add_actor_sprite('boardwalk_bat', images, 3.2 * self.scale, 3.2 * self.scale, mirror_s=True)
         rng = random.Random(64)
         for near, radius, count, release, origin, target_x, target_z, limit, rise in (
             (bin_pos, 1150, 40, 4, (-1775, 25, 130), -2500, (70, 220), -2540, True),
@@ -2134,20 +2221,30 @@ class Course:
         keep, surfaces = [], []
         for t, surface in zip(tris, self.surfaces):
             if kcl_type(t[4]) == WALL and abs(t[3][1]) < 0.6:
-                top = max(v[1] for v in t[:3])
-                edge = [v for v in t[:3] if v[1] >= top - 0.5 * self.scale]
-                front = sum(edge) / len(edge) + t[3] * BURIED_PROBE * self.scale
+                ordered = sorted(t[:3], key=lambda v: -v[1])
+                v0, v1, v2 = ordered
+                top, bottom = v0[1], v2[1]
+                nh = np.array((t[3][0], 0.0, t[3][2]), float)
+                nh_len = np.linalg.norm(nh)
+                nh = nh / nh_len if nh_len > 1e-6 else t[3]
+                if top - v1[1] <= max(0.5 * self.scale, (top - bottom) * 0.4):
+                    samples = [v0 * (1 - s) + v1 * s for s in (0.25, 0.5, 0.75)]
+                    anchor = (v0 + v1) / 2
+                else:
+                    centroid_top = np.array((sum(v[0] for v in t[:3]) / 3, top, sum(v[2] for v in t[:3]) / 3), float)
+                    samples = [v0, centroid_top]
+                    anchor = v0
+                front = anchor + nh * BURIED_PROBE * self.scale
                 tolerance = SEAM * self.scale
-                found = find_floor(front, top + tolerance)
-                if found is not None and found[0] >= top - SEAM * self.scale:
+                found = find_floor(front, anchor[1] + tolerance)
+                if found is not None and found[0] >= anchor[1] - tolerance:
                     continue
-                back = sum(edge) / len(edge) - t[3] * BURIED_PROBE * self.scale
-                bottom = min(v[1] for v in t[:3])
+                back = anchor - nh * BURIED_PROBE * self.scale
                 if top - bottom <= WALKABLE_STEP * self.scale:
                     # A shallow riser between two treads is a change of ground height.
                     # Keep curbs whose lower side is missing or is a rescue surface.
                     middle = sum(t[:3]) / 3
-                    offset = t[3] * BURIED_PROBE * self.scale
+                    offset = nh * BURIED_PROBE * self.scale
                     high = find_floor(middle - offset, top + tolerance)
                     low = find_floor(middle + offset, bottom + tolerance)
                     if (high is not None and high[0] >= top - tolerance and kcl_type(high[1][4]) != FALL
@@ -2157,11 +2254,14 @@ class Course:
                     continue
                 # The reverse face of a drop wall catches the kart as it leaves
                 # a road lip, whatever lies below: a valley, a rescue surface, or
-                # lower road (Koopa Troopa Beach's jump crests). Keep the exposed
-                # face so the ground below remains bounded.
-                base = find_floor(back, top + tolerance)
-                if base is not None and base[0] >= top - 2 * tolerance and kcl_type(base[1][4]) != FALL:
-                    t = (*t[:4], t[4] | ONE_SIDED_WALL)
+                # lower road (Koopa Troopa Beach's jump crests, Bowser's Castle's
+                # bridge lips). Probe along the upper edge so a sloped lip does
+                # not miss the road at its lateral corner.
+                for p in samples:
+                    base = find_floor(p - nh * BURIED_PROBE * self.scale, p[1] + tolerance)
+                    if base is not None and base[0] >= p[1] - 2 * tolerance and kcl_type(base[1][4]) != FALL:
+                        t = (*t[:4], t[4] | ONE_SIDED_WALL)
+                        break
             keep.append(t)
             surfaces.append(surface)
         self.surfaces = surfaces

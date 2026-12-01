@@ -9,7 +9,7 @@ Open work only: what is in progress, what is planned, what may come, and what is
 - Converted-track frame budget ([TRACK-CONVERTER.md](docs/TRACK-CONVERTER.md#checks)): reduce CPU terrain-rendering time in dense and open scenes. The target is 60 FPS at 1080p with eight karts, far camera and increased draw distance. Mario Raceway, Rainbow Road, Kalimari Desert and Royal Raceway are the priority cases.
 - macOS on Apple Silicon ([docs/MACOS.md](docs/MACOS.md)): built, packaged as an app, assembled into releases and updated like the other targets. Not yet checked: the in-game update on a Mac, which needs two releases that carry macOS; check it on the first update after the first release with macOS. Until that release, the Windows exe runs under CrossOver/Wine with GL 3.x (ctr-native #20, #33).
 
-- MK64 hole fixes on `feature/mk64-tracks` ([TRACK-CONVERTER.md](docs/TRACK-CONVERTER.md)): the converted MK64 packages need rebuilding and releasing as a tracks update. `check_track.ps1`'s mover-view check fails on Bowser's Castle's statue flame, D.K.'s Jungle Parkway's kiwano fruit and Koopa Troopa Beach's clouds.
+- MK64 track fixes on `feature/mk64-tracks` ([TRACK-CONVERTER.md](docs/TRACK-CONVERTER.md)): the converted MK64 packages need publishing as a tracks release.
 
 ## Planned
 - Track converters for more games ([docs/TRACK-SOURCES.md](docs/TRACK-SOURCES.md)): Diddy Kong Racing's car courses, then one tile-map converter for Super Mario Kart and Super Circuit.

@@ -352,12 +352,9 @@ def close_open_floor_gaps(items, edges, normals, push, offsets, max_gap=2.5):
 
 
 def overlap_floor_wall_seams(items, push):
-    """Overlap floor-wall render edges without changing collision or the surface textures. A floor's edge moves
-    push past the edge, and into the face beside it: up or down push into a wall, onto a slope's plane and a little
-    under it, so a bank falling from a lawn or rising from a road hides the join rather than leaving a crack
-    (D.K.'s Jungle Parkway's river banks)."""
+    """Bridge genuinely open upward-facing floor edges across narrow source slits without
+    tearing apart watertight edges already shared by adjacent triangles."""
     edges = defaultdict(list)
-    floors = set()
     normals = {}
     for i, (tri, _) in enumerate(items):
         a, b, c = (v['pos'] for v in tri)
@@ -365,48 +362,12 @@ def overlap_floor_wall_seams(items, push):
         length = np.linalg.norm(normal)
         if length == 0:
             continue
-        if normal[1] > length * 0.98:
-            floors.add(i)
         normals[i] = normal / length
         for j in range(3):
             edge = frozenset((tuple(tri[j]['pos']), tuple(tri[(j + 1) % 3]['pos'])))
             if len(edge) == 2:
                 edges[edge].append(i)
 
-    offsets = defaultdict(list)
-    for edge, adjacent in edges.items():
-        if all(i in floors for i in adjacent):
-            continue
-        a, b = map(np.array, edge)
-        along = b - a
-        along[1] = 0
-        length = np.linalg.norm(along)
-        if length == 0:
-            continue
-        along /= length
-        # Into the wall where it rises from the floor; level, straight out over the top, where it falls away (a low
-        # wall's or a ledge's top). Raised there, the floor stood clear of the wall's top edge; lowered, it sank
-        # under it; either way the slit between them showed what lay behind (Bowser's Castle's low walls).
-        rise = [sum(v['pos'][1] for v in items[i][0]) / 3 - (a[1] + b[1]) / 2 for i in adjacent if i not in floors]
-        up = 1.0 if sum(rise) >= 0 else -1.0
-        side = normals[next(i for i in adjacent if i not in floors)]
-        for i in adjacent:
-            if i not in floors:
-                continue
-            across = (a + b) / 2 - sum(v['pos'] for v in items[i][0]) / 3
-            across[1] = 0
-            across -= along * np.dot(across, along)
-            length = np.linalg.norm(across)
-            if length > 0:
-                delta = across * (push / length)
-                if abs(side[1]) < 0.5:
-                    delta[1] = push if up > 0 else 0
-                else:
-                    on_plane = -(side[0] * delta[0] + side[2] * delta[2]) / side[1]
-                    delta[1] = min(push, max(-push, on_plane)) - push / 4
-                for p in edge:
-                    offsets[p].append(delta)
-    moved = {p: np.array(p) + np.mean(vectors, axis=0) for p, vectors in offsets.items()}
     # A slit's edge moves in every upward face that has it, so stretching one face opens no crack beside it
     reach = defaultdict(list)
     close_open_floor_gaps(items, edges, normals, push, reach)
@@ -416,8 +377,6 @@ def overlap_floor_wall_seams(items, push):
         p = tuple(v['pos'])
         if p in stretched and i in normals and normals[i][1] >= 0.5:
             return dict(v, pos=stretched[p])
-        if p in moved and i in floors:
-            return dict(v, pos=moved[p])
         return v
 
     out = []

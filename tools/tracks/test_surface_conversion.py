@@ -73,6 +73,18 @@ class SurfaceConversionTests(unittest.TestCase):
         self.assertEqual(len(result), 2)
         self.assertEqual(result[-1][4], (WALL << 8) | ONE_SIDED_WALL)
 
+    def test_sloped_drop_lip_collides_from_below_only(self):
+        course = Course.__new__(Course)
+        course.scale = 1
+        floor = (*[v[0] for v in road(0)], np.array((0, 1, 0), float), 0)
+        # Top edge slopes by 2 units and its highest corner sits on the road's lateral edge (z=40).
+        wall = (*[np.array(v, float) for v in ((0, -2, 0), (0, 0, 40), (0, -30, 40))],
+                np.array((-1, 0, -0.02), float), WALL << 8)
+        course.surfaces = [0xff, 0xff]
+        result = course.drop_buried_walls([floor, wall])
+        self.assertEqual(len(result), 2)
+        self.assertEqual(result[-1][4], (WALL << 8) | ONE_SIDED_WALL)
+
     def test_actor_light_keeps_rgb_channels(self):
         course = mk64.Course.__new__(mk64.Course)
         commands = struct.pack('>6I', 0x03860010, 0x06000018, 0x03880010, 0x06000028, 0xb8000000, 0)
@@ -129,31 +141,16 @@ class SurfaceConversionTests(unittest.TestCase):
         self.assertEqual(len(outside), 1)
         self.assertIs(outside[0], floor)
 
-    def test_floor_wall_render_overlap_leaves_wall_intact(self):
+    def test_shared_floor_wall_and_slope_edges_stay_watertight(self):
         floor = [dict(pos=v[0]) for v in road(0)]
         wall = [floor[1], floor[0], dict(pos=np.array((0, 20, 0), float))]
-        [(render_floor, _), (render_wall, _)] = overlap_floor_wall_seams([(floor, 'road'), (wall, 'wall')], 1)
+        bank = [floor[0], floor[1], dict(pos=np.array((-20, -10, 0), float))]
+        [(render_floor, _), (render_wall, _), (render_bank, _)] = overlap_floor_wall_seams(
+            [(floor, 'road'), (wall, 'wall'), (bank, 'bank')], 4)
 
+        self.assertIs(render_floor, floor)
         self.assertIs(render_wall, wall)
-        np.testing.assert_array_equal(render_floor[0]['pos'], (-1, 1, 0))
-        np.testing.assert_array_equal(render_floor[1]['pos'], (-1, 1, 40))
-        np.testing.assert_array_equal(render_floor[2]['pos'], (80, 0, 0))
-
-    def test_floor_on_top_of_a_wall_overlaps_level(self):
-        floor = [dict(pos=v[0]) for v in road(0)]
-        wall = [floor[0], floor[1], dict(pos=np.array((0, -20, 0), float))]
-        [(render_floor, _), _] = overlap_floor_wall_seams([(floor, 'road'), (wall, 'wall')], 1)
-
-        np.testing.assert_array_equal(render_floor[0]['pos'], (-1, 0, 0))
-        np.testing.assert_array_equal(render_floor[1]['pos'], (-1, 0, 40))
-
-    def test_floor_edge_tucks_under_a_bank(self):
-        floor = [dict(pos=v[0]) for v in road(0)]
-        bank = [floor[0], floor[1], dict(pos=np.array((-20, -10, 0), float))]  # falls away at about 27 degrees
-        [(render_floor, _), _] = overlap_floor_wall_seams([(floor, 'road'), (bank, 'bank')], 4)
-
-        np.testing.assert_allclose(render_floor[0]['pos'], (-4, -3, 0))
-        np.testing.assert_allclose(render_floor[1]['pos'], (-4, -3, 40))
+        self.assertIs(render_bank, bank)
 
     def test_floor_reaches_across_a_slit_to_a_face_it_never_met(self):
         floor = [dict(pos=v[0]) for v in road(0)]

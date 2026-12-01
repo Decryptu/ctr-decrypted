@@ -12,6 +12,8 @@ shows; the count of those whose textures changed is reported.
 import collections, csv, json, math, os, sys
 
 STILL = 7  # mkds_movers.STILL, the log's second field
+GRASS_PROJECTILE = 12  # fires only when a human kart drives onto off-road grass
+VIEW_EFFECT_KINDS = {13, 15}  # MOVER_SKY_SPRITES, MOVER_BURST_SPRITES: viewport-drawn, never world instances
 STOPPED = 300  # a kart's speed
 LONGEST_STOP = 300  # frames
 LOG_EVERY = 293  # frames between the log's lines (Mover_Log)
@@ -38,8 +40,11 @@ def frames_near(trace, point, radius):
 def main():
     work, course = sys.argv[1:3]
     with open(os.path.join(work, course + '_items.json')) as f:
-        movers = json.load(f)['movers']
-    wanted = len({m['list'] for m in movers})  # a big model's pieces share a list
+        placed = json.load(f)
+    movers = placed['movers']
+    lists = placed.get('mover_lists', [])
+    view_effects = {i for i, recs in enumerate(lists) if recs and recs[0][0] in VIEW_EFFECT_KINDS}
+    wanted = len({m['list'] for m in movers if m['list'] not in view_effects})  # a big model's pieces share a list
     near = {m['list']: m['near'] for m in movers if m.get('near')}
     log = os.path.join(work, 'movers.log')
     seen = collections.defaultdict(set)
@@ -58,9 +63,10 @@ def main():
                 else:
                     seen[int(parts[0])].add(tuple(parts[1:-1]))
                     steps[int(parts[0])].add(parts[-1])
-    # a STILL mover (mkds_movers: a piranha plant, a snowman, a bumper) stays put by design
-    # and one whose texture pattern changes runs where it stands (MK64's piranha plants)
-    still = sorted(i for i, poses in seen.items() if len(poses) < 2 and len(steps[i]) < 2 and next(iter(poses))[0] != str(STILL))
+    # a STILL mover (mkds_movers: a piranha plant, a snowman, a bumper) stays put by design,
+    # a GRASS_PROJECTILE only triggers off-road, and one whose texture pattern changes runs where it stands
+    still = sorted(i for i, poses in seen.items()
+                   if len(poses) < 2 and len(steps[i]) < 2 and next(iter(poses))[0] not in (str(STILL), str(GRASS_PROJECTILE)))
     trace = os.path.join(work, 'trace.csv')
     unreached = [i for i in still if i in near and frames_near(trace, near[i][1], near[i][0]) < 2 * LOG_EVERY]
     still = [i for i in still if i not in unreached]

@@ -765,7 +765,10 @@ static int Mover_FollowKeys(struct Instance *inst, struct ConvertedMover *mover,
 		const u32 at = (u16)keys[count + key].x % loop;
 		const u32 ahead = ((u16)keys[count + ((to == from) ? key : key + 1)].x + loop - at) % loop;
 
-		mover->heldMS += held ? dt : 0;
+		if (held && (from->y != MOVER_KEY_HIDDEN) && (to->y != MOVER_KEY_HIDDEN))
+		{
+			mover->heldMS += dt;
+		}
 		inst->animIndex = 0;
 		inst->animFrame = (s16)((at + (u32)(ahead * part) + mover->heldMS * 60 / 1000) % loop);
 	}
@@ -2376,6 +2379,14 @@ static int Mover_GrassProjectile(struct Instance *inst, struct ConvertedMover *m
 {
 	const int player = records[2].x;
 	struct Driver *driver = (player >= 0 && player < GAME_TRACKER->numPlyrCurrGame) ? GAME_TRACKER->drivers[player] : NULL;
+	if (Mover_DevHeld())
+	{
+		inst->flags &= ~HIDE_MODEL;
+		inst->matrix.t[0] = mover->homeX;
+		inst->matrix.t[1] = mover->homeY;
+		inst->matrix.t[2] = mover->homeZ;
+		return 0;
+	}
 	inst->flags |= HIDE_MODEL;
 	if (driver == NULL || driver->currBlockTouching == NULL || (driver->actionsFlagSet & ACTION_BOT))
 	{
