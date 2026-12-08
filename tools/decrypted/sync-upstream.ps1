@@ -10,9 +10,7 @@
 # -Path keeps only one folder of the upstream repo and -Prefix moves it, so the CTR world, which
 # lives in an Archipelago fork, lands in our apworld/ folder with its own history:
 #   pwsh tools/decrypted/sync-upstream.ps1 -Remote apworld -Branch main -Path worlds/ctr -Prefix apworld/ctr
-# -Name picks the clean/ ref when one branch is imported twice. The world's fuzz settings come from
-# the same fork, imported on their own:
-#   pwsh tools/decrypted/sync-upstream.ps1 -Remote apworld -Branch main -Path .github/fuzz -Prefix apworld/fuzz -Name apworld-fuzz-main
+# -Name picks the clean/ ref when one branch is imported twice.
 #
 # Needs git-filter-repo: python -m pip install git-filter-repo
 param(

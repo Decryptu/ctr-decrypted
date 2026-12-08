@@ -70,9 +70,9 @@ git remote add apworld https://github.com/dowlle/ctr-archipelago-apworld.git   #
 git config remote.apworld.fetch "+refs/heads/*:refs/apworld/*"                # once
 pwsh tools/decrypted/sync-upstream.ps1 -Remote apworld -Branch main -Path worlds/ctr -Prefix apworld/ctr
 git merge clean/apworld-main
-pwsh tools/decrypted/sync-upstream.ps1 -Remote apworld -Branch main -Path .github/fuzz -Prefix apworld/fuzz -Name apworld-fuzz-main
-git merge clean/apworld-fuzz-main
 ```
+
+`apworld/fuzz` is ours and is not imported: its fuzz harness and arms are maintained here only.
 
 We follow `main` in both of dowlle's repositories. Import each and merge its `clean/` ref. When a followed branch is deleted upstream, the status script says so: move `FOLLOWED` and these commands to the branch that took its work.
 
