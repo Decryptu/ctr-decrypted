@@ -283,7 +283,7 @@ class ctrAPWorld(World):
     # order fills. CI fuzz saw about one dead end in 5,000 valid seeds, on four
     # different option shapes; none reproduced locally, so this is a safeguard.
     # A seed that still fails with it is generated again from the seed and
-    # PYTHONHASHSEED its fuzz log prints (apworld/fuzz/log-seed.py).
+    # PYTHONHASHSEED its fuzz log prints (apworld/fuzz/harness/fuzz.py).
     _FILL_RESHUFFLES = 10
 
     @staticmethod

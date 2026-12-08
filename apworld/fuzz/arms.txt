@@ -6,7 +6,7 @@
 # runs about twenty arms that cover each family at a few hundred seeds, so it
 # fits in one wave of runners.
 #
-# meta: "canonical" is the index's canonical generation check; "random" is
+# meta: "canonical" generates one seed from the default options template (harness/canonical.py); "random" is
 # random-meta.yaml; "accessibility-full" is random-meta.yaml with accessibility
 # full; gem-cups-<count>-<tracks> fills content-plan-gem-cups-meta.yaml;
 # pads-<unlock>-<placement>-<density>[-<fixed>[-<overlay>]] fills
