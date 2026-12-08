@@ -46,7 +46,7 @@ env:
   # Same pins as the Archipelago-index fuzz workflow, so a run here and the
   # publication gate agree on verdicts. check-ut runs the real Universal Tracker
   # hook instead of the index's placeholder.
-  INDEX_REPO: dowlle/Archipelago-index
+  INDEX_REPO: Eijebong/Archipelago-index
   INDEX_REF: c714758d550659bc1fb4568bc1410392804c0ec5
   FUZZ_HOOKS_REPO: dowlle/apworld-fuzz-hooks
   FUZZ_HOOKS_REF: 38215940cb45a9258bc1e205de0240ea3f92b471
