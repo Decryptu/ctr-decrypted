@@ -47,6 +47,10 @@ $world = Join-Path $ap "worlds\ctr"
 if (Test-Path $world) { Remove-Item -Recurse -Force $world }
 Copy-Item -Recurse (Join-Path $repo "apworld\ctr") $world
 Get-ChildItem $world -Recurse -Directory -Filter __pycache__ | Remove-Item -Recurse -Force
+# The world repository's root tools/, which some of its tests import.
+$tools = Join-Path $ap "tools"
+if (Test-Path $tools) { Remove-Item -Recurse -Force $tools }
+Copy-Item -Recurse (Join-Path $repo "apworld\tools") $tools
 
 Push-Location $ap
 try {

@@ -35,6 +35,7 @@ FOLLOWED = [
     ("ctr-native", "master", None),
     ("dowlle", "main", None),
     ("apworld", "main", "worlds/ctr"),
+    ("apworld", "main", "tools"),
 ]
 # Remotes whose other branches are scanned for work we don't follow yet.
 SCANNED = {"dowlle": None, "apworld": "worlds/ctr"}

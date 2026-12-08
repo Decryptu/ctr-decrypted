@@ -97,6 +97,8 @@ jobs:
           python -m pip install --disable-pip-version-check -r ci-requirements.txt
           python ModuleUpdate.py --yes --force --append "WebHostLib/requirements.txt"
           cp -r ../apworld/ctr worlds/ctr
+          # The world repository's root tools/, which some of its tests import.
+          cp -r ../apworld/tools tools
           # SKIP_REQUIREMENTS_UPDATE: ModuleUpdate above installed everything, and
           # a second check can prompt on stdin, which CI does not have.
           SKIP_REQUIREMENTS_UPDATE=1 python Launcher.py --update_settings

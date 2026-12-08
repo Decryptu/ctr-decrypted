@@ -63,13 +63,15 @@ git merge clean/dowlle-main
 pwsh tools/decrypted/sync-upstream.ps1 -Remote ctr-native -Branch master
 ```
 
-The world comes from dowlle's Archipelago fork; we keep only `worlds/ctr`, moved to `apworld/ctr` with its history:
+The world comes from dowlle's Archipelago fork; we keep only `worlds/ctr`, moved to `apworld/ctr`, and the fork's root `tools/` (box spot and track fill scripts that the world's tests import), moved to `apworld/tools`, each with its history. The test script and CI copy `apworld/tools` to Archipelago's root `tools/`:
 
 ```
 git remote add apworld https://github.com/dowlle/ctr-archipelago-apworld.git   # once
 git config remote.apworld.fetch "+refs/heads/*:refs/apworld/*"                # once
 pwsh tools/decrypted/sync-upstream.ps1 -Remote apworld -Branch main -Path worlds/ctr -Prefix apworld/ctr
 git merge clean/apworld-main
+pwsh tools/decrypted/sync-upstream.ps1 -Remote apworld -Branch main -Path tools -Prefix apworld/tools -Name apworld-tools
+git merge clean/apworld-tools
 ```
 
 `apworld/fuzz` is ours and is not imported: its fuzz harness and arms are maintained here only.
