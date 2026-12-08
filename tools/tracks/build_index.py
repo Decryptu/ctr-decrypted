@@ -101,6 +101,8 @@ def entry(tracks, folder):
 
 
 def main():
+    if len(sys.argv) < 2 or sys.argv[1].startswith("-") or len(sys.argv) % 3 != 2:
+        sys.exit(__doc__)
     root = sys.argv[1]
     additions = sys.argv[2:]
     if len(additions) % 3:
