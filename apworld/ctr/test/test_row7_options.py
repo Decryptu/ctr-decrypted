@@ -3,7 +3,7 @@ default that makes every YAML a plan."""
 import logging
 import unittest
 
-from Options import OptionError
+from Options import OptionError, Visibility
 
 from .. import content_fixed, content_requirements
 from ..Options import ctrAPOptions, CustomTracks, CupTracks, CortexVortexTrack, ap_ctr_option_groups
@@ -13,7 +13,7 @@ from .test_content_plan_row3 import SHAPE  # noqa: F401, the module's inputs sta
 
 #: Plan section 2, by table.
 SECTION_2 = """
-retail_tracks track_modes custom_tracks cortex_vortex_track required_entries
+retail_tracks track_modes custom_tracks track_fill cortex_vortex_track required_entries
 cup_count cup_tracks cup_custom_legs one_lap_cups crystal_challenge_count crystal_arenas
 boss_garages boss_cups garage_requirement_level boss_track_shuffle boss_track_pool boss_opponent_shuffle
 boss_character_pool boss_track_assignment boss_kit_shuffle boss_attack_assignment boss_attack_intensity
@@ -22,17 +22,17 @@ oxide_goal oxide_1_optional bosses_required_goal gems_required_goal goal_wumpa o
 oxide_final_challenge_relic_count oxide_final_track
 pad_placement race_mode_order adventure_structure warppad_unlock_requirements requirement_weights two_stage_density
 warp_pad_rules racer_locked_pads shuffle_keys shuffle_gems
-podium_rungs cup_only_podium_rungs relic_perfect_checks lettersanity letters_per_track cup_sweep_checks
-lap_completion_checks box_locations item_box_count itemsanity
+podium_rungs cup_only_podium_rungs relic_perfect_checks lettersanity letters_per_track track_origin_letters placed_track_letters cup_sweep_checks
+lap_completion_checks box_locations item_box_count itemboxsanity wumpasanity itemsanity
 crystalsanity wumpa_check hit_character wumpa_shop_slots wumpa_shop_prices wumpa_shop_logic_scale wumpa_shop_progression wumpa_shop_hints
-item_pool start_inventory_from_pool trap_fill_percentage trap_weights wumpa_bundles reserve_top_up
+item_pool start_inventory_from_pool trap_fill_percentage trap_weights wumpa_bundles reserve_top_up character_looks
 progressive_starting_wumpa turbo_grant tizi_helper trap_display
 starting_character starting_roster character_unlocks remove_playable_oxide starting_stat_class penta_stats editable_stats
 progressive_stats
 progressive_boost progressive_boost_blue_fire logic_difficulty shortcut_knowledge
 death_link death_link_send deathlink_amnesty
 warp_pad_item_display ap_item_type_colors color_boxes_by_item spoiler_items pad_approach_hints pad_hints_wait_for_spoiler pad_hints_progression_only
-shop_hints_progression_only race_type_selector
+shop_hints_progression_only shop_trap_items race_type_selector
 tracker_pad_launch
 """.split()
 #: Plan section 2, what happens to every current option: the names that go.
@@ -46,7 +46,7 @@ sapphire_relic_count gold_relic_count platinum_relic_count
 """.split()
 DEFAULTS = dict(cup_count=5, cup_custom_legs=4, crystal_challenge_count=4, boss_cups=0, boss_garages=1,
                 one_lap_cups=1, shuffle_keys=1, shuffle_gems=1, two_stage_density=4, wumpa_shop_slots=10,
-                item_box_count=15)
+                item_box_count=15, track_origin_letters=1, placed_track_letters=0, track_fill=0)
 GARAGE_POOL = ["Crash Cove", "Roo's Tubes", "Mystery Caves", "Sewer Speedway"]
 
 
@@ -60,18 +60,19 @@ def own_options():
 class TestOptionSet(unittest.TestCase):
     def test_section_2_is_the_option_set(self):
         self.assertEqual(own_options(), set(SECTION_2))
-        self.assertEqual(len(SECTION_2), 98)
+        self.assertEqual(len(SECTION_2), 105)
 
     def test_every_retired_name_is_gone(self):
         self.assertFalse(own_options() & set(RETIRED))
 
-    def test_every_option_has_one_group(self):
+    def test_every_visible_option_has_one_group(self):
         grouped = [cls for classes in ap_ctr_option_groups.values() for cls in classes]
         self.assertEqual(len(grouped), len(set(grouped)))
         hints = ctrAPOptions.type_hints
-        self.assertEqual({cls for name, cls in hints.items() if name in SECTION_2} -
-                         {hints["start_inventory_from_pool"], hints["box_locations"]},
-                         set(grouped))
+        custom_visible = {cls for name, cls in hints.items()
+                          if name in SECTION_2 and name != "start_inventory_from_pool"
+                          and cls.visibility != Visibility.none}
+        self.assertEqual(custom_visible, set(grouped))
 
     def test_defaults_are_the_plan_table(self):
         for name, value in DEFAULTS.items():
@@ -193,7 +194,7 @@ class TestQuietOutput(unittest.TestCase):
                        editable_stats="global", progressive_stats="shared_global", penta_stats="pal",
                        racer_locked_pads=3, character_unlocks=False, remove_playable_oxide=True,
                        letters_per_track=1, warppad_unlock_requirements="vanilla",
-                       requirement_weights=dict(Key=50), death_link_send=["mask_grab"])
+                       requirement_weights=dict(Key=50))
         with self.assertNoLogs(level=logging.INFO):
             make_world(options, stop_before="create_regions")
 

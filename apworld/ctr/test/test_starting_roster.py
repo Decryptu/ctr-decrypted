@@ -3,24 +3,47 @@ Adventure racers from the start, so the retail character select offers them
 all, and only the other eight racers are items."""
 import unittest
 
-from test.general import setup_multiworld
+from argparse import Namespace
+
+from BaseClasses import CollectionState, MultiWorld
+from Options import PlandoItems
+from test.general import gen_steps
+from worlds.AutoWorld import call_all
 
 from .. import ctrAPWorld
 from ..characters import ADVENTURE_STARTERS, ROSTER
+from .test_content_plan import deplete_test_pool
 
 SEEDS = (1, 2, 3, 7, 11)
 OTHERS = set(ROSTER) - set(ADVENTURE_STARTERS)
 
 
 def _build(seed=1, **options):
+    """A one-slot room through pre_fill, with the from-pool depletion
+    Main.py runs after generate_basic (gen_steps alone skips it)."""
     options.setdefault("starting_roster", "vanilla_eight")
-    return setup_multiworld(ctrAPWorld, seed=seed, options=options)
+    mw = MultiWorld(1)
+    mw.game[1] = ctrAPWorld.game
+    mw.player_name = {1: "Tester1"}
+    mw.set_seed(seed)
+    mw.seed_name = str(seed)
+    args = Namespace()
+    for name, cls in ctrAPWorld.options_dataclass.type_hints.items():
+        setattr(args, name, {1: cls.from_any(options.get(name, cls.default))})
+    args.plando_items = {1: PlandoItems.from_any([])}
+    mw.set_options(args)
+    mw.state = CollectionState(mw)
+    for step in gen_steps:
+        call_all(mw, step)
+        if step == "generate_basic":
+            deplete_test_pool(mw.worlds[1])
+    return mw
 
 
 def _from_pool(mw):
     """Racers the world starts from the pool. The world creates only the
     copies left in the pool and keeps the starts it took in
-    ctr_content_original_starts; setup_multiworld stops before Main.main
+    ctr_content_original_starts; _build stops before Main.main
     hands them out, so they are not precollected yet."""
     starts = mw.worlds[1].ctr_content_original_starts
     return {name for name, count in starts.items() if count and name in ROSTER}

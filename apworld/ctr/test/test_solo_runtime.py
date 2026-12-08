@@ -1,4 +1,4 @@
-"""Solo runtime wrapper (#89): worlds/ctr/solo/ctr_solo.py.
+"""Solo runtime wrapper (#89): worlds/ctr/tools/solo/ctr_solo.py.
 
 Builds a client-shaped folder the way the release does (trimmed core from this
 checkout, packed ctr.apworld, the solo files) and runs the wrapper as a child
@@ -21,7 +21,8 @@ import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WORLD = os.path.dirname(HERE)
-SOLO = os.path.join(WORLD, "solo")
+SOLO = os.path.join(WORLD, "tools", "solo")
+PRESETS = os.path.join(WORLD, "solo", "presets")
 REPO = os.path.dirname(os.path.dirname(WORLD))
 GAME = "Crash Team Racing"
 
@@ -64,7 +65,12 @@ def build_client() -> str:
     trim_core.copy(REPO, os.path.join(runtime, "archipelago"))
     for name in ("ctr_solo.py", "options-overlay.json"):
         shutil.copyfile(os.path.join(SOLO, name), os.path.join(runtime, name))
-    shutil.copytree(os.path.join(SOLO, "presets"), os.path.join(runtime, "presets"))
+    # This entrypoint exists only in the test fixture, never in ctr.apworld or
+    # a release runtime. Production has no command-line port-range bypass.
+    with open(os.path.join(runtime, "test_entry.py"), "w", encoding="utf-8") as handle:
+        handle.write("import os, sys\nsys.path.insert(0, os.path.dirname(__file__))\n"
+                     "import ctr_solo\nsys.exit(ctr_solo.main(allow_test_ports=True))\n")
+    shutil.copytree(PRESETS, os.path.join(runtime, "presets"))
     subprocess.run([sys.executable, os.path.join(WORLD, "tools", "build_apworld.py"),
                     os.path.join(client, "ctr.apworld")], check=True, stdout=subprocess.DEVNULL)
     _CLIENT = client
@@ -74,7 +80,7 @@ def build_client() -> str:
 def env(home: str | None = None) -> dict:
     result = dict(os.environ)
     result["PYTHONDONTWRITEBYTECODE"] = "1"
-    result["CTR_SOLO_TEST_PORTS"] = "1"  # parallel test runs use their own port ranges
+    result.pop("SKIP_REQUIREMENTS_UPDATE", None)  # exercise the bundled updater bypass
     result.pop("PYTHONPATH", None)
     if home:
         result["HOME"] = home
@@ -85,15 +91,17 @@ def env(home: str | None = None) -> dict:
 
 def run(client: str, *args, solo: str | None = None, home: str | None = None, prelude: str | None = None,
         timeout: int = 180) -> tuple[list[dict], int]:
-    script = os.path.join(client, "solo-runtime", "ctr_solo.py")
+    script = os.path.join(client, "solo-runtime", "test_entry.py")
     base = ["--solo", solo] if solo else []
+    # Isolated mode ignores PYTHONDONTWRITEBYTECODE. Prevent the test entry's
+    # first import of ctr_solo from writing into the client directory.
     if prelude:
-        cmd = [sys.executable, "-I", "-c",
+        cmd = [sys.executable, "-I", "-B", "-c",
                prelude + "\nimport runpy, sys\nsys.argv = sys.argv[1:]\n"
                "sys.path.insert(0, __import__('os').path.dirname(sys.argv[0]))\n"
                "runpy.run_path(sys.argv[0], run_name='__main__')", script, *base, *args]
     else:
-        cmd = [sys.executable, "-I", script, *base, *args]
+        cmd = [sys.executable, "-I", "-B", script, *base, *args]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env(home))
     events = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
     return events, proc.returncode
@@ -154,6 +162,33 @@ class SoloTestCase(unittest.TestCase):
         return os.path.join(self.client, "solo-runtime", "presets", name)
 
 
+class TestBootstrap(SoloTestCase):
+    def test_bootstrap_keeps_dependency_updates_disabled(self):
+        runtime = os.path.join(self.client, "solo-runtime")
+        code = '''
+import sys
+sys.path.insert(0, sys.argv[1])
+import ctr_solo
+assert ctr_solo.main(["--solo", sys.argv[2], "describe"]) == 0
+import ModuleUpdate
+from unittest.mock import patch
+ModuleUpdate.requirements_files.add("must-not-install.txt")
+ModuleUpdate.requirements_files.update(["also-must-not-install.txt"])
+assert ModuleUpdate._skip_update and ModuleUpdate.update_ran
+with patch.object(ModuleUpdate, "install_pkg_resources", side_effect=AssertionError("updater ran")):
+    ModuleUpdate.update()
+'''
+        result = subprocess.run([sys.executable, "-I", "-c", code, runtime, self.solo],
+                                capture_output=True, text=True, timeout=120, env=env(self.home))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_test_port_override_still_validates_bounds(self):
+        for ports in ((1023, 40000), (40001, 40000), (40000, 65536)):
+            with self.assertRaises(ctr_solo.SoloError):
+                ctr_solo.check_ports(ports, allow_test_ports=True)
+        self.assertEqual(ctr_solo.check_ports((40000, 40002), allow_test_ports=True), (40000, 40002))
+
+
 class TestTrimCore(unittest.TestCase):
     def test_core_has_no_other_worlds(self):
         files = trim_core.plan(REPO)
@@ -173,14 +208,16 @@ class TestDescribe(SoloTestCase):
         result = last(events)
         self.assertEqual(result["event"], "result")
         names = [o["name"] for o in result["options"]]
-        self.assertEqual(set(names), set(ctrAPOptions.type_hints))
+        hidden = {"character_looks", "track_fill", "placed_track_letters"}
+        self.assertFalse(hidden & set(names))
+        self.assertEqual(set(names), set(ctrAPOptions.type_hints) - hidden)
         overlay = result["overlay"]
         overlay_names = [n for g in overlay["groups"] for n in g["options"]]
         self.assertFalse(set(overlay_names) - set(names), "overlay names an option the world does not have")
         self.assertGreaterEqual(len(overlay_names), 12)
         for rule in overlay["rules"]:
             self.assertIn(rule["option"], names)
-        self.assertEqual([p["id"] for p in result["presets"]], ["quick", "standard", "full_adventure"])
+        self.assertEqual([p["id"] for p in result["presets"]], ["quick", "standard", "full_adventure", "trophy_hunt"])
         # Solo forces DeathLink off (SOLO_FORCED), so the options screen has no
         # DeathLink row (ruling of 2026-11-02).
         self.assertNotIn("death_link", overlay_names)
@@ -189,7 +226,8 @@ class TestDescribe(SoloTestCase):
 
     def test_every_world_option_is_on_the_screen_or_left_out_with_a_reason(self):
         """Alpha2: Play Solo offers every option that can be a row. A new world
-        option must be placed in a group or named in left_out with its reason."""
+        option in the Solo schema must be placed in a group or named in
+        left_out with its reason."""
         from worlds.ctr.Options import ctrAPOptions
         events, code = self.call("describe")
         self.assertEqual(code, 0, events)
@@ -199,7 +237,9 @@ class TestDescribe(SoloTestCase):
         left_out = overlay["left_out"]
         self.assertEqual(len(shown), len(set(shown)), "an option sits in two groups")
         self.assertFalse(set(shown) & set(left_out), "an option is both shown and left out")
-        self.assertEqual(set(shown) | set(left_out), set(ctrAPOptions.type_hints),
+        hidden = {"character_looks", "track_fill", "placed_track_letters"}
+        self.assertFalse(hidden & (set(shown) | set(left_out)))
+        self.assertEqual(set(shown) | set(left_out), set(ctrAPOptions.type_hints) - hidden,
                          "place every new option in a group or give it a left_out reason")
         for name, reason in left_out.items():
             self.assertTrue(reason.strip(), name)
@@ -409,12 +449,13 @@ class TestChecklists(SoloTestCase):
                 if not accepted:
                     self.assertEqual(last(events)["kind"], "option", last(events))
 
-    def test_crystal_count_guard_matches_generation(self):
+    def test_crystal_count_above_the_arenas_is_no_guard_and_generates(self):
         four = json.dumps(["Rocky Road", "Rampage Ruins", "Skull Rock", "Nitro Court"])
         self.check_guard_cases([
-            (["crystal_challenge_count=5", "crystal_arenas=" + four], False),
+            # A count above the arenas listed scales down (A4-83b), so no guard refuses it.
+            (["crystal_challenge_count=5", "crystal_arenas=" + four], True),
             (["crystal_challenge_count=4", "crystal_arenas=" + four], True),
-            (["crystal_challenge_count=1", "crystal_arenas=[]"], False),
+            (["crystal_challenge_count=1", "crystal_arenas=[]"], True),
             (["crystal_challenge_count=0", "crystal_arenas=[]"], True),
         ])
 
@@ -663,6 +704,131 @@ game: {GAME}
         self.assertIn("trap_weights", last(events)["options"], last(events))
 
 
+class TestRelicCounts(SoloTestCase):
+    """A4-40: Item Pool is a row in Items and Traps as one number row per Relic
+    tier (the base counts in item_pool.base.relics), so Platinum Time Trials
+    no longer need a hand-written YAML or the Oxide unlock value."""
+
+    def describe(self, *args):
+        events, code = self.call("describe", *args)
+        self.assertEqual(code, 0, events)
+        return last(events)
+
+    def test_three_rows_default_18_18_0(self):
+        from worlds.ctr import content_item_pool
+        result = self.describe()
+        entry = {o["name"]: o for o in result["options"]}["item_pool"]
+        self.assertEqual(entry["kind"], "dict")
+        self.assertEqual([row["key"] for row in entry["weight_rows"]], list(content_item_pool.TIERS))
+        self.assertEqual([row["label"] for row in entry["weight_rows"]],
+                         ["Sapphire Relics", "Gold Relics", "Platinum Relics"])
+        self.assertEqual(entry["weight_max"], 18)
+        self.assertEqual(entry["default"], content_item_pool.RELIC_DEFAULTS)
+        self.assertIn("Platinum", entry["doc"])
+        groups = {g["id"]: g for g in result["overlay"]["groups"]}
+        self.assertEqual(groups["items"]["options"][0], "item_pool")
+        self.assertNotIn("item_pool", result["overlay"]["left_out"])
+        rule = {r["option"]: r for r in result["overlay"]["rules"]}["item_pool"]
+        self.assertEqual(rule["label"], "Relic Counts")
+        self.assertNotIn("item_pool", result["unresolved"])
+
+    def test_every_preset_starts_at_the_defaults_and_is_unchanged(self):
+        from worlds.ctr.content_item_pool import RELIC_DEFAULTS
+        for name in ("quick.yaml", "standard.yaml", "full_adventure.yaml"):
+            values = self.describe("--yaml", self.preset(name))["values"]
+            self.assertEqual(values["item_pool"], RELIC_DEFAULTS, name)
+            with open(self.preset(name), encoding="utf-8") as handle:
+                self.assertNotIn("item_pool", handle.read(), "presets keep their values (A4-24 review is open)")
+
+    def test_trophy_hunt_shows_its_own_relic_counts(self):
+        """Trophy Hunt asks for 18 Platinum Relics on top of the default pool, so
+        its screen starts there, not at the release defaults."""
+        values = self.describe("--yaml", self.preset("trophy_hunt.yaml"))["values"]
+        self.assertEqual(values["item_pool"], {"sapphire": 18, "gold": 18, "platinum": 18})
+
+    def test_an_imported_yaml_starts_at_its_own_base_relics(self):
+        path = write_yaml(self.work, "pool.yaml", f"""name: Pool
+game: {GAME}
+{GAME}:
+  item_pool:
+    base:
+      trophies: 10
+      relics: {{sapphire: 12, platinum: 5}}
+    extra:
+      relics: {{platinum: 7}}
+""")
+        values = self.describe("--yaml", path)["values"]
+        self.assertEqual(values["item_pool"], {"sapphire": 12, "gold": 18, "platinum": 5})
+
+    def test_unusable_values_fall_back_to_the_defaults(self):
+        from worlds.ctr.content_item_pool import RELIC_DEFAULTS
+        for text in ("item_pool: just text", "item_pool: [1, 2]", "item_pool: {base: 3}",
+                     "item_pool: {base: {relics: [1]}}", "item_pool: {base: {relics: {platinum: 1.9}}}",
+                     "item_pool: {base: {relics: {platinum: yes}}}"):
+            path = write_yaml(self.work, "pool.yaml", f"name: Pool\ngame: {GAME}\n{GAME}:\n  {text}\n")
+            self.assertEqual(self.describe("--yaml", path)["values"]["item_pool"], RELIC_DEFAULTS, text)
+
+    def test_the_screen_table_merges_into_base_relics_and_keeps_the_rest(self):
+        doc = {GAME: {"item_pool": {"base": {"trophies": 10, "relics": {"gold": 3}},
+                                    "extra": {"relics": {"platinum": 2}}}}}
+        out = ctr_solo.apply_overrides(doc, None, ["item_pool=" + json.dumps(
+            {"sapphire": 18, "gold": 18, "platinum": 6})])
+        self.assertEqual(out[GAME]["item_pool"], {
+            "base": {"trophies": 10, "relics": {"sapphire": 18, "gold": 18, "platinum": 6}},
+            "extra": {"relics": {"platinum": 2}}})
+        self.assertEqual(doc[GAME]["item_pool"]["base"]["relics"], {"gold": 3}, "the input is not changed")
+        fresh = ctr_solo.apply_overrides({GAME: {}}, None, ['item_pool={"platinum": 4}'])
+        self.assertEqual(fresh[GAME]["item_pool"], {"base": {"relics": {"platinum": 4}}})
+
+    def test_a_full_item_pool_is_written_as_it_is(self):
+        full = {"base": {"relics": {"platinum": 2}}, "extra": {"trophies": 4}}
+        out = ctr_solo.apply_overrides({GAME: {"item_pool": {"base": {"keys": 4}}}}, None,
+                                       ["item_pool=" + json.dumps(full)])
+        self.assertEqual(out[GAME]["item_pool"], full)
+
+    def test_a_pool_that_is_no_mapping_is_refused_by_name(self):
+        for bad in ({"item_pool": 3}, {"item_pool": {"base": 3}}, {"item_pool": {"base": {"relics": 3}}}):
+            with self.assertRaises(ctr_solo.SoloError) as caught:
+                ctr_solo.apply_overrides({GAME: bad}, None, ['item_pool={"platinum": 4}'])
+            self.assertEqual(caught.exception.kind, "option", bad)
+
+    def test_platinum_on_the_screen_gives_platinum_time_trials(self):
+        """The report: with the screen's table, Platinum Time Trial checks
+        appear on as many Relic Races as the count, and without it none do."""
+        import yaml
+        from worlds.ctr import ctrAPWorld
+
+        def platinum_checks(*extra, seed):
+            events, code = self.call("generate", "--yaml", self.preset("standard.yaml"), "--name", "Solo",
+                                     "--seed", seed, "--preset", "standard", "--stamp-requires", *extra)
+            self.assertEqual(code, 0, events[-3:])
+            folder = os.path.join(self.solo, "rooms", last(events)["room_id"])
+            room_zip = next(n for n in os.listdir(folder) if n.endswith(".zip"))
+            multidata = ctr_solo.read_multidata(os.path.join(folder, room_zip))
+            names = [ctrAPWorld.location_id_to_name.get(code, "") for code in multidata["locations"][1]]
+            with open(os.path.join(folder, "player.yaml"), encoding="utf-8") as handle:
+                section = yaml.safe_load(handle)[GAME]
+            return sum("Platinum Time Trial" in n for n in names), section
+
+        none, section = platinum_checks(seed="20261110")
+        self.assertEqual(none, 0)
+        self.assertNotIn("item_pool", section)
+        table = {"sapphire": 18, "gold": 18, "platinum": 6}
+        six, section = platinum_checks("--set", "item_pool=" + json.dumps(table), seed="20261111")
+        self.assertEqual(six, 6)
+        self.assertEqual(section["item_pool"], {"base": {"relics": table}})
+
+    def test_the_oxide_value_without_platinum_is_refused_naming_item_pool(self):
+        """The Oxide unlock value does not add Platinum Relics by itself: with
+        none in the pool, generation refuses and the screen's row opens."""
+        events, code = self.call("validate", "--yaml", self.preset("standard.yaml"),
+                                 "--set", "oxide_goal=101_percent",
+                                 "--set", "oxide_final_challenge_unlock=platinum_relics")
+        self.assertNotEqual(code, 0, events[-2:])
+        self.assertEqual(last(events)["kind"], "option", last(events))
+        self.assertIn("item_pool", last(events)["options"], last(events))
+
+
 class TestImportedOptions(SoloTestCase):
     def test_hint_rows_come_from_the_loaded_world(self):
         events, code = self.call("describe")
@@ -815,7 +981,7 @@ game: {GAME}
 
 class TestPresets(SoloTestCase):
     def test_every_preset_generates(self):
-        with open(os.path.join(SOLO, "presets", "presets.json"), encoding="utf-8") as handle:
+        with open(os.path.join(PRESETS, "presets.json"), encoding="utf-8") as handle:
             presets = json.load(handle)["presets"]
         for preset in presets:
             with self.subTest(preset=preset["id"]):
@@ -906,6 +1072,21 @@ class TestCustomTracks(SoloTestCase):
         self.assertEqual(code, 0, events)
         return last(events)["tracks"]
 
+    def test_tizi_madness_is_unavailable_for_new_seeds(self):
+        from unittest.mock import patch
+        from .. import tizi_madness
+
+        renamed = self.install("training", "1.0", "Shortcut Practice")
+        namesake = self.install("namesake", "1.0", "Tizi Madness")
+        paths = ctr_solo.Paths(self.work, self.solo, "", "")
+        with patch.multiple(tizi_madness, LEV_SHA256=renamed["files"][0]["sha256"],
+                            VRM_SHA256=renamed["files"][1]["sha256"]):
+            self.assertEqual([row["id"] for row in ctr_solo.list_tracks(paths, self.assets)["tracks"]],
+                             [namesake["id"]])
+            with self.assertRaisesRegex(ctr_solo.SoloError, "no longer available for seeds"):
+                ctr_solo.save_room_yaml(paths, self.assets, [renamed["id"]], [], "AppieCTR")
+        self.assertTrue(os.path.isfile(os.path.join(self.descriptors, "training__1.0.json")))
+
     def test_lists_only_tracks_whose_files_are_installed(self):
         loop = self.install("fixture-loop", "2.1", "Fixture Loop")
         self.install("fixture-hill", "1.0", "Fixture Hill")
@@ -930,6 +1111,221 @@ class TestCustomTracks(SoloTestCase):
         self.assertEqual(entry["modes"], ["trophy", "relic"])
         self.assertNotIn(broken["id"], [t["id"] for t in tracks])
         self.assertNotIn(changed["id"], [t["id"] for t in tracks])
+
+    def split_track(self) -> tuple:
+        """A track whose Relic Race is in a second pair (merged mode builds):
+        the race descriptor carries the Relic pair as relic_files, as the
+        client publishes it, and the Relic pair has a descriptor of its own,
+        as an older client or an older room wrote it."""
+        relic = self.install("fixture-split", "1.1", "Fixture Split")
+        race = self.install("fixture-split", "1.0", "Fixture Split", write_descriptor=False)
+        race["capabilities"] = dict(race["capabilities"], relic=True, time_trial=True)
+        race.update(relic_files=relic["files"], relic_revision="1.1",
+                    relic_targets=dict(sapphire=86400, gold=67200, platinum=62400))
+        with open(os.path.join(self.descriptors, "fixture-split__1.0.json"), "w", encoding="utf-8") as handle:
+            json.dump(race, handle)
+        pairs = os.path.join(self.solo, "pairs")
+        os.makedirs(pairs, exist_ok=True)
+        with open(os.path.join(pairs, "mode-pairs.json"), "w", encoding="utf-8") as handle:
+            json.dump({"schema_version": 1, "relic_only": [
+                {"track_key": "fixture-split", "race_revision": "1.0",
+                 "files": [{k: f[k] for k in ("role", "sha256", "bytes")} for f in relic["files"]]}]}, handle)
+        return race, relic
+
+    def test_a_relic_pair_is_never_a_track_of_its_own(self):
+        race, relic = self.split_track()
+        # An older room's metadata still lists the Relic pair as a track.
+        room = os.path.join(self.solo, "rooms", "00112233445566778899aabbccddeeff")
+        os.makedirs(room)
+        with open(os.path.join(room, "room.json"), "w", encoding="utf-8") as handle:
+            json.dump({"custom_tracks": [relic]}, handle)
+        tracks = self.tracks()
+        self.assertEqual([t["id"] for t in tracks], [race["id"]])
+        self.assertIn("relic", tracks[0]["modes"])
+        paths = ctr_solo.Paths(self.work, self.solo, "", "")
+        with self.assertRaisesRegex(ctr_solo.SoloError, "no longer available for seeds"):
+            ctr_solo.apply_tracks(paths, {"name": "P", "game": GAME, GAME: {}}, self.assets, [relic["id"]], [])
+        doc = ctr_solo.apply_tracks(paths, {"name": "P", "game": GAME, GAME: {}}, self.assets, [race["id"]], [race["id"]])
+        entry, = doc[GAME]["custom_tracks"]
+        self.assertEqual(entry["files"], race["files"])
+        self.assertEqual(entry["relic_files"], relic["files"])
+        self.assertEqual(entry["relic_targets"], race["relic_targets"])
+        # Without the client's list the Relic pair is listed as before.
+        os.unlink(os.path.join(self.solo, "pairs", "mode-pairs.json"))
+        self.assertEqual(sorted(t["id"] for t in self.tracks()), sorted([race["id"], relic["id"]]))
+
+    def test_an_older_yaml_entry_takes_the_relic_pair(self):
+        race, relic = self.split_track()
+        older = {k: v for k, v in race.items() if k not in ("relic_files", "relic_revision", "relic_targets")}
+        older["capabilities"] = dict(race["capabilities"], relic=False)
+        paths = ctr_solo.Paths(self.work, self.solo, "", "")
+        doc = {"name": "P", "game": GAME, GAME: {"custom_tracks": [older]}}
+        result = ctr_solo.apply_tracks(paths, doc, self.assets, [race["id"]], [])
+        entry, = result[GAME]["custom_tracks"]
+        self.assertEqual(entry["relic_files"], relic["files"])
+        self.assertEqual(entry["relic_revision"], "1.1")
+        self.assertTrue(entry["capabilities"]["relic"] and entry["capabilities"]["time_trial"])
+        self.assertNotIn("relic_files", doc[GAME]["custom_tracks"][0])  # the loaded YAML is not changed
+        # An entry that sets its own Relic Race stays as the YAML has it.
+        own = dict(older, capabilities=dict(older["capabilities"], relic=True),
+                   relic_targets=dict(sapphire=3, gold=2, platinum=1))
+        result = ctr_solo.apply_tracks(paths, {"name": "P", "game": GAME, GAME: {"custom_tracks": [own]}},
+                                       self.assets, [race["id"]], [])
+        self.assertNotIn("relic_files", result[GAME]["custom_tracks"][0])
+
+    def test_a_stale_relic_revision_takes_the_installed_one(self):
+        # MR2 review 2, finding 1: an older export named the registry label
+        # (1.1-relic) where the installed Relic package says 1.1. A room finds
+        # the Relic files by revision and pins, so the installed one is kept.
+        race, relic = self.split_track()
+        stale = dict(json.loads(json.dumps(race)), relic_revision="1.1-relic")
+        paths = ctr_solo.Paths(self.work, self.solo, "", "")
+        doc = {"name": "P", "game": GAME, GAME: {"custom_tracks": [stale]}}
+        result = ctr_solo.apply_tracks(paths, doc, self.assets, [race["id"]], [])
+        entry, = result[GAME]["custom_tracks"]
+        self.assertEqual(entry["relic_revision"], "1.1")
+        self.assertEqual(entry["relic_files"], relic["files"])
+        ctr_solo._world_module("custom_packages").admit_all(result[GAME]["custom_tracks"])
+        # Other Relic pins are the player's own choice and stay as written.
+        other = dict(json.loads(json.dumps(stale)), relic_files=race["files"][::-1])
+        result = ctr_solo.apply_tracks(paths, {"name": "P", "game": GAME, GAME: {"custom_tracks": [other]}},
+                                       self.assets, [race["id"]], [])
+        self.assertEqual(result[GAME]["custom_tracks"][0]["relic_revision"], "1.1-relic")
+
+    def test_a_relic_pair_another_entry_uses_is_not_carried(self):
+        # MR2 review 2, finding 4: a race-only entry and a legacy entry under
+        # another key that already lists the Relic pair as its main pair.
+        # Carrying the pair would repeat it and admission would refuse the file.
+        race, relic = self.split_track()
+        older = {k: v for k, v in race.items() if k not in ("relic_files", "relic_revision", "relic_targets")}
+        older["capabilities"] = dict(race["capabilities"], relic=False)
+        legacy = dict(json.loads(json.dumps(relic)), id="package/fixture-split-old/1.1", content_id="fixture-split-old",
+                      uuid="0f0e0d0c-0b0a-4908-8706-00000000beef")
+        admit_all = ctr_solo._world_module("custom_packages").admit_all
+        admit_all([older, legacy])  # valid as the player wrote it
+        paths = ctr_solo.Paths(self.work, self.solo, "", "")
+        doc = {"name": "P", "game": GAME, GAME: {"custom_tracks": [older, legacy]}}
+        result = ctr_solo.apply_tracks(paths, doc, self.assets, [race["id"]], [])
+        entries = result[GAME]["custom_tracks"]
+        admit_all(entries)
+        mine = [e for e in entries if e["content_id"] == "fixture-split"]
+        self.assertEqual(len(mine), 1)
+        self.assertNotIn("relic_files", mine[0])
+        # A newly picked merged track is written without the pair for the same reason.
+        result = ctr_solo.apply_tracks(paths, {"name": "P", "game": GAME, GAME: {"custom_tracks": [legacy]}},
+                                       self.assets, [race["id"]], [])
+        entries = result[GAME]["custom_tracks"]
+        admit_all(entries)
+        mine, = [e for e in entries if e["content_id"] == "fixture-split"]
+        self.assertNotIn("relic_files", mine)
+        self.assertFalse(mine["capabilities"]["relic"])
+
+    def store_package(self, descriptor: dict, version: str) -> str:
+        """Moves the descriptor's fixture files from its loose folder into a
+        shared store package under `version`, as an install does."""
+        source = os.path.join(self.assets, "tracks", descriptor["content_id"], "original")
+        files = []
+        for pin in descriptor["files"]:
+            name = next(n for n in os.listdir(source) if n.lower().endswith("." + pin["role"])
+                        and hashlib.sha256(open(os.path.join(source, n), "rb").read()).hexdigest() == pin["sha256"])
+            files.append((name, pin))
+        manifest = {"schema_version": 1, "package_uuid": descriptor["uuid"], "version": version,
+                    "title": descriptor["display_name"], "compatibility": {"native_contract": 1, "apworld_contract": 1},
+                    "files": sorted(({"role": pin["role"], "path": "original/track." + pin["role"],
+                                      "sha256": pin["sha256"], "bytes": pin["bytes"]} for _, pin in files),
+                                    key=lambda item: (item["role"], item["path"]))}
+        blob = json.dumps(manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        folder = os.path.join(self.assets, "tracks", "packages", hashlib.sha256(blob).hexdigest())
+        os.makedirs(os.path.join(folder, "original"))
+        with open(os.path.join(folder, "manifest.json"), "wb") as handle:
+            handle.write(blob)
+        for name, pin in files:
+            os.replace(os.path.join(source, name), os.path.join(folder, "original", "track." + pin["role"]))
+        return folder
+
+    def test_a_room_descriptor_takes_the_installed_relic_revision(self):
+        # MR2 review 3, finding 1: the Relic pair is installed under 1.1.0
+        # and the only race descriptor left is an older room's, naming 1.1.0-relic.
+        # A room finds relic_files by exact version, so the picker, a fresh
+        # selection and an older YAML entry all get the installed 1.1.0.
+        race, relic = self.split_track()
+        self.store_package(relic, "1.1.0")
+        os.unlink(os.path.join(self.descriptors, "fixture-split__1.0.json"))
+        os.unlink(os.path.join(self.descriptors, "fixture-split__1.1.json"))
+        stale = dict(json.loads(json.dumps(race)), relic_revision="1.1.0-relic")
+        room = os.path.join(self.solo, "rooms", "00112233445566778899aabbccddeeff")
+        os.makedirs(room)
+        with open(os.path.join(room, "room.json"), "w", encoding="utf-8") as handle:
+            json.dump({"custom_tracks": [stale]}, handle)
+        tracks = self.tracks()
+        self.assertEqual([(t["id"], t["source"]) for t in tracks], [(race["id"], "room")])
+        paths = ctr_solo.Paths(self.work, self.solo, "", "")
+        admit_all = ctr_solo._world_module("custom_packages").admit_all
+        fresh = ctr_solo.apply_tracks(paths, {"name": "P", "game": GAME, GAME: {}}, self.assets, [race["id"]], [])
+        entry, = fresh[GAME]["custom_tracks"]
+        self.assertEqual((entry["relic_revision"], entry["relic_files"]), ("1.1.0", relic["files"]))
+        admit_all(fresh[GAME]["custom_tracks"])
+        older = {k: v for k, v in race.items() if k not in ("relic_files", "relic_revision", "relic_targets")}
+        older["capabilities"] = dict(race["capabilities"], relic=False)
+        for listed in (older, stale):
+            with self.subTest(listed="race only" if listed is older else "stale label"):
+                doc = {"name": "P", "game": GAME, GAME: {"custom_tracks": [json.loads(json.dumps(listed))]}}
+                entry, = ctr_solo.apply_tracks(paths, doc, self.assets, [race["id"]], [])[GAME]["custom_tracks"]
+                self.assertEqual((entry["relic_revision"], entry["relic_files"]), ("1.1.0", relic["files"]))
+        # Not installed in the store, the written revision stays: a room
+        # installs the Relic pair under that name.
+        shutil.rmtree(os.path.join(self.assets, "tracks", "packages"))
+        fresh = ctr_solo.apply_tracks(paths, {"name": "P", "game": GAME, GAME: {}}, self.assets, [race["id"]], [])
+        self.assertEqual(fresh[GAME]["custom_tracks"][0]["relic_revision"], "1.1.0-relic")
+
+    def test_conflict_fallback_always_passes_admission(self):
+        # MR2 review 3, finding 4: admission compares pairs by hash alone, so a
+        # legacy entry declaring another size for the Relic hashes is the same
+        # pair; and a stripped Relic pair takes its evidence rows with it.
+        race, relic = self.split_track()
+        admit_all = ctr_solo._world_module("custom_packages").admit_all
+        paths = ctr_solo.Paths(self.work, self.solo, "", "")
+        legacy = dict(json.loads(json.dumps(relic)), id="package/fixture-split-old/1.1", content_id="fixture-split-old",
+                      uuid="0f0e0d0c-0b0a-4908-8706-00000000beef")
+        for pin in legacy["files"]:
+            pin["bytes"] += 1
+        older = {k: v for k, v in race.items() if k not in ("relic_files", "relic_revision", "relic_targets")}
+        older["capabilities"] = dict(race["capabilities"], relic=False)
+        admit_all([older, legacy])
+        for listed in ([older, legacy], [legacy]):
+            with self.subTest(entries=len(listed)):
+                doc = {"name": "P", "game": GAME, GAME: {"custom_tracks": json.loads(json.dumps(listed))}}
+                entries = ctr_solo.apply_tracks(paths, doc, self.assets, [race["id"]], [])[GAME]["custom_tracks"]
+                admit_all(entries)
+                mine, = [e for e in entries if e["content_id"] == "fixture-split"]
+                self.assertNotIn("relic_files", mine)
+        # Evidence about the Relic files goes with them; evidence about the race files stays.
+        lev, vrm = (f["sha256"] for f in race["files"])
+        relic_lev, relic_vrm = (f["sha256"] for f in relic["files"])
+        rows = [dict(capability=c, file_hashes=h, verifier="fixture", revision=1, level="structural")
+                for c, h in (("arcade", [lev, vrm]), ("relic", [relic_lev, relic_vrm]), ("relic", [lev, relic_vrm]))]
+        with open(os.path.join(self.descriptors, "fixture-split__1.0.json"), "w", encoding="utf-8") as handle:
+            json.dump(dict(race, evidence=rows), handle)
+        doc = {"name": "P", "game": GAME, GAME: {"custom_tracks": [json.loads(json.dumps(legacy))]}}
+        entries = ctr_solo.apply_tracks(paths, doc, self.assets, [race["id"]], [])[GAME]["custom_tracks"]
+        admit_all(entries)
+        mine, = [e for e in entries if e["content_id"] == "fixture-split"]
+        self.assertEqual(mine["evidence"], rows[:1])
+        self.assertNotIn("relic_files", mine)
+
+    def test_malformed_mode_pairs_never_break_the_track_list(self):
+        # MR2 review 2, finding 5: valid hash and size with a list-valued role.
+        race, relic = self.split_track()
+        good = [{k: f[k] for k in ("role", "sha256", "bytes")} for f in relic["files"]]
+        bad = [dict(good[0], role=["lev"]), good[1]]
+        rows = [{"files": bad}, {"files": [dict(good[0], bytes=[1]), good[1]]}, {"files": "x"}, "x",
+                {"files": [good[0], dict(good[1], role={"a": 1})]}, {"files": good}]
+        with open(os.path.join(self.solo, "pairs", "mode-pairs.json"), "w", encoding="utf-8") as handle:
+            json.dump({"schema_version": 1, "relic_only": rows}, handle)
+        self.assertEqual([t["id"] for t in self.tracks()], [race["id"]])
+        with open(os.path.join(self.solo, "pairs", "mode-pairs.json"), "w", encoding="utf-8") as handle:
+            json.dump({"schema_version": 1, "relic_only": rows[:-1]}, handle)
+        self.assertEqual(sorted(t["id"] for t in self.tracks()), sorted([race["id"], relic["id"]]))
 
     def test_bad_descriptor_and_room_files_are_skipped(self):
         self.install("fixture-loop", "2.1", "Fixture Loop")
@@ -1109,7 +1505,7 @@ class TestCustomTracks(SoloTestCase):
         folder = os.path.join(self.assets, "tracks", "cortex-vortex")
         os.makedirs(folder)
         self.assertNotIn("cortex-vortex", [t["id"] for t in self.tracks()])
-        for name in ("CVortex Arcade All.lev", "CVortex Arcade All.vrm"):
+        for name in ("CVortex Arcade All.lev", "CVortex Arcade All.vrm", "CVortex Relic.lev", "CVortex Relic.vrm"):
             with open(os.path.join(folder, name), "wb") as handle:
                 handle.write(b"x")
         row = self.tracks()[0]
@@ -1121,34 +1517,209 @@ class TestCustomTracks(SoloTestCase):
             self.assertEqual(code, 0, events)
             self.assertEqual(self.room_section(events)["cortex_vortex_track"], want)
 
-    def test_a_downloaded_cortex_vortex_is_the_same_row_as_the_bundled_one(self):
-        # A tester report (alpha2, 2026-11-04): Play Solo offered the bundled Cortex
-        # Vortex and a downloaded copy as two rows, and the seed got both.
+    def test_cortex_vortex_with_other_pins_stays_selectable(self):
         import yaml
         loop = self.install("fixture-loop", "2.1", "Fixture Loop")
         saphi = self.install("cortex-vortex", "1.1.6", "Cortex Vortex")
         folder = os.path.join(self.assets, "tracks", "cortex-vortex")
-        for name in ("CVortex Arcade All.lev", "CVortex Arcade All.vrm"):
+        for name in ("CVortex Arcade All.lev", "CVortex Arcade All.vrm", "CVortex Relic.lev", "CVortex Relic.vrm"):
             with open(os.path.join(folder, name), "wb") as handle:
                 handle.write(b"x")
-        self.assertEqual([t["id"] for t in self.tracks()], ["cortex-vortex", loop["id"]])
+        self.assertEqual([t["id"] for t in self.tracks()], ["cortex-vortex", saphi["id"], loop["id"]])
         source = write_yaml(self.work, "both.yaml", yaml.safe_dump({"name": "Solo", "game": GAME, GAME: dict(
             custom_tracks=[saphi, loop], required_entries=["cortex-vortex"])}))
         events, code = self.call("tracks", "--assets", self.assets, "--yaml", source)
         self.assertEqual(code, 0, events)
-        self.assertEqual({t["id"]: t["start"] for t in last(events)["tracks"]}, {"cortex-vortex": 2, loop["id"]: 1})
+        self.assertEqual({t["id"]: t["start"] for t in last(events)["tracks"]},
+                         {"cortex-vortex": 0, saphi["id"]: 2, loop["id"]: 1})
         events, code = self.call("generate", "--yaml", source, "--assets", self.assets, "--seed", "3",
-                                 "--tracks-page", "--track", "cortex-vortex", "--guarantee", "cortex-vortex",
+                                 "--tracks-page", "--track", saphi["id"], "--guarantee", saphi["id"],
                                  "--track", loop["id"])
         self.assertEqual(code, 0, events)
         section = self.room_section(events)
-        self.assertEqual(section["custom_tracks"], [loop])
-        self.assertNotIn("required_entries", section)
-        self.assertEqual(section["cortex_vortex_track"], "own_pad")
+        self.assertEqual(section["custom_tracks"], [saphi, loop])
+        self.assertEqual(section["required_entries"], ["cortex-vortex"])
+        self.assertEqual(section.get("cortex_vortex_track", "off"), "off")
         events, code = self.call("validate", "--yaml", self.preset("standard.yaml"), "--assets", self.assets,
                                  "--track", "cortex-vortex", "--track", saphi["id"])
         self.assertNotEqual(code, 0, events)
         self.assertEqual((last(events)["kind"], last(events)["track"]), ("track", saphi["id"]))
+
+    def test_exact_cortex_vortex_duplicate_has_one_row(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from .. import cortex_vortex
+
+        alias = "lockbox-adventure-track-11"
+        descriptor = self.install(alias, "1.0", "Lockbox Adventure track 11")
+        descriptor["files"][0]["sha256"] = cortex_vortex.CORTEX_LEV_SHA256
+        descriptor["files"][1]["sha256"] = cortex_vortex.CORTEX_VRM_SHA256
+        doc = {GAME: dict(custom_tracks=[descriptor], required_entries=["cortex-vortex"],
+                          track_modes={alias: ["trophy"]})}
+        paths = SimpleNamespace(tracks=self.work)
+        with patch.object(ctr_solo, "installed_tracks", return_value=[
+                {"id": descriptor["id"], "descriptor": descriptor}]), \
+                patch.object(ctr_solo, "_cortex_installed", return_value=True), \
+                patch.object(ctr_solo, "read_player_yaml", return_value=doc):
+            rows = ctr_solo.list_tracks(paths, self.assets, "fixture.yaml")["tracks"]
+            self.assertEqual([(row["id"], row["start"]) for row in rows], [("cortex-vortex", 2)])
+            result = ctr_solo.apply_tracks(paths, doc, self.assets, ["cortex-vortex"], ["cortex-vortex"], page=True)
+        self.assertEqual(result[GAME], {"cortex_vortex_track": "own_pad", "track_modes": {"Cortex Vortex": ["trophy"]}})
+
+    def test_loaded_duplicates_keep_first_pins_and_bundled_cortex(self):
+        first = self.install("release-st-patrick-adventure-slot-55", "2.0", "First Coco")
+        second = self.install("coco-park-2025", "2.1", "Second Coco")
+        cortex = self.install("cortex-vortex", "1.1.6", "Downloaded Cortex")
+        self.assertNotEqual(ctr_solo._pins(first), ctr_solo._pins(second))
+        section = dict(custom_tracks=[first, second, cortex], cortex_vortex_track="in_pool",
+                       required_entries=["Second Coco", "Downloaded Cortex"],
+                       track_modes={"Second Coco": ["trophy"], "Downloaded Cortex": ["relic"]})
+        doc = {GAME: section}
+        paths = ctr_solo.Paths(os.path.join(self.client, "solo-runtime"), self.solo,
+                               os.path.join(self.client, "ctr.apworld"), REPO)
+        self.assertEqual([ctr_solo._start_pick(section, copy) for copy in (first, second, cortex)], [2, 0, 0])
+        result = ctr_solo.apply_tracks(paths, doc, self.assets,
+                                       [first["id"], second["id"], "cortex-vortex", cortex["id"]],
+                                       [second["id"], cortex["id"]], page=True)
+        self.assertEqual(result[GAME], dict(section, cortex_vortex_track="own_pad"))
+        self.assertEqual(ctr_solo._pins(result[GAME]["custom_tracks"][0]), ctr_solo._pins(first))
+        changed = ctr_solo.apply_tracks(paths, doc, self.assets, [first["id"], "cortex-vortex"], [], page=True)
+        self.assertNotIn("required_entries", changed[GAME])
+
+        other = self.install("fixture-other", "2.1", "Second Coco")
+        shared_title = dict(section, custom_tracks=[first, other, second], required_entries=["Second Coco"])
+        self.assertEqual([ctr_solo._start_pick(shared_title, copy) for copy in (first, other)], [1, 2])
+
+    def test_loaded_duplicate_prefers_the_yaml_pins_at_the_same_revision(self):
+        legacy = self.install("release-st-patrick-adventure-slot-55", "2.1", "Legacy Coco")
+        canonical = self.install("coco-park-2025", "2.1", "Canonical Coco")
+        paths = ctr_solo.Paths(os.path.join(self.client, "solo-runtime"), self.solo,
+                               os.path.join(self.client, "ctr.apworld"), REPO)
+        listed = [legacy, canonical]
+        rows = ctr_solo.installed_tracks(paths, self.assets, listed)
+        # PS2: other files under the two keys are two builds; both are listed.
+        self.assertEqual(sorted(row["id"] for row in rows if row["id"] in {legacy["id"], canonical["id"]}),
+                         sorted([legacy["id"], canonical["id"]]))
+        result = ctr_solo.apply_tracks(paths, {GAME: {"custom_tracks": listed}}, self.assets,
+                                       [legacy["id"]], [], page=True)
+        self.assertEqual(result[GAME]["custom_tracks"][0]["files"], legacy["files"])
+
+    def test_loaded_bundled_on_keeps_the_exact_cortex_copy_for_validation(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from .. import cortex_vortex
+        descriptor = self.install("cortex-vortex", "1.1.6", "Downloaded Cortex")
+        descriptor["files"][0]["sha256"] = cortex_vortex.CORTEX_LEV_SHA256
+        descriptor["files"][1]["sha256"] = cortex_vortex.CORTEX_VRM_SHA256
+        section = dict(custom_tracks=[descriptor], cortex_vortex_track="in_pool",
+                       track_modes={"cortex-vortex": ["trophy"], descriptor["display_name"]: ["bogus"]})
+        with patch.object(ctr_solo, "installed_tracks", return_value=[
+                {"id": descriptor["id"], "content_id": descriptor["content_id"], "descriptor": descriptor}]):
+            result = ctr_solo.apply_tracks(SimpleNamespace(), {GAME: section}, self.assets,
+                                           ["cortex-vortex"], [], page=True)
+        self.assertEqual(result[GAME], section)
+
+    def test_corrected_title_keeps_or_removes_yaml_picks(self):
+        import yaml
+        key = "assembly-lane-n-gage"
+        descriptor = self.install(key, "1.0", "Assembly Lane N-Gage")
+        old_title = "N-Gage Assembly Lane"
+        yaml_entry = dict(descriptor, display_name=old_title)
+        source = write_yaml(self.work, "renamed.yaml", yaml.safe_dump({"name": "Solo", "game": GAME, GAME: dict(
+            custom_tracks=[yaml_entry], required_entries=[old_title], track_modes={old_title: ["trophy"]})}))
+        paths = ctr_solo.Paths(os.path.join(self.client, "solo-runtime"), self.solo,
+                               os.path.join(self.client, "ctr.apworld"), REPO)
+        rows = ctr_solo.list_tracks(paths, self.assets, source)["tracks"]
+        self.assertEqual([(row["id"], row["start"]) for row in rows], [(descriptor["id"], 2)])
+        doc = ctr_solo.read_player_yaml(source)
+        self.assertEqual(ctr_solo.apply_tracks(paths, doc, self.assets, [descriptor["id"]], [descriptor["id"]],
+                                              page=True)[GAME], doc[GAME])
+        self.assertEqual(ctr_solo.apply_tracks(paths, doc, self.assets, [], [], page=True)[GAME], {"track_modes": {}})
+        broken = {"id": "package/other/1.0", "files": [{"role": None}, {"role": "lev"}]}
+        self.assertFalse(ctr_solo._same_package(broken, descriptor))
+
+    def test_historical_room_copy_does_not_replace_active_alias_row(self):
+        current = self.install("assembly-lane-n-gage", "2.1", "Assembly Lane N-Gage")
+        old = self.install("n-gage-assembly-lane", "2.1", "Old title", write_descriptor=False)
+        rooms = os.path.join(self.solo, "rooms", "old-room")
+        os.makedirs(rooms)
+        room = os.path.join(rooms, "room.json")
+        saved = json.dumps({"custom_tracks": [old]})
+        with open(room, "w", encoding="utf-8") as handle:
+            handle.write(saved)
+        # PS2: the old copy's files are installed and differ, so it is a build
+        # of its own and stays listed beside the active row, never instead of it.
+        self.assertEqual(sorted(track["id"] for track in self.tracks()), sorted([current["id"], old["id"]]))
+        with open(room, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), saved)
+        # The same files under the old key are one row: the active one.
+        same = dict(json.loads(json.dumps(current)), id=old["id"], content_id=old["content_id"], display_name="Old title")
+        with open(room, "w", encoding="utf-8") as handle:
+            json.dump({"custom_tracks": [same]}, handle)
+        shutil.rmtree(os.path.join(self.assets, "tracks", "n-gage-assembly-lane"))
+        self.assertEqual([track["id"] for track in self.tracks()], [current["id"]])
+
+    def test_removing_a_custom_copy_preserves_a_retail_title_mode_override(self):
+        descriptor = self.install("crash-cove-custom", "1.0", "Crash Cove")
+        paths = ctr_solo.Paths(os.path.join(self.client, "solo-runtime"), self.solo,
+                               os.path.join(self.client, "ctr.apworld"), REPO)
+        doc = {GAME: {"custom_tracks": [descriptor], "track_modes": {"Crash Cove": ["trophy"]}}}
+        result = ctr_solo.apply_tracks(paths, doc, self.assets, [], [], page=True)
+        self.assertEqual(result[GAME], {"track_modes": {"Crash Cove": ["trophy"]}})
+
+    def test_guarantee_keeps_the_yaml_alias_when_the_installed_key_is_another_title(self):
+        key, alias = "assembly-lane-n-gage", "n-gage-assembly-lane"
+        active = self.install(key, "2.1", "Assembly Lane N-Gage")
+        saved = dict(active, id=f"package/{alias}/2.1", content_id=alias)
+        other = self.install("fixture-conflict", "2.1", key)
+        paths = ctr_solo.Paths(os.path.join(self.client, "solo-runtime"), self.solo,
+                               os.path.join(self.client, "ctr.apworld"), REPO)
+        doc = {GAME: {"custom_tracks": [saved, other]}}
+        result = ctr_solo.apply_tracks(paths, doc, self.assets, [active["id"], other["id"]], [active["id"]],
+                                       page=True)[GAME]
+        self.assertEqual(result["custom_tracks"], [saved, other])
+        self.assertEqual(result["required_entries"], [alias])
+        self.assertEqual(ctr_solo._start_pick(result, active), 2)
+        self.assertEqual(ctr_solo._start_pick(result, other), 1)
+
+    def test_removing_custom_titles_preserves_default_and_bundled_modes(self):
+        named_default = self.install("fixture-default", "2.1", "default")
+        named_cortex = self.install("fixture-title", "2.1", "Cortex Vortex")
+        paths = ctr_solo.Paths(os.path.join(self.client, "solo-runtime"), self.solo,
+                               os.path.join(self.client, "ctr.apworld"), REPO)
+        modes = {"default": ["trophy"], "Cortex Vortex": ["relic"]}
+        doc = {GAME: {"custom_tracks": [named_default, named_cortex], "cortex_vortex_track": "in_pool",
+                      "track_modes": modes}}
+        result = ctr_solo.apply_tracks(paths, doc, self.assets, ["cortex-vortex"], [], page=True)[GAME]
+        self.assertEqual(result, {"cortex_vortex_track": "in_pool", "track_modes": modes})
+
+    def test_exported_track_key_matches_installed_alias_and_keeps_its_guarantee(self):
+        key, alias = "assembly-lane-n-gage", "n-gage-assembly-lane"
+        active = self.install(key, "2.1", "Assembly Lane N-Gage")
+        saved = dict(active, id=f"package/{alias}/2.1", track_key=alias, display_name="Old title")
+        del saved["content_id"]
+        other = self.install("fixture-conflict", "2.1", key)
+        paths = ctr_solo.Paths(os.path.join(self.client, "solo-runtime"), self.solo,
+                               os.path.join(self.client, "ctr.apworld"), REPO)
+        section = {"custom_tracks": [saved, other], "required_entries": [alias]}
+        self.assertEqual(ctr_solo._start_pick(section, active), 2)
+        self.assertEqual(ctr_solo._start_pick(section, other), 1)
+        doc = {GAME: dict(section, required_entries=[])}
+        result = ctr_solo.apply_tracks(paths, doc, self.assets, [active["id"], other["id"]], [active["id"]],
+                                       page=True)[GAME]
+        self.assertEqual(result, section)
+
+    def test_historical_key_reads_the_canonical_original_folder(self):
+        alias = "n-gage-assembly-lane"
+        descriptor = self.install(alias, "1.0", "Assembly Lane N-Gage")
+        root = os.path.join(self.assets, "tracks")
+        os.rename(os.path.join(root, alias), os.path.join(root, "assembly-lane-n-gage"))
+        self.assertIn(descriptor["id"], [track["id"] for track in self.tracks()])
+        original = os.path.join(root, alias, "original")
+        os.makedirs(original)
+        os.rename(os.path.join(root, "assembly-lane-n-gage", "original", "b-1.0.vrm"),
+                  os.path.join(original, "b-1.0.vrm"))
+        self.assertNotIn(descriptor["id"], [track["id"] for track in self.tracks()])
 
     def test_the_page_replaces_the_yaml_picks(self):
         import yaml
@@ -1202,12 +1773,16 @@ class TestCustomTracks(SoloTestCase):
                             if hashlib.sha256(data).hexdigest() == pin["sha256"])
                 files.append((name, data, pin))
             settings = b'{"laps":3}'
+            patch_source = json.dumps({"schema_version": 1, "provider": "xdelta", "patch_sha256": "a" * 64,
+                                       "bigfile_index": 57, "source_url": "https://example.org/track"}).encode()
             manifest = {"schema_version": 1, "package_uuid": descriptor["uuid"],
                         "version": descriptor["revision"], "title": descriptor["display_name"],
                         "compatibility": {"native_contract": 1, "apworld_contract": 1}, "files": [
                 {"role": pin["role"], "path": "original/" + name, "sha256": pin["sha256"], "bytes": pin["bytes"]}
                 for name, _, pin in files] + [{"role": "race_settings", "path": "metadata/race.json",
-                                                 "sha256": hashlib.sha256(settings).hexdigest(), "bytes": len(settings)}]}
+                                                 "sha256": hashlib.sha256(settings).hexdigest(), "bytes": len(settings)},
+                                                {"role": "presentation", "path": "metadata/xdelta-source.json",
+                                                 "sha256": hashlib.sha256(patch_source).hexdigest(), "bytes": len(patch_source)}]}
             manifest["files"].sort(key=lambda item: (item["role"], item["path"]))
             blob = json.dumps(manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
             folder = os.path.join(store, hashlib.sha256(blob).hexdigest())
@@ -1220,15 +1795,173 @@ class TestCustomTracks(SoloTestCase):
             os.makedirs(os.path.join(folder, "metadata"))
             with open(os.path.join(folder, "metadata", "race.json"), "wb") as handle:
                 handle.write(settings)
+            with open(os.path.join(folder, "metadata", "xdelta-source.json"), "wb") as handle:
+                handle.write(patch_source)
             if descriptor is second:
                 second_settings = os.path.join(folder, "metadata", "race.json")
         shutil.rmtree(os.path.join(self.assets, "tracks", "fixture-loop"))
         self.assertEqual([t["revision"] for t in self.tracks()], ["2.1.0", "2.2.0"])
+        events, code = self.call("save-room-yaml", "--assets", self.assets, "--name", "Fixture",
+                                 "--track", first["id"], "--guarantee", first["id"])
+        self.assertEqual(code, 0, events)
+        room_yaml = ctr_solo.read_player_yaml(last(events)["yaml_path"])
+        self.assertEqual(room_yaml["name"], "Fixture")
+        self.assertEqual(room_yaml[GAME]["required_entries"], ["fixture-loop"])
+        entry, = room_yaml[GAME]["custom_tracks"]
+        self.assertEqual((entry["track_key"], entry["revision"]), ("fixture-loop", "2.1.0"))
+        self.assertNotIn("content_id", entry)
+        self.assertEqual(entry["locator"], {"kind": "xdelta", "patch_sha256": "a" * 64,
+                                            "bigfile_index": 57, "source_url": "https://example.org/track"})
         for damaged in (b'{"laps":4}', b'bad'):
             with self.subTest(damaged=damaged):
                 with open(second_settings, "wb") as handle:
                     handle.write(damaged)
                 self.assertEqual([t["revision"] for t in self.tracks()], ["2.1.0"])
+
+    def _store_build(self, descriptor: dict, folder: str, presentation: tuple) -> str:
+        """Move the made-up files of `descriptor` from assets/tracks/<folder>
+        into a shared store package with one presentation file (its metadata
+        path and JSON), as the client's installers write it. The folder."""
+        source = os.path.join(self.assets, "tracks", folder, "original")
+        files = []
+        for pin in descriptor["files"]:
+            data = next(data for n in os.listdir(source) if n.lower().endswith("." + pin["role"])
+                        for data in [open(os.path.join(source, n), "rb").read()]
+                        if hashlib.sha256(data).hexdigest() == pin["sha256"])
+            files.append(("track." + pin["role"], data, pin))
+        path, meta = presentation
+        meta_blob = json.dumps(meta).encode()
+        manifest = {"schema_version": 1, "package_uuid": descriptor["uuid"], "version": descriptor["revision"],
+                    "title": descriptor["display_name"], "compatibility": {"native_contract": 1, "apworld_contract": 1},
+                    "files": [{"role": pin["role"], "path": "original/" + name, "sha256": pin["sha256"], "bytes": pin["bytes"]}
+                              for name, _, pin in files]
+                    + [{"role": "presentation", "path": path, "sha256": hashlib.sha256(meta_blob).hexdigest(),
+                        "bytes": len(meta_blob)}]}
+        manifest["files"].sort(key=lambda item: (item["role"], item["path"]))
+        blob = json.dumps(manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        package = os.path.join(self.assets, "tracks", "packages", hashlib.sha256(blob).hexdigest())
+        os.makedirs(os.path.join(package, "original"))
+        os.makedirs(os.path.join(package, os.path.dirname(path)), exist_ok=True)
+        with open(os.path.join(package, "manifest.json"), "wb") as handle:
+            handle.write(blob)
+        for name, data, _ in files:
+            with open(os.path.join(package, "original", name), "wb") as handle:
+                handle.write(data)
+        with open(os.path.join(package, path), "wb") as handle:
+            handle.write(meta_blob)
+        shutil.rmtree(os.path.join(self.assets, "tracks", folder))
+        return package
+
+    def test_two_builds_of_one_version_are_both_listed_and_picked_by_build(self):
+        """PS2: a Saphi download and an xdelta patch import of one track, same
+        track key and version, other files. Play Solo lists both, each row id
+        names its build, Save YAML writes the exact files of the build picked,
+        and picking both is refused with a plain message."""
+        patch_sha = "52a420e582fc44786210ae65817d7105c7d881c2f0b4387cebde2dce86064526"
+        saphi = self.install("big-forest", "1.0.0", "Big Forest", folder="bf-saphi", write_descriptor=False)
+        patch = self.install("big-forest", "1.0.0", "Big Forest", folder="bf-patch", write_descriptor=False)
+        patch["uuid"] = "7e10f11a-90d2-5669-9df7-e3241123e1ec"
+        patch["locator"] = {"kind": "xdelta", "patch_sha256": patch_sha, "bigfile_index": 73}
+        self._store_build(saphi, "bf-saphi", ("metadata/saphi-source.json", {
+            "schema_version": 1, "provider": "projectsaphi", "track_id": 49, "lev_media_id": 454,
+            "vrm_media_id": 455, "version": "1.0.0", "author": "A", "author_id": 12}))
+        self._store_build(patch, "bf-patch", ("metadata/xdelta-source.json", {
+            "schema_version": 1, "provider": "xdelta", "patch_sha256": patch_sha, "bigfile_index": 73,
+            "track_key": "big-forest"}))
+        tag = lambda d: {f["role"]: f["sha256"] for f in d["files"]}["lev"][:16] + \
+            {f["role"]: f["sha256"] for f in d["files"]}["vrm"][:16]
+        # As the client writes them: the first build under the plain name,
+        # the second under its build name.
+        with open(os.path.join(self.descriptors, "big-forest__1.0.0.json"), "w", encoding="utf-8") as handle:
+            json.dump(saphi, handle)
+        build_name = f"big-forest__1.0.0@{tag(patch)}.json"
+        with open(os.path.join(self.descriptors, build_name), "w", encoding="utf-8") as handle:
+            json.dump(patch, handle)
+        rows = {row["build"]: row for row in self.tracks() if row.get("content_id") == "big-forest"}
+        self.assertEqual(set(rows), {tag(saphi), tag(patch)})
+        self.assertEqual(rows[tag(saphi)]["id"], f"package/big-forest/1.0.0@{tag(saphi)}")
+        self.assertEqual(rows[tag(patch)]["id"], f"package/big-forest/1.0.0@{tag(patch)}")
+        self.assertEqual(rows[tag(saphi)]["origin"], {"kind": "saphi"})
+        self.assertEqual(rows[tag(patch)]["origin"], {"kind": "patch", "patch_sha256": patch_sha})
+        for picked, other in ((patch, saphi), (saphi, patch)):
+            with self.subTest(picked=tag(picked)):
+                events, code = self.call("save-room-yaml", "--assets", self.assets, "--name", "Builds",
+                                         "--track", rows[tag(picked)]["id"])
+                self.assertEqual(code, 0, events)
+                entry, = ctr_solo.read_player_yaml(last(events)["yaml_path"])[GAME]["custom_tracks"]
+                self.assertEqual(entry["files"], picked["files"])
+                self.assertNotEqual(entry["files"], other["files"])
+                self.assertEqual("locator" in entry, picked is patch)
+                if picked is patch:  # the importer records no source_url: none is written
+                    self.assertEqual(entry["locator"], {"kind": "xdelta", "patch_sha256": patch_sha, "bigfile_index": 73})
+        events, code = self.call("save-room-yaml", "--assets", self.assets, "--track", rows[tag(saphi)]["id"],
+                                 "--track", rows[tag(patch)]["id"])
+        self.assertEqual(code, 2, events)
+        self.assertIn("Pick one copy of Big Forest", last(events)["message"])
+        # A YAML that lists one build starts with that build picked, not the other.
+        source = write_yaml(self.work, "saphi.yaml", "name: Solo\ngame: " + GAME + "\n" + GAME + ":\n  custom_tracks:\n    - "
+                            + json.dumps(saphi) + "\n")
+        events, code = self.call("tracks", "--assets", self.assets, "--yaml", source)
+        self.assertEqual(code, 0, events)
+        starts = {row["build"]: row["start"] for row in last(events)["tracks"] if row.get("content_id") == "big-forest"}
+        self.assertEqual(starts, {tag(saphi): ctr_solo.PICK_POOL, tag(patch): 0})
+        # On the page the player switches that YAML from the Saphi build to the
+        # patch build: the YAML then lists the patch build only.
+        paths = ctr_solo.Paths(os.path.join(self.client, "solo-runtime"), self.solo,
+                               os.path.join(self.client, "ctr.apworld"), REPO)
+        doc = {GAME: {"custom_tracks": [saphi], "required_entries": ["big-forest"]}}
+        result = ctr_solo.apply_tracks(paths, doc, self.assets, [rows[tag(patch)]["id"]], [rows[tag(patch)]["id"]],
+                                       page=True)
+        entry, = result[GAME]["custom_tracks"]
+        self.assertEqual(entry["files"], patch["files"])
+        self.assertEqual(result[GAME]["required_entries"], ["big-forest"])
+        # Without the page (or with the YAML's build still picked) the conflict is still refused.
+        with self.assertRaises(ctr_solo.SoloError):
+            ctr_solo.apply_tracks(paths, doc, self.assets, [rows[tag(patch)]["id"]], [], page=False)
+        # Two builds whose tags collide cannot be told apart: one row stays.
+        from unittest.mock import patch as mock_patch
+        with mock_patch.object(ctr_solo, "_build_tag", return_value="0" * 32):
+            listed = [row for row in ctr_solo.installed_tracks(paths, self.assets) if row["content_id"] == "big-forest"]
+        self.assertEqual(len(listed), 1)
+
+    def test_a_newer_cut_of_one_package_is_one_row(self):
+        """PS2: two cuts of one package (one uuid and version, other files),
+        the older still installed and named by an old room: Play Solo lists
+        the newest install only, as the client's store scan folds them."""
+        meta = ("metadata/xdelta-source.json", {"schema_version": 1, "provider": "xdelta", "patch_sha256": "b" * 64,
+                                                 "bigfile_index": 5, "track_key": "cut-track"})
+        old = self.install("cut-track", "1.0.0", "Cut Track", folder="cut-old", write_descriptor=False)
+        new = self.install("cut-track", "1.0.0", "Cut Track", folder="cut-new", write_descriptor=False)
+        new["uuid"] = old["uuid"]
+        old_folder = self._store_build(old, "cut-old", meta)
+        self._store_build(new, "cut-new", meta)
+        os.utime(os.path.join(old_folder, "manifest.json"), (1_000_000, 1_000_000))
+        rooms = os.path.join(self.solo, "rooms", "old-room")
+        os.makedirs(rooms)
+        with open(os.path.join(rooms, "room.json"), "w", encoding="utf-8") as handle:
+            json.dump({"custom_tracks": [old]}, handle)
+        with open(os.path.join(self.descriptors, "cut-track__1.0.0.json"), "w", encoding="utf-8") as handle:
+            json.dump(new, handle)
+        rows = [row for row in self.tracks() if row.get("content_id") == "cut-track"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["id"], new["id"])
+        self.assertEqual(rows[0]["build"], {f["role"]: f["sha256"] for f in new["files"]}["lev"][:16]
+                         + {f["role"]: f["sha256"] for f in new["files"]}["vrm"][:16])
+
+    def test_one_build_keeps_its_plain_row_id(self):
+        """PS2: with one build installed the row id stays the descriptor id;
+        the build tag and origin are reported all the same."""
+        track = self.install("solo-build", "1.0", "Solo Build")
+        row, = [row for row in self.tracks() if row.get("content_id") == "solo-build"]
+        self.assertEqual(row["id"], track["id"])
+        self.assertEqual(row["origin"], {"kind": "local"})
+        self.assertEqual(len(row["build"]), 32)
+
+    def test_room_yaml_refuses_a_track_without_a_public_source(self):
+        track = self.install("private-track", "1.0", "Private Track")
+        events, code = self.call("save-room-yaml", "--assets", self.assets, "--track", track["id"])
+        self.assertEqual(code, 2, events)
+        self.assertIn("Private Track has no known public source", last(events)["message"])
 
     def test_shared_manifest_admission_fixture(self):
         for case, manifest, _, pin in manifest_cases():
@@ -1294,13 +2027,15 @@ class TestCustomTracks(SoloTestCase):
         self.assertEqual(section["required_entries"], ["fixture-hill"])
         self.assertEqual(section["death_link"], "off")
         self.assertEqual(section["item_box_count"], 0)
-        self.assertEqual(sorted(section), ["custom_tracks", "death_link", "death_link_send", "item_box_count", "required_entries"])
+        self.assertEqual(sorted(section), ["custom_tracks", "death_link", "death_link_send", "item_box_count", "itemboxsanity", "required_entries", "wumpasanity"])
+        self.assertEqual(section["itemboxsanity"], 0)
+        self.assertEqual(section["wumpasanity"], "off")
         # Its tracks are listed afterwards even without the descriptor files.
         shutil.rmtree(self.descriptors)
         self.assertEqual(sorted(t["source"] for t in self.tracks()), ["room", "room"])
 
     def test_every_start_takes_one_and_two_tracks_and_a_guaranteed_pad(self):
-        """Probe matrix of round 2 decision 5: the three presets and two
+        """Probe matrix of round 2 decision 5: the four presets and two
         imported YAMLs (with and without their own content), seeds 1 and 2."""
         import yaml
         loop = self.install("fixture-loop", "2.1", "Fixture Loop")
@@ -1309,7 +2044,7 @@ class TestCustomTracks(SoloTestCase):
             {"name": "Imported", "game": GAME, GAME: dict(oxide_goal="any_percent", death_link="off",
                                                           itemsanity=True, accessibility="full")}))
         planned = self.yaml_with_content("planned.yaml")
-        starts = [self.preset(n) for n in ("quick.yaml", "standard.yaml", "full_adventure.yaml")] + [plain, planned]
+        starts = [self.preset(n) for n in ("quick.yaml", "standard.yaml", "full_adventure.yaml", "trophy_hunt.yaml")] + [plain, planned]
         picks = (([loop], []), ([loop], [loop]), ([loop, hill], [hill]), ([loop, hill], [loop, hill]))
         for source in starts:
             for picked, guaranteed in picks:
@@ -1412,8 +2147,8 @@ class TestRefusals(SoloTestCase):
     def test_other_game(self):
         self.check("name: A\ngame: A Link to the Past\nA Link to the Past: {}\n", "game")
 
-    def test_two_players(self):
-        self.check("name: A\ngame: Crash Team Racing\n---\nname: B\ngame: Crash Team Racing\n", "players")
+    def test_duplicate_player_names(self):
+        self.check("name: A\ngame: Crash Team Racing\n---\nname: a\ngame: Crash Team Racing\n", "players")
 
     def test_an_empty_extra_document(self):
         self.check("name: A\ngame: Crash Team Racing\n---\n", "players")
@@ -1483,15 +2218,105 @@ class TestIsolation(SoloTestCase):
 
 
 class TestServe(SoloTestCase):
+    def test_goal_releases_to_unloaded_player_after_restart(self):
+        import asyncio
+        import websockets
+        with open(self.preset("quick.yaml"), encoding="utf-8") as handle:
+            import yaml
+            template = yaml.safe_load(handle)
+        source = os.path.join(self.work, "two.yaml")
+        with open(source, "w", encoding="utf-8") as handle:
+            yaml.safe_dump_all([dict(template, name=n) for n in ("Dingodile", "Nash")], handle)
+        events, code = self.call("generate", "--yaml", source, "--seed", "1234")
+        self.assertEqual(code, 0, events)
+        room = last(events)
+        base = free_ports(2)
+
+        async def finish(ready, expect_delivery):
+            async with websockets.connect(f"ws://127.0.0.1:{ready['port']}") as ws:
+                await ws.recv()
+                await ws.send(json.dumps([{"cmd": "Connect", "game": GAME, "name": ready["slot"],
+                                           "password": "", "uuid": "test", "items_handling": 7, "tags": [],
+                                           "version": {"major": 0, "minor": 6, "build": 7, "class": "Version"},
+                                           "slot_data": False}]))
+                connected = delivered = False
+                while not (connected and (delivered or not expect_delivery)):
+                    for msg in json.loads(await asyncio.wait_for(ws.recv(), 10)):
+                        connected |= msg["cmd"] == "Connected"
+                        if msg["cmd"] == "ReceivedItems":
+                            delivered |= any(item["player"] == 1 for item in msg["items"])
+                await ws.send(json.dumps([{"cmd": "StatusUpdate", "status": 30}]))
+                while True:
+                    if any(m.get("type") == "Goal" for m in json.loads(await asyncio.wait_for(ws.recv(), 10))):
+                        return
+
+        for index, name in enumerate(("Dingodile", "Nash")):
+            proc, ready = self.start(room["room_id"], base, base + 1, player=name)
+            try:
+                self.assertEqual(ready["event"], "ready", ready)
+                asyncio.run(finish(ready, expect_delivery=bool(index)))
+                proc.kill()
+                proc.wait(10)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+            listed = last(self.call("list")[0])["rooms"][0]
+            self.assertEqual([s["goal"] for s in listed["slots"]], [True, bool(index)])
+            self.assertEqual(listed["done"], bool(index))
+            self.assertEqual(listed["slots"][index]["checks_done"], listed["slots"][index]["locations_total"])
+
+    def test_named_self_multiworld(self):
+        names = ["Coco", "Polar", "Pura", "Crash"]
+        path = os.path.join(self.work, "players.json")
+        ctr_solo.write_json_atomic(path, [{"name": n, "yaml": self.preset("quick.yaml")} for n in names])
+        events, code = self.call("generate", "--players-file", path, "--seed", "1234")
+        self.assertEqual(code, 0, events)
+        room = last(events)
+        self.assertEqual([s["name"] for s in room["slots"]], names)
+        self.assertEqual([s["slot_id"] for s in room["slots"]], [1, 2, 3, 4])
+        source = os.path.join(self.solo, "rooms", room["room_id"], room["room_file"])
+        events, code = run(self.client, "import-room", source, solo=os.path.join(self.work, "other"), home=self.home)
+        self.assertEqual(code, 0, events)
+        self.assertEqual(last(events)["slots"], room["slots"])
+        base = free_ports(2)
+        proc, ready = self.start(room["room_id"], base, base + 1, player="Polar")
+        try:
+            self.assertEqual((ready["slot"], ready["slot_id"], ready["player_count"]), ("Polar", 2, 4))
+            self.assertEqual(ready["slots"], room["slots"])
+            self.check_location(ready)
+            proc.stdin.write("/exit\n")
+            proc.stdin.flush()
+            self.assertEqual(proc.wait(15), 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        listed = last(self.call("list")[0])["rooms"][0]
+        self.assertEqual([p["checks_done"] for p in listed["slots"]], [0, 1, 0, 0])
+        self.assertFalse(listed["done"])
+
+    def test_older_room_has_one_selectable_player(self):
+        room = self.generate_room()
+        path = os.path.join(self.solo, "rooms", room["room_id"], "room.json")
+        meta = ctr_solo.read_json(path)
+        del meta["slots"]
+        ctr_solo.write_json_atomic(path, meta)
+        listed = last(self.call("list")[0])["rooms"][0]
+        self.assertEqual(listed["slots"], [{"name": "Solo", "slot_id": 1,
+                         "locations_total": room["locations_total"], "goal": False, "checks_done": 0}])
+        events, code = self.call("serve", "--room", room["room_id"], "--player", "Missing")
+        self.assertEqual((code, last(events)["kind"]), (2, "player"))
+
     def generate_room(self) -> dict:
         events, code = self.call("generate", "--yaml", self.preset("standard.yaml"), "--name", "Solo")
         self.assertEqual(code, 0, events)
         return last(events)
 
     def start(self, room_id: str, first: int, last_port: int,
-              password: str | None = None) -> tuple[subprocess.Popen, dict]:
-        script = os.path.join(self.client, "solo-runtime", "ctr_solo.py")
+              password: str | None = None, player: str | None = None) -> tuple[subprocess.Popen, dict]:
+        script = os.path.join(self.client, "solo-runtime", "test_entry.py")
         extra = ["--password", password] if password else []
+        if player:
+            extra += ["--player", player]
         proc = subprocess.Popen([sys.executable, "-I", script, "--solo", self.solo, "serve", "--room", room_id,
                                  "--game-pid", str(os.getpid()), "--port-first", str(first),
                                  "--port-last", str(last_port)] + extra,
@@ -1686,7 +2511,7 @@ class TestServe(SoloTestCase):
             proc.wait(10)
         script = os.path.join(self.client, "solo-runtime", "ctr_solo.py")
         no_hook = env(self.home)
-        no_hook.pop("CTR_SOLO_TEST_PORTS")
+        no_hook["CTR_SOLO_TEST_PORTS"] = "1"  # legacy environment hook must have no effect
         out = subprocess.run([sys.executable, "-I", script, "--solo", self.solo, "serve", "--room", room["room_id"],
                               "--port-first", "39000", "--port-last", "39000"],
                              capture_output=True, text=True, timeout=120, env=no_hook)
@@ -1695,7 +2520,7 @@ class TestServe(SoloTestCase):
     def test_simultaneous_starts_serve_once(self):
         room = self.generate_room()
         base = free_ports(6)
-        script = os.path.join(self.client, "solo-runtime", "ctr_solo.py")
+        script = os.path.join(self.client, "solo-runtime", "test_entry.py")
         procs = [subprocess.Popen([sys.executable, "-I", script, "--solo", self.solo, "serve", "--room",
                                    room["room_id"], "--port-first", str(base), "--port-last", str(base + 5)],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -1776,6 +2601,22 @@ class TestServe(SoloTestCase):
 
 
 class TestImportRoom(SoloTestCase):
+    def test_player_limit_and_item_link_groups(self):
+        from NetUtils import NetworkSlot, SlotType
+        slots = {i: NetworkSlot(f"CTR{i}", GAME, SlotType.player) for i in range(1, 5)}
+        data = {"slot_info": slots, "slot_data": {i: {"content_plan": {}} for i in slots}}
+        slots[5] = NetworkSlot("Linked racers", GAME, SlotType.group, (1, 2))
+        self.assertEqual(len(ctr_solo.room_facts(data)["slots"]), 4)
+        slots[5] = NetworkSlot("Too many", GAME, SlotType.player)
+        with self.assertRaises(ctr_solo.SoloError) as raised:
+            ctr_solo.room_facts(data)
+        self.assertEqual(raised.exception.kind, "players")
+        del slots[5]
+        slots[2] = NetworkSlot("Other game", "Other", SlotType.player)
+        with self.assertRaises(ctr_solo.SoloError) as raised:
+            ctr_solo.room_facts(data)
+        self.assertEqual(raised.exception.kind, "game")
+
     def test_a_room_without_a_content_plan_is_refused(self):
         import pickle
         import zipfile

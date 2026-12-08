@@ -78,7 +78,9 @@ EXPECTED_GROUPS = {
     "Stats": set(STAT_ITEMS),
     "CTR Letters": set(),  # membership: test_ctr_letters_is_every_letter_item
     "Filler": {"Wumpa Fruit", "Small Wumpa Bundle", "Big Wumpa Bundle",
-               "Reserve Top-Up"},
+               "Reserve Top-Up", "Joe Mama"},
+    # Character looks (JL2): one filler item per look.
+    "Character Looks": {"Joe Mama"},
     "Ignore Ground Types": {"Ignore Grass", "Ignore Dirt", "Ignore Snow",
                             "Ignore Water", "Ignore Ice", "Ignore Sand"},
     **{f"{racer} Stats": {f"{chain} ({racer})" for chain in CHAINS}
@@ -99,15 +101,16 @@ class TestItemGroups(CTRTestBase):
 
     def test_ctr_letters_is_every_letter_item(self) -> None:
         """Retail, trial, custom slot, Cortex Vortex and named-track letters:
-        every item named "Letter <C|T|R> (<track>)", and nothing else."""
+        every item named "Letter <glyph> (<track>)", and nothing else."""
         letters = {name for name in self.world.item_name_to_id
-                   if re.fullmatch(r"Letter [CTR] \(.+\)", name)}
-        self.assertEqual(len(letters), 711)
+                   if re.fullmatch(r"Letter [A-Z0-9] \(.+\)", name)}
+        self.assertEqual(len(letters), 720 + 89 * 2)
         self.assertEqual(set(self.world.item_name_groups["CTR Letters"]),
                          letters)
         for sample in ("Letter C (Crash Cove)", "Letter R (Tizi Challenge)",
                        "Letter T (Custom Track 1)",
-                       "Letter C (Cortex Vortex)", "Letter T (Acid Lake)"):
+                       "Letter C (Cortex Vortex)", "Letter T (Acid Lake)",
+                       "Letter N (Inferno Island)", "Letter K (Inferno Island)"):
             self.assertIn(sample, letters)
 
     def test_group_sizes(self) -> None:

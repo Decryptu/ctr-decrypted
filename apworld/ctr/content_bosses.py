@@ -79,7 +79,7 @@ unchanged. The encounter's own requirement:
     terms when `oxide_goal` is `any_percent` (the 2026-09-03 contract);
   * N. Oxide's Final Challenge: `oxide:final`, the companion terms when Oxide
     is the goal, and the relic term of `oxide_final_challenge_unlock` and its
-    count (lowered to 18 in a one-tier mode and then to the base supply of the
+    count (0 asks no relic term; lowered to 18 in a one-tier mode and then to the base supply of the
     tiers it names, the 2026-09-18 and 2026-10-01 rulings, with the same
     notices).
 
@@ -192,6 +192,17 @@ def entry_id(garage, index=0):
     return f"entry/boss:{garage}/{index}"
 
 
+def garages_off_goal_as_disabled(options):
+    """A6-48 (ruling of 2026-11-20: "Treat as disabled when garages off").
+    With `boss_garages` off the garages are empty, so `oxide_goal: none`
+    (optional N. Oxide) has no races to keep and reads as `disabled`. The
+    option value itself changes, before anything reads it, so the seed is the
+    `disabled` seed byte for byte. With garages on, `none` is unchanged. No
+    notice: the result is what the player asked for."""
+    if not options.boss_garages.value and options.oxide_goal.value == GOAL_NONE:
+        options.oxide_goal.value = GOAL_DISABLED
+
+
 def settings(world):
     """The plan's `bosses` record from the boss and goal options, or None with
     `boss_garages` off. Takes no draw. The Final Challenge count is lowered to
@@ -252,8 +263,8 @@ def check_settings(record):
         error("bosses.repeats must be false: boss encounters never repeat.")
     if type(unlock) is not int or not 0 <= unlock <= UNLOCK_TOTAL:
         error("bosses.oxide_final_unlock must be 0 to 4.")
-    if type(count) is not int or not 1 <= count <= (54 if unlock == UNLOCK_TOTAL else SINGLE_TIER_MAX):
-        error("bosses.oxide_final_count must be 1 to 18, or to 54 with total_relics.")
+    if type(count) is not int or not 0 <= count <= (54 if unlock == UNLOCK_TOTAL else SINGLE_TIER_MAX):
+        error("bosses.oxide_final_count must be 0 to 18, or to 54 with total_relics (0 asks no relic).")
     if not isinstance(record["cups"], list) or len(record["cups"]) > 4 or \
             any(type(g) is not int or not 0 <= g < 4 for g in record["cups"]) or record["cups"] != sorted(set(record["cups"])):
         error("bosses.cups must list distinct ordinary garages 0 to 3 in order.")
@@ -289,14 +300,16 @@ def resolve_relic_count(world, record, rows):
     each with its notice. Refuses a mode whose tiers hold no relic."""
     if record is None or record["oxide_goal"] == GOAL_DISABLED:
         return
-    from .forced_options import _warn
-    from .notices import slot_label
+    from .notices import adjusted
     unlock, count = record["oxide_final_unlock"], record["oxide_final_count"]
+    asked, reasons = count, []
     if unlock != UNLOCK_TOTAL and count > SINGLE_TIER_MAX:
-        _warn(world, "content_bosses_relic_mode",
-              f"CTR ({slot_label(world)}): Oxide's Final Challenge Relic Count lowered from {count} to 18, "
-              "the most a one-tier mode allows.")
+        reasons.append(f"a one-tier mode allows at most {SINGLE_TIER_MAX}")
         count = SINGLE_TIER_MAX
+    if count == 0:
+        # A count of 0 asks no relic (2026-11-14), so no relic need exist, so no relic need exist.
+        # The count stays 0 and the pool is untouched.
+        return
     ceiling = _ceilings(rows)
     tiers = [ceiling.get(RELIC_ITEMS[t], 0) for t in _named_tiers(unlock)]
     supply = sum(tiers) if unlock == UNLOCK_TOTAL else max(tiers)
@@ -304,18 +317,23 @@ def resolve_relic_count(world, record, rows):
         error("oxide_final_challenge_unlock names relic tiers with no base relic in item_pool.base.relics, so "
               "N. Oxide's Final Challenge could never open. Add relics or choose another mode.")
     if count > supply:
-        _warn(world, "content_bosses_relic_supply",
-              f"CTR ({slot_label(world)}): Oxide's Final Challenge Relic Count lowered from {count} to {supply}, "
-              "the base relics its mode can count.")
+        reasons.append(f"its mode can count {supply} base relics")
         count = supply
+    if reasons:
+        # One line for the option, however many steps lowered it.
+        adjusted(world, "content_bosses_relic_count",
+                 f"Oxide's Final Challenge Relic Count: lowered from {asked} to {count}, because "
+                 + " and ".join(reasons) + ".")
     record["oxide_final_count"] = count
 
 
 def relic_term(record, rows):
     """The Final Challenge's relic predicate on the plan's base supply,
     refusing a count above what its tiers hold (`resolve_relic_count` lowers
-    a generated count first)."""
+    a generated count first). A count of 0 asks no relic: None, no term."""
     unlock, count = record["oxide_final_unlock"], record["oxide_final_count"]
+    if count == 0:
+        return None
     ceiling = _ceilings(rows)
     tiers = [ceiling.get(RELIC_ITEMS[t], 0) for t in _named_tiers(unlock)]
     if not 1 <= count <= (sum(tiers) if unlock == UNLOCK_TOTAL else max(tiers)):
@@ -685,9 +703,11 @@ def build(record, venues, final_track, rows, gem_term, capability, track_records
                 requirements.append(dict(id=rid, predicate=_all(companions)))
         else:
             rid = "oxide:final"
+            relic = relic_term(record, rows)
             terms = (list(companions) if record["oxide_goal"] in (GOAL_ANY, GOAL_FINAL) else []) \
-                + [relic_term(record, rows)]
-            requirements.append(dict(id=rid, predicate=_all(terms)))
+                + ([relic] if relic is not None else [])
+            # Count 0 and no companion arm: nothing to ask, the door is free.
+            requirements.append(dict(id=rid, predicate=_all(terms) if terms else dict(FREE_GARAGE)))
         opponent_record = opponent_entry(*(opponents[g] if opponents else (opponent, None)))
         cup = g < OXIDE_GARAGE and g in cups
         if cup:
@@ -827,6 +847,8 @@ def install(world, plan, menu, predicate_term, with_boost, oxide_event=None):
     checks = {c["location"]: c for c in plan["checks"]}
     record = plan["bosses"]
     goal_code = goal_location(record)
+    from . import tizi_madness
+    mask_gates = tizi_madness.MaskGates(plan)
     for enc in plan["encounters"]:
         region = Region(enc["entry_id"], player, mw)
         mw.regions.append(region)
@@ -834,11 +856,19 @@ def install(world, plan, menu, predicate_term, with_boost, oxide_event=None):
                  predicate_term(world, req[enc["requirement_id"]])]
         if oxide_event and enc["completion_location"] == goal_code:
             gates.append(logic_terms.EventTerm(oxide_event, player, lambda: income_term(world)))
+        # A4-96: a boss race on Tizi Madness needs the Mask with Itemsanity on.
+        # A boss cup with a Tizi Madness leg asks for it on the cup's own check
+        # below and on its leg routes (content_plan), not on the way in.
+        if mask_gates.region(enc["entry_id"]):
+            gates.append(tizi_madness.mask_term(world))
         logic_terms.set_term(menu.connect(region, enc["id"]), logic_terms.all_of(*gates))
         code = enc["completion_location"]
         check = checks[code]
         location = Location(player, LOCATION_BY_CODE[code], code, region)
-        term = with_boost(None, check) or logic_terms.TRUE
+        term = with_boost(None, check)
+        if mask_gates.cup(enc["entry_id"]):
+            term = tizi_madness.mask_term(world) if term is None else logic_terms.And(term, tizi_madness.mask_term(world))
+        term = term or logic_terms.TRUE
         logic_terms.set_term(location, term)
         if code == goal_code:
             location.progress_type = LocationProgressType.EXCLUDED
@@ -1048,12 +1078,21 @@ def _draw_racers(world, record, pools):
     be = _be()
     o = world.options
     regions = [row[1] for row in boss_track_shuffle.GARAGES]
+    # Use the already-filtered per-garage pools, including inherited-attack
+    # certification and boss-cup exceptions. Reporting takes no random draw.
+    home_advice = ""
+    if home_paired(record):
+        fitting = [name for name in be.opponent_pool(o) if any(name in pool for pool in pools)]
+        home_advice = (" With boss_track_assignment: character_home_track, a racer only fits a track garage"
+                       " when their home track is allowed by boss_track_pool and retail_tracks"
+                       " and supports that garage's attack. An empty boss_track_pool means all eligible tracks."
+                       " Boss cup garages use their cup legs instead."
+                       " Racers that fit at least one of the four garages: " + (", ".join(fitting) or "none")
+                       + ". Allow more matching home tracks or racers, or set boss_track_assignment: independent_track.")
     for g in range(4):
         if not pools[g]:
             error(f"boss_opponent_shuffle has no racer left for {regions[g]} in boss_character_pool"
-                  + (" whose home track is in the boss track pool. Allow more racers or "
-                                                "tracks, or set boss_track_assignment: independent_track."
-                                                if home_paired(record) else "."))
+                  + "." + home_advice)
     lists = [list(pools[g]) for g in range(4)]
     with_final = _with_final(record)
     if with_final:
@@ -1065,7 +1104,7 @@ def _draw_racers(world, record, pools):
         error("boss_opponent_shuffle cannot give the "
               + ("four boss garages and N. Oxide's garage five" if with_final else "four boss garages four")
               + " different racers from the allowed pool (" + ", ".join(be.opponent_pool(o))
-              + f"). Bosses never repeat, so allow at least {len(lists)} racers that fit.")
+              + f"). Bosses never repeat, so allow at least {len(lists)} racers that fit." + home_advice)
     return {g: picked[g] for g in range(4)}, (picked[4] if with_final else be.OXIDE_NAME)
 
 

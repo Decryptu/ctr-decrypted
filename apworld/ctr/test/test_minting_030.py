@@ -20,12 +20,13 @@ from ..crystal_checks import CRYSTAL_ARENAS
 from ..item_boxes import BOX_TRACKS
 from ..Locations import CTR_LOCATION_CLASSES
 from ..minted_items_030 import ITEM_DATA, MINTED_TRAP_KEYS
+from .. import destinations
 from .. import named_tracks as nt
 
 L = ctrAPWorld.location_name_to_id
 I = ctrAPWorld.item_name_to_id
-REGISTRY_COMMIT = "9f61917477b48c59d97862a1ef602239d41533d0"
-REGISTRY_DIGEST = "0ced7b087966941aafdf451244cf4206d6b51238193a85031e1828206ae20ae0"
+REGISTRY_COMMIT = "0dc6e844f67c3002a559de55c7e38ebf10ea1fda"
+REGISTRY_DIGEST = "afa520c9795d8ab694ddbf4952a94ad9702098f11d34e8ac0ff2be2193dca27c"
 NEW_CLASSES = ("named_track", "cup_win", "cup_sweep", "cup_leg_victory", "lap_completion",
                "crystalsanity", "custom_relic", "custom_track_race_v2", "custom_wumpa",
                "custom_item_boxes", "wumpa_shop")
@@ -33,11 +34,14 @@ NEW_CLASSES = ("named_track", "cup_win", "cup_sweep", "cup_leg_victory", "lap_co
 
 class TestFixedFamilies(unittest.TestCase):
     def test_cup_checks(self):
-        self.assertEqual(len(CUP_NAMES), 41)
+        self.assertEqual(len(CUP_NAMES), 44)
         self.assertEqual(CUP_NAMES[0], "Patries Cup")
         self.assertEqual(CUP_NAMES[26], "Sphere Cup")
         self.assertEqual(CUP_NAMES[36:], ("Dex Cup", "Hiru Cup", "Spark Cup",
-                                        "Sido Cup", "DM3 Productions Cup"))
+                                        "Sido Cup", "DM3 Productions Cup",
+                                        "Boxic Cup", "Lolothesamurai Cup", "PanchoPew Cup"))
+        self.assertEqual([L[f"{n}: Win"] for n in CUP_NAMES[41:]], [35027114, 35027115, 35027116])
+        self.assertEqual([L[f"{n}: Win All Legs"] for n in CUP_NAMES[41:]], [35027314, 35027315, 35027316])
         for i, cup in enumerate(CUP_NAMES):
             # Index 27 and up use the growth ranges; 35027027 is Cortex Vortex's leg.
             win = 35027000 + i if i < 27 else 35027100 + i - 27
@@ -61,7 +65,8 @@ class TestFixedFamilies(unittest.TestCase):
         for index, name in enumerate(CUP_NAMES[23:27], 23):
             self.assertEqual(L[f"{name}: Win"], 35027000 + index)
             self.assertEqual(L[f"{name}: Win All Legs"], 35027200 + index)
-        self.assertEqual(len(CUP_DRAW_INDICES), 36)
+        # A4-71 appends three track author names and retires none: 39 drawable.
+        self.assertEqual(len(CUP_DRAW_INDICES), 39)
         self.assertFalse({CUP_NAMES.index(name) for name in CUP_NAMES_RETIRED}
                          & set(CUP_DRAW_INDICES))
         self.assertEqual(CUP_NAMES.index("Dex Cup"), 36)
@@ -122,10 +127,11 @@ class TestReservedNotMinted(unittest.TestCase):
         (35019000, 35019191, "race v2 codes of slots 1..32, never used"),
         # The nine alpha3 tester cup names (A3-42) took 35027100 to 35027108
         # and 35027300 to 35027308, and Dex Cup (A4-16) took 35027109 and
-        # 35027309. A4-16c took 35027110..35027113 and 35027310..35027313.
+        # 35027309. A4-16c took 35027110..35027113 and 35027310..35027313,
+        # A4-71 35027114..35027116 and 35027314..35027316.
         # The rest of both growth ranges stays reserved.
-        (35027114, 35027199, "later cup names, Win"),
-        (35027314, 35027399, "later cup names, Win All Legs"),
+        (35027117, 35027199, "later cup names, Win"),
+        (35027317, 35027399, "later cup names, Win All Legs"),
         (35028503, 35028519, "arcade completion expansion"),
         (35028580, 35028599, "arcade crystal expansion"),
         (35028625, 35028639, "Wumpa Shop expansion, N. Sanity Beach"),
@@ -147,9 +153,11 @@ class TestReservedNotMinted(unittest.TestCase):
         for track in nt.NAMED_TRACKS:
             base = nt.NAMED_LOCATION_BASE + nt.LOCATION_BUDGET * track.block_index
             used = {code - base for _n, code in nt.track_locations(track)}
-            self.assertEqual(used, set(range(0, 17)) | set(range(20, 70)))
+            self.assertEqual(used, set(range(0, 17)) | set(range(20, 70)) | {151, 154})
+            self.assertEqual(L[f"{track.ap_name}: Letter K"], base + 151)
+            self.assertEqual(L[f"{track.ap_name}: Letter N"], base + 154)
         self.assertEqual([(lo, hi) for lo, hi, _l in nt.RESERVED_LOCATION_OFFSETS],
-                         [(17, 19), (70, 119), (120, 140), (141, 199)])
+                         [(17, 19), (70, 119), (120, 140), (141, 150), (152, 153), (155, 176), (177, 199)])
 
     def test_arcade_names_belong_to_the_separate_259_mint(self):
         for a,arena in enumerate(("Parking Lot", "The North Bowl", "Lab Basement")):
@@ -201,12 +209,12 @@ class TestNamedBatch(unittest.TestCase):
         self.assertEqual(doc["registry"], {"repository": "https://github.com/dowlle/ctr-track-registry",
                                            "commit": REGISTRY_COMMIT, "digest": REGISTRY_DIGEST})
         blocks = [row["block_index"] for row in doc["tracks"]]
-        self.assertEqual(blocks, sorted(set(range(89)) - {14, 16, 68}))
+        self.assertEqual(blocks, sorted(set(range(92)) - {14, 16, 68}))
         keys = {row["track_key"] for row in doc["tracks"]}
         # 14 and 68 are `reserved` (hubs, no race mode confirmed); 16 is
         # `builtin` (the hard-coded Cortex Vortex block).
         self.assertFalse(keys & {"christmas-hub", "st-patricks-day-hub-world", "cortex-vortex"})
-        self.assertEqual(len(nt.NAMED_TRACKS), 86)
+        self.assertEqual(len(nt.NAMED_TRACKS), 89)
 
     def test_offset_layout_of_the_0_3_0_step(self):
         self.assertEqual(L["Baby T Park: Cup Leg Victory"], nt.location_code(8, "cup_leg_victory"))
@@ -240,14 +248,40 @@ class TestThirdPassLrg2Blocks(unittest.TestCase):
                 self.assertEqual(L[f"{name}: Item Box 15"], first_location + 34)
                 self.assertEqual([I[f"Letter {c} ({name})"] for c in "CTR"],
                                  [first_letter, first_letter + 1, first_letter + 2])
-                self.assertEqual(sum(1 for n in L if n.startswith(f"{name}: ")), 67)  # 32, plus Item Box 16 to 50 (alpha3 data package)
+                self.assertEqual(sum(1 for n in L if n.startswith(f"{name}: ")), 69 + 128)  # Ordinary pickups own a separate range.
 
     def test_sids_house_key_has_no_dash_before_the_s(self):
         self.assertIn("sids-house", {r.track_key for r in nt.NAMED_TRACKS})
         self.assertNotIn("sid-s-house", {r.track_key for r in nt.NAMED_TRACKS})
 
-    def test_block_89_and_up_are_not_minted(self):
-        self.assertNotIn(89, {r.block_index for r in nt.NAMED_TRACKS})
+
+
+class TestFourthPassGossamersCastle(unittest.TestCase):
+    """The fourth id step (A4-62b, 2026-11-11): block 89, Gossamer's Castle,
+    promoted in the track registry so its box spot file can ship. The registry
+    commit also adds Country Speedway 1.3.1 as a revision of block 17, which only
+    adds its content id. No other name or id changes."""
+
+    def test_block_key_and_names(self):
+        row = {r.block_index: r for r in nt.NAMED_TRACKS}[89]
+        name = "Gossamer's Castle"
+        # The key keeps the registry's title rule, so it equals the catalogue
+        # package content_id that player YAMLs carry.
+        self.assertEqual((row.track_key, row.ap_name), ("gossamer-s-castle", name))
+        self.assertEqual(L[f"{name}: Trophy Race"], 35217800)
+        self.assertEqual(nt.location_code(89, "trophy"), 35217800)
+        self.assertEqual(L[f"{name}: Item Box 15"], 35217834)
+        self.assertEqual([I[f"Letter {c} ({name})"] for c in "CTR"], [35100445, 35100446, 35100447])
+        self.assertEqual(sum(1 for n in L if n.startswith(f"{name}: ")), 69 + 128)
+
+    def test_country_speedway_1_3_1_is_a_revision_of_block_17(self):
+        row = destinations.named_track("country-speedway")
+        self.assertEqual(row.block_index, 17)
+        self.assertIn("9cf03bb8d60c7c675c25bbbc97e269e5cadccb91ab40bfce7072ed7558a045b6", row.revisions)
+
+    def test_sunday_registry_blocks_follow_the_previous_catalogue(self):
+        tail = {r.track_key: r.block_index for r in nt.NAMED_TRACKS if r.block_index >= 90}
+        self.assertEqual(tail, {"nina-s-nightmare": 90, "acropolis": 91})
 
 
 class TestMintedItems(unittest.TestCase):
@@ -265,6 +299,7 @@ class TestMintedItems(unittest.TestCase):
             ("Limp Mode", 35010212, "trap"),
             ("Stuck Steering", 35010213, "trap"),
             ("Wumpa Leak", 35010214, "trap"),
+            ("Joe Mama", 35010215, "filler"),
         ])
         for row in ITEM_DATA:
             self.assertEqual(I[row["name"]], row["code"])
@@ -326,6 +361,19 @@ class TestBuildScript(unittest.TestCase):
         b, root, commit, _digest = self._repo(tamper=True)
         with self.assertRaises(SystemExit):
             b.build(root, commit)
+
+    def test_cli_refuses_a_pin_without_an_origin_catalogue(self):
+        from unittest.mock import patch
+
+        b, root, commit, _digest = self._repo()
+        outputs = {name: root / name for name in ("OUTPUT", "CREDITS_OUTPUT", "ORIGINS_OUTPUT")}
+        for path in outputs.values():
+            path.write_bytes(b"{}\n")
+        with patch.multiple(b, **outputs):
+            for mode in ([], ["--check"]):
+                with self.subTest(mode=mode), self.assertRaisesRegex(SystemExit, "lacks origins.json"):
+                    b.main(["--registry", str(root), "--commit", commit, *mode])
+        self.assertTrue(all(path.read_bytes() == b"{}\n" for path in outputs.values()))
 
     def test_dropping_a_shipped_block_is_refused(self):
         b, root, commit, _digest = self._repo()

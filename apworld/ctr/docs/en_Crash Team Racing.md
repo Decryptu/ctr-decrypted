@@ -155,8 +155,8 @@ needs four different tracks of its own.
 With `in_pool` the seed may use Cortex Vortex on a warp pad or as a cup race, or
 not at all. With `own_pad` it is sure to get a pad. It takes no other content's
 checks with it. With Progressive Boost on, its finish checks need two Progressive
-Boosts. Standalone races on its own pad are two laps; cup races follow the cup
-lap setting.
+Boosts. On its own pad the Trophy Race and CTR Challenge are two laps and the
+Relic Race is three; cup races follow the cup lap setting.
 
 Outside a seed, Cortex Vortex is on the Arcade and Time Trial custom track
 pages like any installed track. The Mods screen can turn it off there; it
@@ -196,7 +196,7 @@ often as its default:
 ```yaml
 trap_weights:
   first_person: 0
-  icy_road: 10
+  icy_road: 8
 ```
 
 ### Requirement Weights
@@ -237,8 +237,14 @@ random_without_4_keys refuses a rule of 4 Keys.
 
 ### Custom Tracks
 
-`custom_tracks` is a list of track packages. Copy each entry from the track's
-download rather than writing it. The game checks the track's files against the
+New rooms automatically use verified content for the selected custom track edition. This includes missing crate sets and CTR letters where placements are available, and Relic Races where the exact edition has reviewed targets for its lap count.
+Choose the races with Track Modes, and use Lettersanity and Track Origin Letters to choose how letters play. Older YAML keys `track_fill` and `placed_track_letters` are accepted and ignored for new generation, including explicit on and off values. Existing rooms use their original modes, rules, checks and placements.
+The default is off.
+
+`custom_tracks` is a list of track packages. Use **Export YAML** in Options >
+Custom Tracks for one track, or **Save YAML for a room** on the Play Solo >
+Custom Tracks page for your selections. Entries use `track_key`; older YAMLs
+can still use `content_id`. The game checks the track's files against the
 entry when you connect. A custom track joins the pool with the original tracks,
 so a seed with more tracks than pads may leave it out; list its track key in
 `required_entries` to keep it. Cups take custom tracks up to Custom Races Per Cup.

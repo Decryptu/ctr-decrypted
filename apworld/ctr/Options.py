@@ -1,9 +1,9 @@
 from typing import List, Dict, Any
 from dataclasses import dataclass
 from Options import (Choice, OptionError, OptionGroup, OptionDict, OptionList, OptionSet, DefaultOnToggle,
-                     Toggle, NamedRange, Range, PerGameCommonOptions, StartInventoryPool, Visibility)
+                     Toggle, NamedRange, Range, StartInventoryPool, Visibility)
 
-from . import characters, legacy_yaml
+from . import characters, custom_packages, legacy_yaml
 from .content_playthrough import DEFAULT_REQUIREMENT_WEIGHTS
 from .traps import (DEFAULT_TRAP_WEIGHTS, TRAP_WEIGHT_KEYS,
                     validate_trap_weights)
@@ -11,6 +11,7 @@ from .boss_track_shuffle import VENUES as BOSS_VENUE_TRACKS
 from .boss_encounters import (OPPONENT_NAMES as BOSS_GARAGE_OPPONENTS, POOL_NAMES as BOSS_OPPONENT_NAMES,
                               GARAGE_FAMILIES as BOSS_ATTACK_FAMILIES, FAMILIES as OXIDE_ATTACK_FAMILIES)
 from .arena_content import ARENAS, ARCADE
+from .origin_options import NAME_OPTION_TYPES, PerGameCommonOptions
 
 ARENA_NAMES = tuple(ARENAS.values())
 ORIGINAL_ARENA_NAMES = tuple(name for level, name in ARENAS.items() if level not in ARCADE)
@@ -23,7 +24,8 @@ class OxideGoal(Choice):
     - **any_percent** (default): beat N. Oxide's first race.
     - **101_percent**: beat N. Oxide's Final Challenge.
     - **none**: N. Oxide is optional. Both of his races stay in the seed as
-      checks.
+      checks. With Boss Garages off there are no races to keep, so `none`
+      works as `disabled`.
     - **disabled**: N. Oxide's garage stays closed and both of his races leave
       the seed.
 
@@ -75,7 +77,12 @@ class Oxide1Optional(Choice):
     - **optional**: the Final Challenge opens on its own requirements. The
       first race stays a check, and winning the Final Challenge also collects
       it.
-    - **filler**: like optional, and the first race always holds Wumpa Fruit."""
+    - **filler**: like optional, and the first race always holds Wumpa Fruit.
+      So does every check that only the first race can pay: the Hit check of
+      the racer who races there (Nitros Oxide, unless Boss Opponent Shuffle
+      gave his races to another racer) when no garage seats that racer, and
+      the checks of Oxide Station when no other race uses it. The Final
+      Challenge does not count as another race."""
     display_name = "Oxide 1 Optional"
     option_mandatory = 0
     option_optional = 1
@@ -142,17 +149,20 @@ class FinalOxideUnlock(Choice):
 
 
 class FinalOxideRelicCount(NamedRange):
-    """Set how many relics open N. Oxide's Final Challenge, from 1 to 54. The
+    """Set how many relics open N. Oxide's Final Challenge, from 0 to 54. The
     default is 18.
 
     With `total_relics` up to 54 count. Every other choice counts one colour,
-    so a value above 18 counts as 18. `all` means 18 in every mode."""
+    so a value above 18 counts as 18. `all` means 18 in every mode. 0 needs
+    no relics: the Final Challenge opens once N. Oxide's Challenge is beaten
+    (and, with `101_percent`, the other goal conditions are met). Relics stay
+    in the item pool and the location list."""
     # Above 18 in a single-tier mode, forced_options resolves the count to 18
     # and logs a warning naming the mode and the requested value (2026-09-18
     # ruling). `all` keeps its 0.2.0 meaning; total_relics players who want
     # every relic of every tier write 54.
     display_name = "Oxide's Final Challenge Relic Count"
-    range_start = 1
+    range_start = 0
     range_end = 54
     default = 18
     special_range_names = {"all": 18}
@@ -431,10 +441,10 @@ class TrapWeights(OptionDict):
     Seven traps are new in 0.3.0-alpha3. Each lasts as long as your Trap
     Duration setting, except Stuck Steering (always 7 seconds) and Wumpa Leak
     (one event):
-    - `always_jumping` (3): the kart hops whenever it touches the ground.
+    - `always_jumping` (2): the kart hops whenever it touches the ground.
     - `no_drifting` (3): no hopping and no power sliding.
     - `rival_surge` (3): the AI racers move 50% faster. Races with AI only.
-    - `mud_season` (3): every surface drives like dirt. Ignore Dirt blocks it.
+    - `mud_season` (2): every surface drives like dirt. Ignore Dirt blocks it.
     - `limp_mode` (3): your top speed is halved, boosts included.
     - `stuck_steering` (1): you cannot steer to one side, picked at random.
     - `wumpa_leak` (4): you lose half of your Wumpa Fruit, rounded down.
@@ -522,6 +532,24 @@ class RelicPerfectChecks(Toggle):
     display_name = "Relic Race Perfect Checks"
 
 
+class TrackOriginLetters(DefaultOnToggle):
+    """Use the origin game's letters on verified custom tracks with matching
+    models or supported letter placements."""
+    display_name = "Track Origin Letters"
+    # The emitted track code is already shown in the content-plan spoiler.
+    visibility = Visibility.all & ~Visibility.spoiler
+
+
+class LegacyTrackContent(Toggle):
+    """Consume retired YAML keys without rolling them or changing gameplay."""
+    visibility = Visibility.none
+    supports_weighting = False
+
+    @classmethod
+    def from_any(cls, value):
+        return cls(0)
+
+
 class Lettersanity(Choice):
     """Choose whether the C, T and R letters are checks, items, or both. Every
     track with a CTR Challenge has the three letters.
@@ -571,6 +599,13 @@ class ReserveTopUp(DefaultOnToggle):
     limit, and can take you into purple fire, also with Progressive Boost. It
     gives no weapon."""
     display_name = "Reserve Top-Up"
+
+
+class CharacterLooks(OptionSet):
+    """Parked until the client supports player-supplied character models."""
+    display_name = "Character Looks"
+    visibility = Visibility.none
+    default = frozenset()
 
 
 class WumpaBundles(Toggle):
@@ -749,6 +784,31 @@ class BoxLocations(Toggle):
         self.value = -1 if value == -1 else int(bool(value))
 
 
+class Itemboxsanity(Range):
+    """How many ordinary weapon crates on each track are checks, from 0 to 50.
+    0 turns this off. Breaking a crate the first time sends its check; you
+    still get the weapon and the crate comes back. A track with more crates
+    picks that many at random for the seed. Crates used as AP item boxes on
+    custom tracks are never counted. Generic custom slots are not supported."""
+    display_name = "Weapon Crate Checks per Track"
+    range_start = 0
+    range_end = 50
+    default = 0
+
+
+class Wumpasanity(Choice):
+    """Makes Wumpa crates, loose Wumpa Fruit, or both into checks. Collecting
+    one the first time sends its check; you still get the fruit. Counts in
+    Trophy Races, CTR Challenges, Gem Cups and boss races, not Relic Races.
+    Opponents drive through loose fruit that is still an open check."""
+    display_name = "Wumpasanity"
+    option_off = 0
+    option_crates = 1
+    option_fruit = 2
+    option_both = 3
+    default = 0
+
+
 class ItemBoxCount(Range):
     """Maximum AP item boxes per track. Zero turns them off. Tracks use all
     eligible placed spots when fewer are available. Tracks without placements
@@ -911,11 +971,32 @@ class TrapDisplay(Choice):
 
     Received traps still say their name in the feed. Other games and the
     Archipelago server still show the item as a trap. It never changes the
-    logic."""
+    logic. Shop Trap Items overrides this setting in the Wumpa Shop."""
     display_name = "Trap Display"
     option_shown = 0
     option_as_progression = 1
     option_mixed = 2
+    default = 0
+
+
+class ShopTrapItems(Choice):
+    """Choose how unsold traps look in the Wumpa Shop, including traps for
+    other players. Each slot keeps its disguise when you reconnect.
+
+    - **off** (default): use Trap Display as usual.
+    - **generic**: show Progression Item or Filler Item, with matching colour.
+    - **misspelled**: show a CTR-style item name with a typo.
+    - **fake_names**: show a correctly spelled CTR-style item name that can
+      mislead you about what you are buying.
+
+    When enabled, this overrides Trap Display in the shop and excludes traps
+    from automatic shop hints. Traps only go to their owners when bought.
+    Sold rows and the item feed show the real item."""
+    display_name = "Shop Trap Items"
+    option_off = 0
+    option_generic = 1
+    option_misspelled = 2
+    option_fake_names = 3
     default = 0
 
 
@@ -1468,9 +1549,10 @@ class CustomTracks(OptionList):
     """List the custom tracks this seed may use on warp pads, in cups and in boss
     races. Leave it empty (default) to use none.
 
-    Copy each track's complete entry from its download or the AP-Pie track
-    picker. Play Solo can also write the entries into a YAML for you. Keep each
-    entry unchanged: the game checks the installed files against it.
+    Use Export YAML in Options > Custom Tracks for one track, or Save YAML for
+    a room on the Play Solo > Custom Tracks page for your selections. The
+    entry uses track_key (older YAMLs can still use content_id). Keep its file
+    pins unchanged so the game can verify the installed files.
 
     A custom track takes the place of an original track on a warp pad. If there
     are more tracks than pads, some are left out; list a track key in
@@ -1489,21 +1571,35 @@ class CustomTracks(OptionList):
         if isinstance(data, dict):
             if data:
                 raise OptionError("CTR custom_tracks: the mapping that puts a custom track on the Purple Gem Cup is "
-                                  "gone. Use a list of track packages.")
+                                  "gone. Use Save YAML for a room on the Play Solo > Custom Tracks page "
+                                  "to get a list of track packages.")
             return cls([])
+        if isinstance(data, list):
+            # Translate track_key to content_id once, here, so every reader of
+            # the option sees one shape. An entry whose two names disagree stays
+            # as written and is refused at admission with the usual message.
+            data = [_normalized_track_entry(entry) for entry in data]
         return super().from_any(data)
+
+
+def _normalized_track_entry(entry):
+    try:
+        return custom_packages.yaml_track_entry(entry, "custom_tracks")
+    except custom_packages.PackageError:
+        return entry
 
 
 class CortexVortexTrack(Choice):
     """Choose whether Cortex Vortex can appear as a track. It has a Trophy Race,
     CTR Challenge and Relic Race, no item boxes, and you need Ultimate Sacred
-    Fire to cross its finish line. Standalone races on its own pad are two
-    laps; cup races follow the cup lap setting.
+    Fire to cross its finish line. On its own pad the Trophy Race and CTR
+    Challenge are two laps and the Relic Race is three; cup races follow the cup
+    lap setting.
 
     - **off** (default): no warp pad or cup race. N. Oxide's Final Challenge
       can still race there.
     - **in_pool**: it may get a warp pad or a cup race, or neither.
-    - **own_pad**: it always gets a warp pad."""
+    - **own_pad**: it always gets a warp pad, one of the 27 (see Cup Count)."""
     # alias_false: a YAML `off` reaches us as false. `true` has no alias: the old
     # true meant a dropped destination, which is gone.
     display_name = "Cortex Vortex Track"
@@ -1517,7 +1613,9 @@ class CortexVortexTrack(Choice):
 class RequiredEntries(OptionList):
     """List original tracks, arenas or custom track keys that must get a warp pad.
     Leave it empty (default) for no guarantees. To guarantee Cortex Vortex, set
-    Cortex Vortex Track to `own_pad` instead."""
+    Cortex Vortex Track to `own_pad` instead. Each listed track takes one of the
+    27 normal warp pads first; cups and Crystal Challenges share the rest (see Cup
+    Count). A listed arena is one of the Crystal Challenges."""
     display_name = "Guaranteed Warp Pads"
     default = []
 
@@ -1525,7 +1623,21 @@ class RequiredEntries(OptionList):
 class CupCount(Range):
     """Choose how many cups the seed has, from 0 to 27. The default, 5, is the
     original Gem Cups, starting with Red, each with its Gem check. A sixth cup
-    and later take other cup names. 0 means no cups."""
+    and later take other cup names. 0 means no cups.
+
+    Pad budget: the hub has 27 normal warp pads; the boss garages are extra.
+    Cups, Crystal Challenges, the tracks in Guaranteed Warp Pads and Cortex
+    Vortex on `own_pad` all take one each; other tracks fill the pads that
+    are left. When cups and Crystal Challenges
+    ask for more pads than are left, the two counts act as weights: the free
+    pads are shared out in proportion to them, rounded so the larger
+    remainder gets the last pad, and the generator warns with the counts it
+    used. Guaranteed tracks and arenas, and the Gem Cups a Gems goal needs,
+    always keep their place. Example: 27 cups, 4 Crystal Challenges and
+    Cortex Vortex on `own_pad` leave 26 pads for 31 asked, so the seed gets
+    23 cups and 3 Crystal Challenges. A seed that fits gets exactly what it
+    asks, except that Crystal Challenge Count is first lowered to the number
+    of arenas in Crystal Arenas when it is higher."""
     display_name = "Cup Count"
     range_start = 0
     range_end = 27
@@ -1569,7 +1681,17 @@ class CupCustomLegs(Range):
 class CrystalChallengeCount(Range):
     """Choose how many Crystal Challenges the seed has, from 0 to 7, drawn from
     Crystal Arenas. The default is 4. 0 removes the arena checks; Purple CTR
-    Tokens stay in the item pool and can still be found elsewhere."""
+    Tokens stay in the item pool and can still be found elsewhere.
+
+    Crystal Challenges share the 27 normal warp pads with cups and guaranteed
+    tracks. When they do not all fit, this count and Cup Count act as
+    weights (see Cup Count for how and an example). Arenas named in
+    Guaranteed Warp Pads always keep their Crystal Challenge.
+
+    A count higher than the number of arenas in Crystal Arenas is not
+    refused: the seed uses as many Crystal Challenges as there are arenas
+    listed, and that happens before the pads are shared. The spoiler log
+    says so."""
     display_name = "Crystal Challenge Count"
     range_start = 0
     range_end = 7
@@ -1585,8 +1707,9 @@ class CrystalArenas(OptionSet):
     Parking Lot, The North Bowl and Lab Basement are the new arenas. Each of
     those uses a warp pad, has 20 crystals and gives no Purple CTR Token. To
     keep only the four original arenas, list Rocky Road, Rampage Ruins, Skull
-    Rock and Nitro Court. Crystal Challenge Count cannot be higher than the
-    number of arenas listed."""
+    Rock and Nitro Court. When Crystal Challenge Count is higher than the
+    number of arenas listed, the seed uses as many Crystal Challenges as there
+    are arenas."""
     display_name = "Crystal Arenas"
     valid_keys = sorted(ARENA_NAMES)
     default = frozenset(ARENA_NAMES)
@@ -1748,6 +1871,7 @@ class ctrAPOptions(PerGameCommonOptions):
     retail_tracks: RetailTracks
     track_modes: TrackModes
     custom_tracks: CustomTracks
+    track_fill: LegacyTrackContent
     cortex_vortex_track: CortexVortexTrack
     required_entries: RequiredEntries
     # content: cups and arenas
@@ -1799,11 +1923,15 @@ class ctrAPOptions(PerGameCommonOptions):
     cup_only_podium_rungs: CupOnlyPodiumRungs
     relic_perfect_checks: RelicPerfectChecks
     lettersanity: Lettersanity
+    track_origin_letters: TrackOriginLetters
+    placed_track_letters: LegacyTrackContent
     letters_per_track: LettersPerTrack
     cup_sweep_checks: CupSweepChecks
     lap_completion_checks: LapCompletionChecks
     box_locations: BoxLocations
     item_box_count: ItemBoxCount
+    itemboxsanity: Itemboxsanity
+    wumpasanity: Wumpasanity
     itemsanity: Itemsanity
     crystalsanity: Crystalsanity
     wumpa_check: WumpaCheck
@@ -1820,6 +1948,7 @@ class ctrAPOptions(PerGameCommonOptions):
     trap_weights: TrapWeights
     wumpa_bundles: WumpaBundles
     reserve_top_up: ReserveTopUp
+    character_looks: CharacterLooks
     progressive_starting_wumpa: ProgressiveStartingWumpa
     turbo_grant: TurboGrant
     tizi_helper: TiziHelper
@@ -1850,6 +1979,7 @@ class ctrAPOptions(PerGameCommonOptions):
     pad_hints_wait_for_spoiler: PadHintsWaitForSpoiler
     pad_hints_progression_only: PadHintsProgressionOnly
     trap_display: TrapDisplay
+    shop_trap_items: ShopTrapItems
     shop_hints_progression_only: ShopHintsProgressionOnly
     race_type_selector: RaceTypeSelector
     tracker_pad_launch: TrackerPadLaunch
@@ -1870,10 +2000,10 @@ ap_ctr_option_groups: Dict[str, List[Any]] = {
     "Pads and Requirements": [PadPlacement, RaceModeOrder, AdventureStructure, WarpPadUnlockRequirements,
                               RequirementWeights, TwoStageDensity, WarpPadRules, RacerLockedPads, ShuffleKeys,
                               ShuffleGems],
-    "Checks": [PodiumRungs, CupOnlyPodiumRungs, RelicPerfectChecks, Lettersanity, LettersPerTrack, CupSweepChecks,
-               LapCompletionChecks, ItemBoxCount, Itemsanity, Crystalsanity, WumpaCheck, HitCharacter],
+    "Checks": [PodiumRungs, CupOnlyPodiumRungs, RelicPerfectChecks, Lettersanity, TrackOriginLetters, LettersPerTrack, CupSweepChecks,
+               LapCompletionChecks, ItemBoxCount, Itemboxsanity, Wumpasanity, Itemsanity, Crystalsanity, WumpaCheck, HitCharacter],
     "Wumpa Shop": [WumpaShopSlots, WumpaShopPrices, WumpaShopLogicScale, WumpaShopProgression, WumpaShopHints,
-                    ShopHintsProgressionOnly],
+                    ShopHintsProgressionOnly, ShopTrapItems],
     "Items and Traps": [ContentItemPool, TrapFillPercentage, TrapWeights, WumpaBundles, ReserveTopUp,
                         ProgressiveStartingWumpa, TurboGrant, TiziHelper,
                         TrapDisplay],
@@ -1893,4 +2023,4 @@ def create_option_groups() -> List[OptionGroup]:
     return [
         OptionGroup(name=x, options=y)
         for x, y in ap_ctr_option_groups.items()
-    ]
+    ] + [OptionGroup("Item & Location Options", list(NAME_OPTION_TYPES), start_collapsed=True)]

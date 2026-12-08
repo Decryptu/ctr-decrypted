@@ -14,6 +14,20 @@ from .test_content_item_pool import small_pool
 from .plan_options import plan_options
 
 
+def deplete_test_pool(world):
+    """Run the AP 0.6.7 depletion step omitted by gen_steps."""
+    mw = world.multiworld
+    pending = world.options.start_inventory_from_pool.value.copy()
+    pool, removed = [], 0
+    for item in mw.itempool:
+        if item.player == world.player and pending.get(item.name, 0):
+            pending[item.name] -= 1
+            removed += 1
+        else:
+            pool.append(item)
+    mw.itempool[:] = pool + [world.create_filler() for _ in range(removed)]
+
+
 def profile_pool():
     """A small pool that leaves five filler slots beside the surface items on
     the profile's 19 checks."""
@@ -53,6 +67,16 @@ def make_world(options, seed=420, passthrough=None, stop_before=None):
         if step == stop_before:
             break
         call_all(mw, step)
+        if step == "generate_early":
+            # Main.py grants the start inventory here (A4-82 grants a from-pool
+            # start in generate_early); gen_steps alone would drop it.
+            world = mw.worlds[1]
+            for option in (world.options.start_inventory, world.options.start_inventory_from_pool):
+                for name, count in option.value.items():
+                    for _ in range(count):
+                        mw.push_precollected(mw.create_item(name, 1))
+        if step == "generate_basic" and not passthrough:
+            deplete_test_pool(mw.worlds[1])
     return mw.worlds[1]
 
 

@@ -11,6 +11,8 @@
   * The alpha3 data package (ruled 2026-11-06): `Always Jumping`,
     `No Drifting`, `Rival Surge`, `Mud Season`, `Limp Mode`, `Stuck Steering`
     and `Wumpa Leak`, traps at 35010208..35010214, native AP_TrapEffect 22..28.
+  * `Joe Mama` (character looks, JL2), filler: reserved while character
+    looks are parked (JL4). Kept in the datapackage for older rooms.
 
 The ids continue the positional item index after the Cortex Vortex letters
 (35010200..35010202). Like those letters they live outside data/items.json,
@@ -46,6 +48,8 @@ MINTED_ITEMS_030: Tuple[Tuple[str, int, ItemClassification], ...] = (
     ("Limp Mode", 35010212, ItemClassification.trap),
     ("Stuck Steering", 35010213, ItemClassification.trap),
     ("Wumpa Leak", 35010214, ItemClassification.trap),
+    # Reserved character look. New rooms cannot create it.
+    ("Joe Mama", 35010215, ItemClassification.filler),
 )
 #: Stable `trap_weights` keys the trap feature PRs will register.
 MINTED_TRAP_KEYS = {"Clocked Out": "clocked_out", "Reverse Camera": "reverse_camera",

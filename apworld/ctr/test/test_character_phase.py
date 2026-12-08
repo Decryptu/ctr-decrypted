@@ -86,7 +86,7 @@ class _WarningCollector(logging.Handler):
 
 def _build_with_warnings(seed=1, **options):
     messages = []
-    log = logging.getLogger("worlds.ctr.forced_options")
+    log = logging.getLogger("CTR")
     handler = _WarningCollector(messages)
     log.addHandler(handler)
     try:
@@ -325,12 +325,12 @@ class TestAlpha6BooleanCompatibility(unittest.TestCase):
 
     def test_the_normalization_is_logged_exactly_once(self):
         messages = _forced_option_warnings(1, racer_locked_pads=True)
-        said = [m for m in messages if "'true' is read the Alpha 6 way" in m]
-        self.assertEqual(len(said), 1, messages)
-        message = said[0]
+        self.assertEqual(len(messages), 1, messages)
+        message = messages[0]
+        self.assertIn("'true' is read the Alpha 6 way", message)
         # It must name what it did and what to write instead, not merely warn.
         self.assertIn("a quarter of the eligible pads", message)
-        self.assertIn("write a number instead", message)
+        self.assertIn("Write a number instead", message)
         self.assertIn("0 turns racer locks off", message)
 
     def test_false_says_nothing_because_off_means_the_same_thing(self):
@@ -345,10 +345,7 @@ class TestAlpha6BooleanCompatibility(unittest.TestCase):
 
 
 class TestSelfLockInvariant(CTRTestBase):
-    """Issue #209's named hazard: a fill that places racer X's unlock item
-    behind a pad requiring racer X. `verify_no_self_lock` re-derives the
-    invariant from the FILLED multiworld; these drive a real fill so the check
-    runs against real placements rather than a constructed example."""
+    """Run the standard AP world checks with racer locks enabled (#209)."""
 
     options = {"racer_locked_pads": True}
 
@@ -364,10 +361,7 @@ class TestRacerLockedSeedsFill(unittest.TestCase):
             with self.subTest(seed=seed):
                 mw = _build(seed, racer_locked_pads=True, accessibility="full")
                 distribute_items_restrictive(mw)
-                state = mw.get_all_state(False)
-                unreachable = [loc.name for loc in mw.get_locations()
-                               if not loc.can_reach(state)]
-                self.assertEqual(unreachable, [])
+                self.assertTrue(mw.fulfills_accessibility())
 
 
 # ---------------------------------------------------------------------------
@@ -515,12 +509,19 @@ class TestNetCapacityAcrossLocationAndItemFamilies(unittest.TestCase):
         self.assertEqual(pool - base_pool, 22)
 
     def test_boxes_add_locations_only(self):
+        # The legacy class counts built-in boxes only, so the exact count is
+        # compared on the built-in spot files; the shipped files (more than 15
+        # spots on most retail tracks since A7-1) must balance the same way.
+        from .test_content_item_boxes import builtin_only
         base_pool, base_unfilled = _pool_supply(_build(1))
         pool, unfilled = _pool_supply(_build(1, box_locations=True))
         self.assertEqual(pool - base_pool, unfilled - base_unfilled)
-        self.assertEqual(unfilled - base_unfilled,
-                         len(ITEM_BOX_CLASS.created_locations(
-                             _build(1, box_locations=True).worlds[1].options)))
+        with builtin_only():
+            pool, unfilled = _pool_supply(_build(1, box_locations=True))
+            self.assertEqual(pool - base_pool, unfilled - base_unfilled)
+            self.assertEqual(unfilled - base_unfilled,
+                             len(ITEM_BOX_CLASS.created_locations(
+                                 _build(1, box_locations=True).worlds[1].options)))
 
     def test_lettersanity_and_relic_perfect_are_inert_this_branch(self):
         """Both classes are registered but create no locations yet (#148,

@@ -22,8 +22,9 @@ term, because it crosses the line.
     (ruling 2026-10-17). the project's per-package rulings in
     `data/usf_finish_rulings.json` (2026-10-18) decide first, by content id
     and, for a row scoped to one revision (A2-22), revision and LEV pin:
-    Arabian Heights Night and Cortex Vortex need USF; TV World, North Pole and
-    Baby T Park take the generic terms only. A ruling may also set the first
+    Cortex Vortex needs USF; the reviewed Arabian Heights Day and Night
+    revisions, TV World, North Pole and Baby T Park take the generic terms
+    only. A ruling may also set the first
     boost (rank 1). A custom package that is not ruled and does not state
     `super_turbo_pads` is treated as having one, the safe direction;
   * Trophy Race: F, and on easy and medium the first rank on every
@@ -34,10 +35,13 @@ term, because it crosses the line.
     and USF on Hot Air Skyway, Cortex Castle and Oxide Station (unless
     Shortcut Knowledge is hard), Held 3rd and Held 5th nothing;
   * CTR Token Challenge: F and the first rank (ruling 2026-09-20); on Oxide
-    Station USF whenever its T or R letter must be picked up;
+    Station USF whenever its T or R letter must be picked up; custom tracks
+    also take the ruled floor of every letter that must be picked up;
   * letters: F, Papu's Pyramid C and T the first rank, Oxide Station T and R
     USF (the legacy letter rulings; with Itemsanity on, #133 PR 4d, the
     legacy weapon alternatives join the first-boost floors, `weapon_arm`);
+    custom tracks also take their project-owned per-letter floor from
+    `data/letter_boost_rulings.json` (A4-30, 2026-11-10);
   * Time Trials: Sapphire F, Gold and Platinum also `relic_tier_boost_min`
     (the difficulty-aware Platinum floor, three ranks on easy with Blue Fire);
   * Relic Race Perfect: USF on every track (ruling 2026-09-29, #453 answer 1);
@@ -56,7 +60,7 @@ from types import SimpleNamespace
 
 from Options import OptionError
 
-from . import capability_contract, progressive_capability
+from . import capability_contract, country_speedway, progressive_capability, toasty_terrace, track_rulings
 from .usf_finish import (CTR_CHALLENGE_BOOST_COUNT, FIRST_BOOST_COUNT, USF_BOOST_COUNT,
                          relic_perfect_boost_min, relic_tier_boost_min)
 
@@ -78,9 +82,10 @@ def _load_rulings():
     per-package rulings on the custom track finish rank (ruling 2026-10-18:
     "they require USF UNLESS I say otherwise"; per-revision rows and the
     first-boost rank since A2-22). A row without revision is keyed
-    (content id, None, None) and covers every revision. Project-owned data,
-    never a descriptor field; every entry cites its ruling. A package no row
-    matches keeps the measured default (`super_turbo_pads`)."""
+    (content id, None, None) and covers every revision. New rows include the
+    catalog version as a fourth key. Project-owned data, never a descriptor
+    field; every entry cites its ruling. A package no row matches keeps the
+    measured default (`super_turbo_pads`)."""
     raw = json.loads(pkgutil.get_data(__package__, "data/usf_finish_rulings.json"))
     if raw.get("version") != 2:
         raise ValueError("usf_finish_rulings.json: version must be 2")
@@ -89,6 +94,12 @@ def _load_rulings():
         scoped = "revision" in row or "lev_sha256" in row
         keys = {"content_id", "finish_rank", "ruling"} | ({"revision", "lev_sha256"} if scoped else set())
         key = (row.get("content_id"), row.get("revision"), row.get("lev_sha256"))
+        if "since" in row:
+            scope, fields = track_rulings.scope_keys(row)
+            if not scope:
+                raise ValueError("usf_finish_rulings.json: a catalog version needs a revision and LEV sha256")
+            keys |= fields
+            key = (*key, row["since"])
         if (set(row) != keys or type(row["finish_rank"]) is not int
                 or row["finish_rank"] not in (0, FIRST_BOOST_COUNT, USF_BOOST_COUNT)
                 or type(row["content_id"]) is not str or not row["content_id"]
@@ -105,19 +116,78 @@ def _load_rulings():
 
 
 #: the project's per-package rulings: {(content id, revision, LEV sha256):
-#: finish rank}, revision and LEV sha256 None on a row for every revision.
+#: finish rank}, with an optional catalog version. Revision and LEV sha256
+#: are None on a baseline row that applies to every revision.
 USF_FINISH_RULINGS = _load_rulings()
+
+# These exact revisions normalize a measured descriptor field at generation.
+# A revised package keeps its own measurement and inherits the finish logic.
+CARRY_FREE_FINISH_PINS = {country_speedway.LEV_SHA256, toasty_terrace.LEV_SHA256}
+
+
+def _load_letter_rulings():
+    """Project-owned minimum ranks, keyed by package content id and AP letter."""
+    raw = json.loads(pkgutil.get_data(__package__, "data/letter_boost_rulings.json"))
+    if raw["version"] != 1:
+        raise ValueError("letter_boost_rulings.json: version must be 1")
+    out = {}
+    for row in raw["rulings"]:
+        scope, scope_fields = track_rulings.scope_keys(row)
+        key = (row.get("content_id"), row.get("letter"), *scope)
+        if (set(row) != {"content_id", "letter", "rank", "ruling"} | scope_fields
+                or type(key[0]) is not str or not key[0]
+                or key[1] not in ("letter_c", "letter_t", "letter_r")
+                or type(row.get("rank")) is not int or row["rank"] not in ((0, 1, 2) if scope else (1, 2))
+                or type(row.get("ruling")) is not str or "2026-" not in row["ruling"]
+                or key in out):
+            raise ValueError("letter_boost_rulings.json: expected a unique content id and AP letter, "
+                             "rank 1 or 2 and a dated ruling")
+        out[key] = row["rank"]
+    return out
+
+
+LETTER_BOOST_RULINGS = _load_letter_rulings()
+
+
+def letter_boost(track, award, package=None):
+    """Letter floor, independent of the finish rank and logic difficulty."""
+    if track["origin"] == "custom":
+        return track_rulings.ruled_value(package, LETTER_BOOST_RULINGS, award) or 0
+    return LETTER_BOOST.get((_name(track), award), 0)
+
+
+def exact_versioned_finish(package):
+    """A finish-only review leaves the package's other ruling sources intact."""
+    exact = (package.get("content_id"), *track_rulings.revision_ref(package))
+    version = track_rulings.scoped_version()
+    return max(((key[3], rank) for key, rank in USF_FINISH_RULINGS.items()
+                if len(key) == 4 and key[:3] == exact and key[3] <= version),
+               default=(0, None))[1]
 
 
 def ruled_finish(package):
-    """The ruled finish rank of a custom package, or None when no row matches.
-    A row for the package's exact revision and LEV pin wins over a row for
-    every revision of its content id."""
+    """Resolve the exact finish rank, inherited rank or unscoped default."""
+    exact = exact_versioned_finish(package)
+    if exact is not None:
+        return exact
     content = package.get("content_id")
-    lev = next((pin.get("sha256") for pin in package.get("files", ()) if isinstance(pin, dict)
-                and pin.get("role") == "lev"), None)
-    exact = USF_FINISH_RULINGS.get((content, package.get("revision"), lev)) if lev else None
-    return exact if exact is not None else USF_FINISH_RULINGS.get((content, None, None))
+    rows = finish_ruling_rows(content)
+    scoped = rows.get(track_rulings.scoped_source(package, rows),
+                      USF_FINISH_RULINGS.get((content, None, None)))
+    if scoped is not None:
+        return scoped
+    source = track_rulings.source(package, CARRY_FREE_FINISH_PINS)
+    if source in CARRY_FREE_FINISH_PINS and track_rulings.inherits(package):
+        return 0
+    return None
+
+
+def finish_ruling_rows(content):
+    """Finish ranks available in the room's catalog version, by revision and LEV."""
+    version = track_rulings.scoped_version()
+    applicable = [(row, rank) for row, rank in USF_FINISH_RULINGS.items()
+                  if row[0] == content and row[2] and (len(row) == 3 or row[3] <= version)]
+    return {row[1:3]: rank for row, rank in sorted(applicable, key=lambda entry: entry[0][3:])}
 
 
 def error(message):
@@ -139,8 +209,24 @@ def settings(options):
 
 def check_settings(record):
     """Shape and values of a plan's `capability` record."""
-    if not isinstance(record, dict) or set(record) != set(KEYS):
+    if not isinstance(record, dict) or set(record) - {FLOORS_KEY, FREE_KEY} != set(KEYS):
         error("capability must be a mapping of exactly " + ", ".join(KEYS) + ".")
+    if FLOORS_KEY in record:
+        ids = record[FLOORS_KEY]
+        if (not isinstance(ids, list) or not ids or any(type(t) is not str for t in ids)
+                or len(set(ids)) != len(ids) or ids != sorted(ids)):
+            error("capability.finish_floors must be a nonempty sorted list of unique track ids.")
+        if not record["boost_mode"]:
+            error("capability.finish_floors needs Progressive Boost.")
+    if FREE_KEY in record:
+        ids = record[FREE_KEY]
+        if (not isinstance(ids, list) or not ids or any(type(t) is not str for t in ids)
+                or len(set(ids)) != len(ids) or ids != sorted(ids)):
+            error("capability.finish_free must be a nonempty sorted list of unique track ids.")
+        if not record["boost_mode"]:
+            error("capability.finish_free needs Progressive Boost.")
+        if set(ids) & set(record.get(FLOORS_KEY, ())):
+            error("capability.finish_free and finish_floors name the same track.")
     for key in ("boost_mode", "stats_mode", "logic_difficulty", "shortcut_knowledge"):
         if type(record[key]) is not int or record[key] not in (0, 1, 2):
             error(f"capability.{key} must be 0, 1 or 2.")
@@ -175,8 +261,50 @@ def _name(track):
     return None if track["origin"] == "custom" else track["display_name"]
 
 
+#: Optional `capability` member (Royal Raceway 1.0.0): ids of exact reviewed custom
+#: tracks whose every finished-race check needs the full finish rank. Absent in
+#: rooms from before the ruling, which keep their recorded ranks.
+FLOORS_KEY = "finish_floors"
+
+
+def finish_floor_tracks(pairs):
+    """Sorted ids of the (track, package) pairs a reviewed finish floor covers."""
+    from . import royal_raceway
+    return sorted({t["id"] for t, package in pairs if t["origin"] == "custom"
+                   and track_rulings.source(package, (royal_raceway.LEV_SHA256,)) == royal_raceway.LEV_SHA256})
+
+
+#: Optional `capability` member (Green Hill Raceway 2.0.0): ids of exact reviewed
+#: custom tracks whose finish line needs no rank of its own. Absent in rooms from
+#: before the ruling, which keep their recorded ranks.
+FREE_KEY = "finish_free"
+
+
+def finish_free_tracks(pairs):
+    """Sorted ids of the (track, package) pairs a reviewed free finish covers."""
+    from . import green_hill_raceway
+    return sorted({t["id"] for t, package in pairs if t["origin"] == "custom"
+                   and track_rulings.source(package, (green_hill_raceway.LEV_SHA256,)) == green_hill_raceway.LEV_SHA256})
+
+
+def has_free_finish(track, record):
+    return bool(record) and track.get("id") in record.get(FREE_KEY, ())
+
+
+def has_floor(track, record):
+    return bool(record) and track.get("id") in record.get(FLOORS_KEY, ())
+
+
 def finish_boost(track, record, package=None):
-    """F: the ranks crossing this track's finish line needs."""
+    """F: the ranks crossing this track's finish line needs. A reviewed floor
+    (`finish_floors`) is two ranks whatever the descriptor says."""
+    if has_free_finish(track, record):
+        return 0
+    need = _finish_boost(track, record, package)
+    return max(need, USF_BOOST_COUNT) if has_floor(track, record) else need
+
+
+def _finish_boost(track, record, package=None):
     name = _name(track)
     if name is None:
         package = package or {}
@@ -206,7 +334,21 @@ def _held_first_usf(track, record):
     return USF_BOOST_COUNT
 
 
+#: Check kinds that need a finished race (a lap, a win or any finishing place).
+RACE_KINDS = ("trophy", "podium", "ctr", "letter", "relic", "perfect")
+
+
 def check_boost(track, kind, award, record, package=None, letters=None):
+    """Ranks one check of `track` needs. A reviewed finish floor (Royal Raceway:
+    two ranks for every check that needs a finished race, a low place included)
+    applies last, only to a track the plan's capability record names."""
+    need = _check_boost(track, kind, award, record, package, letters)
+    if kind in RACE_KINDS and record and record["boost_mode"] and has_floor(track, record):
+        return max(need, USF_BOOST_COUNT)
+    return need
+
+
+def _check_boost(track, kind, award, record, package=None, letters=None):
     """Ranks one check of `track` needs. `kind` and `award` are the check's
     plan kind and route award; `letters` is the set of letter keys the track's
     CTR Challenge must pick up (None: all three)."""
@@ -232,9 +374,11 @@ def check_boost(track, kind, award, record, package=None, letters=None):
         picked = set(letters) if letters is not None else {"letter_c", "letter_t", "letter_r"}
         if name == OXIDE and picked & {"letter_t", "letter_r"}:
             need = max(need, USF_BOOST_COUNT)
+        if track["origin"] == "custom":
+            need = max([need] + [letter_boost(track, letter, package) for letter in picked])
         return need
     if kind == "letter":
-        return max(finish, LETTER_BOOST.get((name, award), 0))
+        return max(finish, letter_boost(track, award, package))
     if kind == "relic":
         tier = award.title()
         options = SimpleNamespace(logic_difficulty=SimpleNamespace(value=difficulty),

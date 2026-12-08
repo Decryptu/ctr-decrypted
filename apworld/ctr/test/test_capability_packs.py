@@ -297,10 +297,18 @@ class TestRanks(unittest.TestCase):
             ("lights-out", "1.0.0"): ("5ebdb9f235ba0c07ba5c72b715c949afdd6062fcf3208f45a1c13936ffb529c6", 1),
             ("neon-paradise", "1.0.0"): ("665d19819c437ab9ab6cbccac7c0202979405f16e1af39e06d9ea1d3286be9d0", 0),
             ("neon-paradise", "1.1.0"): ("639434d84fe6de4ba88a31a1dd5a11291d640617ab25af9c7bfbd5d383b53d5d", 0),
+            # Project ruling of 2026-11-20 07:55 CET (A6-33d2): in-game pass.
+            ("sunset-vista", "1.2.0"): ("97fd76f06e3c57207560751728eb23dbf81980887e5f7e25f2296917578735b5", 0),
         }
         table = content_capability.USF_FINISH_RULINGS
-        self.assertEqual({k: v for k, v in table.items() if k[1] is not None},
+        self.assertEqual({k: v for k, v in table.items() if len(k) == 3 and k[1] is not None},
                          {(c, r, lev): rank for (c, r), (lev, rank) in pins.items()})
+        self.assertEqual({k[:3]: rank for k, rank in table.items() if len(k) == 4 and k[3] == 5}, {
+            ("arabian-heights-day", "1.0.0",
+             "a84dcf7132574b3b2cdd3d51ac4511cd68bbdd38e77ea31208be2029bbb72900"): 0,
+            ("arabian-heights-night", "1.1.0",
+             "8093b663855d3fd0096fd2980a85bc6efe334c0aff250e8a33eea11909e5c21c"): 0,
+        })
         track = dict(origin="custom", display_name="Loop")
         for (key, revision), (lev, rank) in pins.items():
             def package(pin, rev=revision, pads=True):
@@ -321,6 +329,24 @@ class TestRanks(unittest.TestCase):
         other = dict(content_id="ancient-lake", revision="LRG2Pancho", capabilities=dict(super_turbo_pads=True),
                      files=[dict(role="lev", sha256="256d1ed4597aacd081d2806130c28969681ce35df5a5ba53200545cbd1835eb8")])
         self.assertEqual(content_capability.finish_boost(track, RECORD, other), 2)
+
+    def test_new_revision_can_inherit_a_finish_ruling_on_the_same_lev(self):
+        from .. import track_rulings
+        from .test_crate_exclusions import ancient
+        from .test_content_item_boxes import box_options
+
+        lev = track_rulings.REVIEWS["lights-out"][0][0]
+        package = ancient(17, lev)
+        package.update(content_id="lights-out", display_name="Lights Out", revision="9.0.0",
+                       id="package/lights-out/9.0.0")
+        package["capabilities"]["super_turbo_pads"] = False
+        options = box_options(custom=[package], progressive_boost="shared_global", logic_difficulty="hard")
+        world = make_world(options, seed=3, stop_before="pre_fill")
+        plan = world.ctr_content_plan
+        self.assertTrue(track_rulings.enabled(plan))
+        self.assertEqual(plan["track_ruling_sources"]["packages"][0]["reviews"], [{"revision": "1.0.0", "lev_sha256": lev}])
+        trophy = next(c for c in plan["checks"] if c["owner"] == "custom/lights-out/9.0.0" and c["kind"] == "trophy")
+        self.assertEqual(trophy["boost"], 1)
 
     def test_malformed_rulings_are_refused(self):
         lev = "ab" * 32
@@ -471,15 +497,16 @@ class TestEarlyBoost(unittest.TestCase):
         self.assertEqual(mw.local_early_items[1], {"Progressive Boost (Tiny Tiger)": 2})
         self.assertEqual(world._ctr_early_second, "Progressive Boost (Tiny Tiger)")
         self.assertFalse(mw.precollected_items[1])
-        # Both early copies are seated, including when a paid pooled-Key
-        # path first reserves the Key before the boosts that support it.
+        # No win is open at the start, and the two marked copies are what
+        # opens one: the first-win step keeps both marks, locks nothing, and
+        # Archipelago's early pass seats both copies on the starting checks.
+        start = sphere0_guard._early_spots(world)
         call_all(mw, "pre_fill")
-        self.assertEqual(mw.local_early_items[1], {})
-        self.assertEqual([name for name, _ in world._ctr_start_bootstrap].count(
-            "Progressive Boost (Tiny Tiger)"), 2)
-        reached = sphere0_guard._base_state(world)
-        self.assertEqual(reached.count("Progressive Boost (Tiny Tiger)", 1), 2)
+        self.assertEqual(world._ctr_first_win_early, ("Progressive Boost (Tiny Tiger)", 2))
+        self.assertEqual(mw.local_early_items[1], {"Progressive Boost (Tiny Tiger)": 2})
+        self.assertIsNone(getattr(world, "_ctr_start_bootstrap", None))
         distribute_items_restrictive(mw)
+        self.assertEqual(sum(loc.locked and loc.item.name == "Progressive Boost (Tiny Tiger)" for loc in start), 2)
         self.assertTrue(mw.can_beat_game())
 
 
@@ -781,7 +808,6 @@ class TestTrackerAndFill(unittest.TestCase):
 
     def test_seeds_fill_and_beat(self):
         from Fill import distribute_items_restrictive
-        from .. import characters
         modes = ("shared_global", "per_character")
         filled = 0
         for seed in range(8):
@@ -799,7 +825,7 @@ class TestTrackerAndFill(unittest.TestCase):
             with self.subTest(seed=seed):
                 distribute_items_restrictive(mw)
                 self.assertTrue(mw.can_beat_game())
-                characters.verify_room_no_self_lock(mw)
+                self.assertTrue(mw.fulfills_accessibility())
                 filled += 1
         self.assertGreaterEqual(filled, 6)
 

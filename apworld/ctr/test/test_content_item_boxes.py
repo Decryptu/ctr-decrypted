@@ -6,17 +6,19 @@ per seat on its own weapon crates (min(weapon_crates, 15)); generic slots use
 their reserved box codes. Cortex Vortex has none. The paired native parser
 reads the same records (native tools/test-content-plan-parity.py).
 """
+import contextlib
 import copy
 import json
 import unittest
+from unittest import mock
 
 from BaseClasses import CollectionState
 from Fill import distribute_items_restrictive
 from Options import OptionError
 
-from .. import content_item_boxes, content_plan, custom_packages, named_tracks
+from .. import box_spots, content_item_boxes, content_plan, custom_packages, named_tracks
 from ..custom_fallback_families import CUSTOM_ITEM_BOX_CLASS
-from ..item_boxes import BOX_RULES, ITEM_BOX_CLASS
+from ..item_boxes import BOX_RULES, ITEM_BOX_CLASS, SLOTS_PER_TRACK
 from ..Locations import CTR_LOCATION_IDS
 from .test_content_plan import make_world
 from .test_custom_packages import UNKNOWN, named_fixture
@@ -56,6 +58,55 @@ def box_options(custom=None, tier="medium", **extra):
     options.update(box_locations=True, shortcut_knowledge=tier, character_unlocks=False)
     options.update(extra)
     return options
+
+
+DOWLLE_2026_11_24 = "dowlle, Box Author Mode, 2026-11-24"
+
+
+@contextlib.contextmanager
+def before_cp1():
+    """The custom files as they shipped before CP1 added dowlle's 2026-11-24
+    spots: those spots removed, and a file holding nothing else left out, so
+    its track (Baby T Park, the test package, among them) keeps crate seating."""
+    kept = {}
+    for key, e in box_spots.CUSTOM_FILES.items():
+        if key == "country-speedway":
+            e = country_speedway_before_im1b()
+        spots = [s for s in e["doc"]["spots"] if s.get("source") != DOWLLE_2026_11_24]
+        if spots:
+            kept[key] = dict(e, doc=dict(e["doc"], spots=spots))
+    with mock.patch.dict(box_spots.CUSTOM_FILES, kept, clear=True):
+        yield
+
+
+def country_speedway_before_im1b():
+    """The Country Speedway spot file before IM1b (1.3.1 pin only, spot 11
+    live), kept as a restore-only copy: 1.3.0 rooms of that time use crate
+    seats with the 1.3.0 pickup rules."""
+    return next(v for v in box_spots.LEGACY_FILES.values() if v["path"].endswith("/country-speedway-1.3.1.json"))
+
+
+def before_im1b():
+    """The catalog before IM1b for Country Speedway: its 1.3.1-only file."""
+    return mock.patch.dict(box_spots.CUSTOM_FILES, {"country-speedway": country_speedway_before_im1b()})
+
+
+@contextlib.contextmanager
+def builtin_only():
+    """The 18 retail files as they shipped before A7-1: built-in spots only."""
+    r = {lid: dict(e, doc=dict(e["doc"], spots=[s for s in e["doc"]["spots"] if s.get("source") == "builtin"]))
+         for lid, e in box_spots.RETAIL_FILES.items()}
+    with mock.patch.dict(box_spots.RETAIL_FILES, r), before_cp1():
+        yield
+
+
+class BuiltinOnly(unittest.TestCase):
+    """Retail tests of the built-in seating: the retail files hold only their
+    built-in spots (15 or fewer per track, so every box is used and no random
+    pick is drawn), as before A7-1 added the 2026-11-24 spots."""
+
+    def setUp(self):
+        self.enterContext(builtin_only())
 
 
 def first_world(options, seed=0):
@@ -99,7 +150,7 @@ class TestOffKeepsTheWire(unittest.TestCase):
         self.assertNotIn("color_boxes_by_item", wire["ctr_options"])
 
 
-class TestRetailBoxes(unittest.TestCase):
+class TestRetailBoxes(BuiltinOnly):
     def test_every_tier_matches_the_frozen_seating(self):
         for tier, value in TIERS.items():
             world = make_world(box_options(tier=tier), seed=2)
@@ -134,7 +185,8 @@ class TestRetailBoxes(unittest.TestCase):
             seen += 1
             self.assertEqual(check.get("boost", 0), boost, check["display_name"])
             self.assertEqual(check.get("stats", False), stats, check["display_name"])
-        self.assertEqual(seen, len(BOX_RULES))
+        # Every built-in rule shows; the A7-1 Papu spot past 15 is not in these files.
+        self.assertEqual(seen, len([key for key in BOX_RULES if key[1] <= SLOTS_PER_TRACK]))
         self.assertTrue(by_name["Oxide Station: Item Box 6"]["stats"])
         self.assertNotIn("boost", by_name["Oxide Station: Item Box 6"])
 
@@ -144,10 +196,13 @@ class TestRetailBoxes(unittest.TestCase):
         plan = make_world(box_options(tier="hard", progressive_stats="shared_global"), seed=1).ctr_content_plan
         self.assertFalse([c for c in boxes(plan) if "boost" in c])
         self.assertEqual({c["display_name"] for c in boxes(plan) if c.get("stats")},
-                         {f"{t}: Item Box {s}" for (t, s), (_b, st) in BOX_RULES.items() if st})
+                         {f"{t}: Item Box {s}" for (t, s), (_b, st) in BOX_RULES.items() if st and s <= SLOTS_PER_TRACK})
 
 
 class TestCustomBoxes(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(before_cp1())
+
     def test_named_track_takes_one_box_per_seat(self):
         for crates, count in ((8, 8), (15, 15), (40, 15), (1, 1)):
             plan = make_world(box_options(custom=[btp(crates)]), seed=4).ctr_content_plan
@@ -224,7 +279,7 @@ class TestCustomBoxes(unittest.TestCase):
         self.assertEqual(custom_packages.admit(btp(65536))["capabilities"]["weapon_crates"], 65536)
 
 
-class TestLogic(unittest.TestCase):
+class TestLogic(BuiltinOnly):
     def test_boost_and_stat_terms_gate_the_box(self):
         world = make_world(box_options(tier="hard", progressive_boost="shared_global",
                                        progressive_stats="shared_global"), seed=1)
@@ -286,6 +341,7 @@ class TestForgeries(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        cls.enterClassContext(before_cp1())
         cls.world = first_world(box_options(**copy.deepcopy(cls.OPTIONS)), seed=2)
         cls.plan = cls.world.ctr_content_plan
 

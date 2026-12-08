@@ -80,6 +80,68 @@ class TestModesByCapability(unittest.TestCase):
                                  "custom/fixture-loop/2.1": ["trophy", "relic"],
                                  "custom/relic-loop/1": ["relic"]})
 
+    def test_placed_letters_are_automatic_with_both_file_pins(self):
+        package = copy.deepcopy(UNKNOWN)
+        package.update(id="package/assembly-lane-n-gage/2.1",
+                       content_id="assembly-lane-n-gage", display_name="Assembly Lane N-Gage",
+                       evidence=[])
+        package["capabilities"].update(relic=False, ctr_tokens=False)
+        package.pop("relic_targets")
+        package["files"][0]["sha256"] = "b646db4e5564827ca228f08c3f9159593790203ab57b5bf8244bcc909353edae"
+        package["files"][1]["sha256"] = "2620d0f6b92d23497962ac1dcfa0dd6f283d44057a67918f72aa85db943aa723"
+        options = mode_options(custom=[package])
+        options.update(lettersanity="locations_and_items", letters_per_track=3)
+        for placed, origin, matches in [(False, True, True), (True, True, True),
+                                        (True, False, True), (True, True, False)]:
+            with self.subTest(placed=placed, origin=origin, matches=matches):
+                package["files"][1]["sha256"] = (
+                    "2620d0f6b92d23497962ac1dcfa0dd6f283d44057a67918f72aa85db943aa723"
+                    if matches else "00" * 32)
+                world = make_world(dict(options, placed_track_letters=placed, track_origin_letters=origin))
+                plan = world.ctr_content_plan
+                track = next(t for t in plan["tracks"] if t["origin"] == "custom")
+                active = matches
+                self.assertEqual(track["modes"], ["trophy", "ctr"] if active else ["trophy"])
+                self.assertEqual("placed_track_letters_v1" in plan["required_features"], active)
+                self.assertEqual(track.get("letters"), "CNK" if active and origin else None)
+                self.assertTrue(content_plan.validate(plan))
+                wire = world.fill_slot_data()
+                self.assertEqual(make_world({}, passthrough=wire).fill_slot_data(), wire)
+                if active and not origin:
+                    forged = copy.deepcopy(plan)
+                    next(t for t in forged["tracks"] if t.get("placed_letters"))["letters"] = "CTR"
+                    with self.assertRaisesRegex(OptionError, "invalid placed letter revision"):
+                        content_plan.validate(forged)
+
+    def test_remaining_ngage_challenges_keep_named_checks(self):
+        revisions = (
+            ("android-alley-n-gage", "Android Alley N-Gage",
+             "a06bbb0a6c171b702166271b1024830b7a12b3c1faf43477b1e28f218585665a",
+             "f13d8a876620f92bc69407f5de3d4b89eee93f9cbda0abc862529608f353c042", 35200400),
+            ("deep-sea-driving-n-gage", "Deep Sea Driving N-Gage",
+             "9a94ba597c53d5ca62f9d16a3622f713b1455ab48e9b93a7e22d5dc0b043fed8",
+             "285e03d7b414b98b73711bb08a8e96d1f6a1f1bbbb3e95a418a92c3aee8f88c8", 35204400),
+        )
+        for key, title, lev, vrm, base in revisions:
+            package = copy.deepcopy(UNKNOWN)
+            package.update(id=f"package/{key}/1.0.0", content_id=key, revision="1.0.0",
+                           display_name=title, evidence=[])
+            package["capabilities"].update(relic=False, ctr_tokens=False)
+            package.pop("relic_targets")
+            package["files"][0]["sha256"] = lev
+            package["files"][1]["sha256"] = vrm
+            options = mode_options(custom=[package])
+            for origin, slots in [(True, (11, 154, 151)), (False, (11, 12, 13))]:
+                with self.subTest(track=key, origin=origin):
+                    plan = make_world(dict(options, placed_track_letters=True, track_origin_letters=origin,
+                                           lettersanity="locations_and_items",
+                                           letters_per_track=3)).ctr_content_plan
+                    track = next(t for t in plan["tracks"] if t["origin"] == "custom")
+                    self.assertTrue(track["placed_letters"])
+                    self.assertEqual(track.get("letters"), "CNK" if origin else None)
+                    checks = {c["location"] for c in plan["checks"] if c["owner"] == track["id"]}
+                    self.assertTrue({base + offset for offset in (9, *slots)} <= checks)
+
     def test_relic_needs_a_lap_graph(self):
         d = relic_only()
         d["capabilities"]["time_trial"] = False
@@ -151,6 +213,11 @@ class TestCheckIdentities(unittest.TestCase):
 
 class TestStagesAndOrders(unittest.TestCase):
     def test_two_stages_draw_one_gate_per_multi_mode_pad(self):
+        # mode_pool is non-default: 6 Trophies, 54 Relics and 5 Tokens.
+        # Both stages use the physical hub's share of the whole selected family.
+        ceilings = {35010000: 6, **dict.fromkeys(range(35010001, 35010004), 54),
+                    **dict.fromkeys(range(35010004, 35010009), 5),
+                    **dict.fromkeys(range(35010009, 35010014), 5), 35010014: 4}
         for seed in range(12):
             plan = make_world(mode_options(custom=[copy.deepcopy(UNKNOWN), relic_only()]), seed=seed).ctr_content_plan
             records = {r["id"]: r["predicate"] for r in plan["requirements"]}
@@ -171,7 +238,11 @@ class TestStagesAndOrders(unittest.TestCase):
                 predicate = records[stage2]
                 items = predicate.get("items", [predicate.get("item")])
                 supply = sum(rows[i]["requirement_ceiling"] for i in items)
-                ceiling = 4 if 35010014 not in items else supply
+                ceiling = ceilings[items[0]]
+                if items[0] != 35010014:
+                    from .. import content_requirements, pad_scaling
+                    title = content_requirements.KEY_BY_PHYSICAL[int(pad['id'].split(':')[1])]
+                    ceiling = (ceiling * pad_scaling.hub_rank(title) + 3) // 4
                 self.assertTrue(1 <= predicate["count"] <= min(ceiling, supply))
 
     def test_single_stage_uses_the_entrance_gate_for_every_mode(self):
@@ -346,6 +417,8 @@ class TestNarrowStartEarlyOpener(unittest.TestCase):
     def test_a_narrow_start_places_an_early_key_and_fills(self):
         from Fill import distribute_items_restrictive
         from .. import sphere0_guard
+        # Whole-family hub bands restore seed 716's three-check start; seed 700
+        # now has four. Keep the narrow threshold and real early-Key fill test.
         world = make_world(artifact_244_options(), seed=716, stop_before="pre_fill")
         mw = world.multiworld
         start = [loc for loc in mw.get_reachable_locations(CollectionState(mw), 1) if loc.address]

@@ -17,7 +17,7 @@ import heapq
 import itertools
 from collections import Counter
 
-from . import content_bosses, content_capability, content_cups, content_fixed, content_laps, content_wumpa
+from . import box_spots, content_bosses, content_capability, content_cups, content_fixed, content_laps, content_pickups, content_wumpa
 
 #: Spots an opening has to leave, or a quarter of the plan's checks on a small one.
 FIT_ROOM = 5
@@ -118,17 +118,28 @@ def search(pool, room, target, reached=None, probes=PROBES, bundles=(), goals=()
         # One kind first, then two: a garage asks that, at any count. Then any mix.
         # Copies of one kind come at every count before any pair, or the pairs of
         # many kinds (a boost per racer) spend the probes before three of a kind.
-        found = opening(held, spots, [(name,) * size for size in range(2, spots + 1) for name in needed
-                                      if fits(held, (name,) * size)])
+        # Only valid groups reach opening() and spend probes. Enumerate that
+        # same prefix lazily, bounded by copies left rather than open checks:
+        # a wide sanity layout can have thousands of spots but one copy of
+        # each needed item. Building/filtering every impossible large group
+        # first used unbounded work outside the probe budget.
+        available = {name: left(held, name) for name in needed}
+        live = [name for name in needed if available[name] > 0]
+        most = max(available.values(), default=0)
+        found = opening(held, spots, ((name,) * size for size in range(2, min(spots, most) + 1)
+                                      for name in live if size <= available[name]))
         if found or spent[0] >= probes:
             return auxiliary + found
-        for size in range(2, spots + 1):
-            groups = [(a,) * n + (b,) * (size - n) for a, b in itertools.combinations(needed, 2) for n in range(1, size)]
-            found = opening(held, spots, [group for group in groups if fits(held, group)])
+        pairs = list(itertools.combinations(live, 2))
+        most = max((available[a] + available[b] for a, b in pairs), default=0)
+        for size in range(2, min(spots, most) + 1):
+            groups = ((a,) * n + (b,) * (size - n) for a, b in pairs
+                      for n in range(max(1, size - available[b]), min(size - 1, available[a]) + 1))
+            found = opening(held, spots, groups)
             if found or spent[0] >= probes:
                 return auxiliary + found
         for size in range(3, min(spots, MIXED_GROUP) + 1):
-            found = opening(held, spots, (group for group in itertools.combinations_with_replacement(needed, size)
+            found = opening(held, spots, (group for group in itertools.combinations_with_replacement(live, size)
                                           if len(set(group)) > 2 and fits(held, group)))
             if found or spent[0] >= probes:
                 return auxiliary + found
@@ -185,12 +196,13 @@ def term_met(node, held):
 
 
 def gate_names(plan, by_code, boost_item):
-    """Names of the items a pad, garage or boss asks for, with the boost and the
-    racer locks. Other items open little more than their own check, so an opening
+    """Names of the items an opening can spend on requirements and capabilities.
+    Other items open little more than their own check, so an opening
     can do without them, and Lettersanity alone would add over a hundred names to
     the search. That only ever finds less room than the seed has."""
     from .characters import CHARACTER_ID_TO_NAME
     from .progressive_capability import boost_item_name
+    from .tizi_madness import MASK_ITEM
     codes = set()
 
     def walk(node):
@@ -207,6 +219,9 @@ def gate_names(plan, by_code, boost_item):
     names |= racers | ({boost_item} if boost_item else set())
     if plan.get("capability", {}).get("boost_mode") == 2:
         names.update(boost_item_name(racer) for racer in racers)
+    if (box_spots.MASK_BOOST_FEATURE in plan.get("required_features", ())
+            and plan.get("global_checks", {}).get("itemsanity")):
+        names.add(MASK_ITEM)
     return names
 
 
@@ -272,10 +287,12 @@ class PlanReach:
     race won, boost ranks, letters and the `ctr_first` Trophy win. A fixed item
     counts once its check is open. What it cannot see counts as shut, so it finds no
     more room than the seed has: a stat term, Itemsanity's weapon arm, and the
-    Itemsanity and Hit checks, whose rules ask for a weapon or a kart."""
+    Itemsanity and Hit checks, whose rules ask for a weapon or a kart, and the
+    sanity pickups behind Tiger Temple's weapon-opened door."""
 
     def __init__(self, plan, rows, excluded, boost_item):
         self.plan = plan
+        from . import sanity
         from .characters import CHARACTER_ID_TO_NAME
         from .content_plan import first_race_checks, letter_requirements, merged_race
         from .progressive_capability import boost_item_name
@@ -283,16 +300,20 @@ class PlanReach:
         self.pads = {pad["id"]: pad for pad in plan["pads"]}
         self.encounters = {e["id"]: e for e in plan["encounters"]}
         self.code = {row.name: row.item for row in rows}
+        # A4-96: a track pad or boss race on Tizi Madness opens only with the
+        # Mask on an Itemsanity seed (tizi_madness.MaskGates).
+        from . import tizi_madness
+        self.mask_gates = tizi_madness.MaskGates(plan)
+        self.mask = self.code.get(tizi_madness.MASK_ITEM)
         self.boost = self.code.get(boost_item)
         self.base = {row.item: row.start_from_pool + row.start_additional for row in rows}
         self.pool = {row.name: row.remaining for row in rows if row.remaining > 0}
         self.letters = letter_requirements(plan)
-        self.letter_codes = {code: tuple(self.code.get(name) for name in names)
-                             for code, names in self.letters.items() if names}
         self._sweeps = {}
         self.pins = {code: self.code[name] for code, name in content_fixed.plan_placements(plan).items()
                      if name in self.code}
-        pins = content_fixed.plan_placements(plan)
+        # The checks only N. Oxide's Challenge can pay hold filler, so they are no slot for progression.
+        pins = {**content_fixed.plan_placements(plan), **content_fixed.plan_filler_pins(plan)}
         tracks = {t["id"]: t for t in plan["tracks"]}
         packages = {p["id"]: p for p in plan["packages"]}
         capability = plan.get("capability", {})
@@ -331,8 +352,8 @@ class PlanReach:
                     need = max(need, content_cups.prefix_boost(entries[route["entry_id"]], route["leg_id"], tracks,
                                                                capability, packages))
                 return need
-            if route["leg_id"] is not None and check["kind"] in ("wumpa", "podium"):
-                # A cup leg route of a Wumpa check or rung (row 10i): the
+            if route["leg_id"] is not None and check["kind"] in ("wumpa", "podium", *sanity.KINDS):
+                # A cup leg route of a shared track check: the
                 # earlier legs' finish, with the check's own rank on top.
                 return max(check.get("boost", 0), content_cups.prefix_boost(entries[route["entry_id"]], route["leg_id"],
                                                                            tracks, capability, packages))
@@ -355,30 +376,48 @@ class PlanReach:
                 return self.boost
             return self.code.get(boost_item_name(CHARACTER_ID_TO_NAME[lock]))
 
+        def boost_arms(check, route):
+            need = rank(check, route)
+            if not check.get(box_spots.MASK_BOOST_KEY):
+                return ((route, need),)
+            arms = [(route, need)] if need else []
+            if route["mode"] in box_spots.MASK_MODES:
+                mask_route = dict(route, boost_with_mask=True) if self.mask is not None else route
+                arms.append((mask_route, box_spots.MASK_BOOST_RANK))
+            return arms
+
         self.checks = []
+        # Like Itemsanity's own checks, these need a weapon this conservative
+        # opening model does not simulate. Do not budget their spots for free.
+        door_codes = sanity.door_codes(plan) if plan.get("global_checks", {}).get("itemsanity") else set()
+        repeatable = content_pickups.enabled(plan)
         for check in plan["checks"]:
             code = check["location"]
-            if check.get("stats") or check["kind"] in ("itemsanity", "hit"):
+            if check.get("stats") or check["kind"] in ("itemsanity", "hit") or code in door_codes:
                 continue
             spot = code not in pins and code != goal and code not in excluded
             if check["kind"] == content_wumpa.KIND:
                 spot = spot and spare_shop
                 self.checks.append((code, spot, floors[code], None))
             else:
-                self.checks.append((code, spot, None, [(region(route), later(route), route, rank(check, route), boost_of(route))
-                                                       for route in check["routes"]]))
-        self.spot_codes = {code for code, spot, _floor, _routes in self.checks if spot}
-        # Checks with the same letters and routes open together, so a sweep tests
-        # each such group once (most checks of a race share its routes).
+                self.checks.append((code, spot, None, [(region(route), later(route), route, need, boost_of(route))
+                                                       for raw in content_pickups.logic_routes(check, repeatable)
+                                                       for route, need in boost_arms(check, raw)]))
+        # A track can have many pickup codes with identical access. Evaluate
+        # each immutable route/letter predicate once per sweep, then retain all
+        # of its individual codes for fixed rewards and first-race proofs.
         groups = {}
-        for code, _spot, _floor, routes in self.checks:
+        self.shop_checks = []
+        for code, _spot, floor, routes in self.checks:
             if routes is None:
+                self.shop_checks.append((code, floor))
                 continue
-            key = (self.letter_codes.get(code, ()),
-                   tuple((own, later, need, boost, route["own_pad_id"], route["mode"])
-                         for own, later, route, need, boost in routes))
-            groups.setdefault(key, []).append(code)
-        self.route_groups = [(letters, routes, codes) for (letters, routes), codes in groups.items()]
+            letters = tuple(self.code.get(name) for name in self.letters.get(code, ()))
+            key = (letters, tuple((own, late, tuple(sorted(route.items())), need, boost)
+                                  for own, late, route, need, boost in routes))
+            groups.setdefault(key, ([], letters, routes))[0].append(code)
+        self.route_groups = tuple((tuple(codes), letters, tuple(routes)) for codes, letters, routes in groups.values())
+        self.spot_codes = {code for code, spot, _floor, _routes in self.checks if spot}
         self.income = [dict(own_pad_id=pad_id, mode=mode, later=later(dict(own_pad_id=pad_id, mode=mode)),
                             boost=boost_of(dict(own_pad_id=pad_id)),
                             need=content_capability.finish_boost(track, capability, content_wumpa.income_package(plan, track))
@@ -386,14 +425,25 @@ class PlanReach:
                        for _entry, pad_id, mode, track in content_wumpa.income_routes(plan)]
         # A plan with no Trophy or CTR income route banks in its cup legs (A3-7).
         self.income += [dict(own_pad_id=pad_id, mode="cup", later=False, boost=boost_of(dict(own_pad_id=pad_id)),
-                             need=content_wumpa.cup_income_need(plan, entry_id, leg_id))
+                             need=content_wumpa.cup_income_need(plan, entry_id, leg_id),
+                             mask=self.mask_gates.route(dict(entry_id=entry_id, leg_id=leg_id)))
                         for entry_id, pad_id, leg_id, _track in content_wumpa.cup_income_routes(plan)]
 
     def _met(self, requirement, held):
         return term_met(self.req[requirement], held)
 
+    def _mask_held(self, entry_id, held):
+        return not self.mask_gates.region(entry_id) or (self.mask is not None and held.get(self.mask, 0) > 0)
+
+    def _route_mask(self, route, held):
+        """Tizi Madness routes and the Itemsanity Boost 2 arm need a Mask receipt."""
+        required = route.get(box_spots.MASK_BOOST_KEY) or self.mask_gates.route(route)
+        return not required or (self.mask is not None and held.get(self.mask, 0) > 0)
+
     def _pad_open(self, pad, held):
         if not self._met(pad["entrance_req"], held):
+            return False
+        if not self._mask_held(pad["entry_id"], held):
             return False
         if pad["racer_lock"] is not None:
             from .characters import CHARACTER_ID_TO_NAME
@@ -435,40 +485,39 @@ class PlanReach:
                        for pad_id, pad in self.pads.items()}
         for encounter in self.encounters.values():
             region_open[encounter["id"]] = (self._met(self.pads[encounter["pad_id"]]["entrance_req"], held)
-                                            and self._met(encounter["requirement_id"], held))
+                                            and self._met(encounter["requirement_id"], held)
+                                            and self._mask_held(encounter["entry_id"], held))
 
-        def stage_open(pad_id, mode, opened):
-            pad = self.pads[pad_id]
-            if any(g["mode"] == mode and g["stage"] == 2 and not self._met(g["requirement_id"], held)
+        def stage_met(route, opened):
+            pad = self.pads[route["own_pad_id"]]
+            if any(g["mode"] == route["mode"] and g["stage"] == 2 and not self._met(g["requirement_id"], held)
                    for g in pad["mode_gates"]):
                 return False
             won = self.first.get(pad["id"], ())
             return not won or any(code in opened for code in won)
 
-        def stage_met(route, opened):
-            return stage_open(route["own_pad_id"], route["mode"], opened)
-
         opened = set()
         waiting = []
-        for letters, routes, codes in self.route_groups:
+        for codes, letters, routes in self.route_groups:
             if letters and not all(held.get(item, 0) for item in letters):
                 continue
-            usable = [(later, pad_id, mode) for own, later, need, boost, pad_id, mode in routes
-                      if need <= held.get(boost, 0) and region_open[own]]
-            if any(not later for later, _pad, _mode in usable):
+            usable = [(later, route) for own, later, route, need, boost in routes
+                      if need <= held.get(boost, 0) and region_open[own] and self._route_mask(route, held)]
+            if any(not later for later, _route in usable):
                 opened.update(codes)
             elif usable:
                 waiting.append((codes, usable))
         first = set(opened)
         for codes, usable in waiting:
-            if any(stage_open(pad_id, mode, first) for _later, pad_id, mode in usable):
+            if any(stage_met(route, first) for _later, route in usable):
                 opened.update(codes)
         opened -= {code for code, trophy in self.merged.items() if trophy not in opened}
         income = any(route["need"] <= held.get(route["boost"], 0) and region_open[route["own_pad_id"]]
-                     and (not route["later"] or stage_met(route, first)) for route in self.income)
+                     and (not route["later"] or stage_met(route, first))
+                     and (not route.get("mask") or (self.mask is not None and held.get(self.mask, 0) > 0))
+                     for route in self.income)
         key = self.code.get("Key")
-        opened.update(code for code, _spot, floor, routes in self.checks
-                      if routes is None and income and held.get(key, 0) >= floor)
+        opened.update(code for code, floor in self.shop_checks if income and held.get(key, 0) >= floor)
         return opened
 
     def _held(self, held):
@@ -530,16 +579,27 @@ class PlanReach:
         return counts.get(self.code[name], 0) > 0
 
 
-def fit(world, plan):
-    """(how the plan's best opening does, what fits), both (spots it leaves, spots to
-    spare in front of a fixed Key), so they compare. With Keys fixed the opening has
-    to reach the first Key, or it leaves none. Neither counts above what fits."""
-    from .content_plan import ITEM_BY_CODE, LOCATION_BY_CODE
-    from .sphere0_guard import BOOTSTRAP_START_CHECKS, starting_boost_item
+def plan_reach(world, plan):
+    """PlanReach of this slot's finished plan, with its exclude_locations and the
+    starting racer's first boost item (`boost_item`, None without boost)."""
+    from .content_plan import LOCATION_BY_CODE
+    from .sphere0_guard import starting_boost_item
     excluded = set(world.options.exclude_locations.value)
     excluded = {code for code, name in LOCATION_BY_CODE.items() if name in excluded}
     boost = starting_boost_item(world) if plan.get("capability", {}).get("boost_mode") else None
     reach = PlanReach(plan, world.ctr_content_items.rows, excluded, boost)
+    reach.boost_item = boost
+    return reach
+
+
+def fit(world, plan):
+    """(how the plan's best opening does, what fits), both (spots it leaves, spots to
+    spare in front of a fixed Key), so they compare. With Keys fixed the opening has
+    to reach the first Key, or it leaves none. Neither counts above what fits."""
+    from .content_plan import ITEM_BY_CODE
+    from .sphere0_guard import BOOTSTRAP_START_CHECKS
+    reach = plan_reach(world, plan)
+    boost = reach.boost_item
     checks = sum(check["kind"] != content_wumpa.KIND for check in plan["checks"])
     need = min(FIT_ROOM, BOOTSTRAP_START_CHECKS, checks // 4)
     gates = gate_names(plan, ITEM_BY_CODE, boost)

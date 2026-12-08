@@ -5,9 +5,9 @@
     {"id": "cups", "label": "Cups and Arenas", "options": ["cup_count", "cup_tracks", "cup_custom_legs", "one_lap_cups", "crystal_challenge_count", "crystal_arenas"]},
     {"id": "bosses", "label": "Bosses", "options": ["boss_garages", "boss_cups", "garage_requirement_level", "boss_track_shuffle", "boss_track_pool", "boss_opponent_shuffle", "boss_character_pool", "boss_track_assignment", "boss_kit_shuffle", "boss_attack_assignment", "boss_weapon_pool", "boss_attack_intensity", "boss_loss_easing", "oxide_attack_profile", "oxide_weapon_pool", "purple_cup_boss_gauntlet"]},
     {"id": "pads", "label": "Pads and Locks", "options": ["pad_placement", "race_mode_order", "adventure_structure", "warppad_unlock_requirements", "two_stage_density", "racer_locked_pads", "shuffle_keys", "shuffle_gems"]},
-    {"id": "checks", "label": "Checks", "options": ["podium_rungs", "cup_only_podium_rungs", "relic_perfect_checks", "lettersanity", "letters_per_track", "cup_sweep_checks", "lap_completion_checks", "item_box_count", "itemsanity", "crystalsanity", "wumpa_check", "hit_character"]},
-    {"id": "shop", "label": "Wumpa Shop", "options": ["wumpa_shop_slots", "wumpa_shop_prices", "wumpa_shop_logic_scale", "wumpa_shop_progression", "wumpa_shop_hints", "shop_hints_progression_only"]},
-    {"id": "items", "label": "Items and Traps", "options": ["trap_fill_percentage", "trap_weights", "wumpa_bundles", "reserve_top_up", "progressive_starting_wumpa", "turbo_grant", "tizi_helper", "trap_display"]},
+    {"id": "checks", "label": "Checks", "options": ["podium_rungs", "cup_only_podium_rungs", "relic_perfect_checks", "lettersanity", "letters_per_track", "cup_sweep_checks", "lap_completion_checks", "item_box_count", "itemboxsanity", "wumpasanity", "itemsanity", "crystalsanity", "wumpa_check", "hit_character"]},
+    {"id": "shop", "label": "Wumpa Shop", "options": ["wumpa_shop_slots", "wumpa_shop_prices", "wumpa_shop_logic_scale", "wumpa_shop_progression", "wumpa_shop_hints", "shop_hints_progression_only", "shop_trap_items"]},
+    {"id": "items", "label": "Items and Traps", "options": ["item_pool", "trap_fill_percentage", "trap_weights", "wumpa_bundles", "reserve_top_up", "progressive_starting_wumpa", "turbo_grant", "tizi_helper", "trap_display"]},
     {"id": "racers", "label": "Racers and Stats", "options": ["starting_character", "starting_roster", "character_unlocks", "remove_playable_oxide", "starting_stat_class", "penta_stats", "editable_stats", "progressive_stats"]},
     {"id": "boost", "label": "Boost", "options": ["progressive_boost", "progressive_boost_blue_fire", "logic_difficulty", "shortcut_knowledge"]},
     {"id": "display", "label": "Display", "options": ["warp_pad_item_display", "ap_item_type_colors", "color_boxes_by_item", "spoiler_items", "pad_approach_hints", "pad_hints_wait_for_spoiler", "pad_hints_progression_only", "race_type_selector", "tracker_pad_launch", "start_hints", "start_location_hints"]}
@@ -15,6 +15,7 @@
   "rules": [
     {"option": "oxide_1_optional", "visible_when": {"oxide_goal": ["101_percent"]}},
     {"option": "oxide_final_challenge_unlock", "visible_when": {"oxide_goal": ["101_percent"]}},
+    {"option": "item_pool", "label": "Relic Counts"},
     {"option": "oxide_final_challenge_relic_count", "label": "Final Challenge Relic Count", "visible_when": {"oxide_goal": ["101_percent"]}},
     {"option": "letters_per_track", "visible_when": {"lettersanity": ["locations_only", "locations_and_items"]}},
     {"option": "boss_loss_easing", "visible_when": {"boss_kit_shuffle": [true]}},
@@ -38,7 +39,6 @@
     "podium_rungs": [["held_1st", "Hold 1st"], ["held_3rd", "Hold 3rd"], ["held_5th", "Hold 5th"], ["finish_on_podium", "Finish on Podium"], ["finish_any", "Finish Any Place"]]
   },
   "guards": [
-    {"option": "crystal_challenge_count", "at_most_count_of": "crystal_arenas", "reason": "Check at least as many arenas as Crystal Challenges."},
     {"option": "boss_character_pool", "when": {"boss_garages": [true], "boss_opponent_shuffle": [true]}, "at_least": 4, "reason": "Opponent shuffle needs 4 racers: bosses never repeat."},
     {"option": "boss_character_pool", "when": {"boss_garages": [true], "boss_opponent_shuffle": [true], "oxide_goal": ["none", "any_percent", "101_percent"]}, "has": "Nitros Oxide", "at_least": 5, "reason": "With Nitros Oxide checked, check at least 5 racers."},
     {"option": "boss_weapon_pool", "when": {"boss_garages": [true], "boss_kit_shuffle": [true], "boss_attack_assignment": ["mixed_loadouts"]}, "at_least": 2, "reason": "Mixed loadouts need at least 2 weapons checked."},
@@ -52,12 +52,12 @@
     "deathlink_amnesty": "DeathLink is forced off in solo.",
     "retail_tracks": "A set of tracks. The Custom Tracks page and a YAML cover track choice.",
     "track_modes": "A dictionary of per-track modes. Set it in a YAML.",
+    "track_origin_letters": "Uses the default for installed custom tracks. Set it in a YAML.",
     "custom_tracks": "A list. The Custom Tracks page owns it.",
     "required_entries": "A list. The Custom Tracks page owns it.",
     "cortex_vortex_track": "The Custom Tracks page owns it.",
     "requirement_weights": "A dictionary of weights. Set it in a YAML.",
     "warp_pad_rules": "A dictionary of per-pad rules. Set it in a YAML.",
-    "item_pool": "A dictionary of item counts. Set it in a YAML.",
     "progression_balancing": "Balances progression between players; there is one player in solo.",
     "item_links": "Links item pools between players; there is one player in solo.",
     "local_items": "Keeps items local to a player; every item is local in solo.",

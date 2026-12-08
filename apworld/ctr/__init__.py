@@ -1,5 +1,4 @@
 import logging
-import json
 from typing import ClassVar, Dict, List
 
 from BaseClasses import MultiWorld, Item, Tutorial, ItemClassification
@@ -14,6 +13,7 @@ from .itemsanity import ITEM_NAMES
 from .custom_lettersanity import CUSTOM_LETTER_ITEM_DATA
 from .cortex_vortex import LETTER_ITEM_DATA as CORTEX_VORTEX_LETTER_ITEM_DATA
 from .minted_items_030 import ITEM_DATA as MINTED_030_ITEM_DATA, MINTED_TRAP_ITEM_NAMES
+from .character_looks import LOOKS as CHARACTER_LOOKS
 from .named_tracks import (NAMED_TRACKS, NAMED_TRACK_ITEM_DATA,
                            validate_tracks as _validate_named_tracks)
 from .Options import ctrAPOptions, create_option_groups
@@ -54,7 +54,7 @@ from .traps import (ALL_TRAP_ITEM_NAMES, FROZEN_TRAP_ITEM_NAMES,
 
 # SURFACE_ITEM_NAMES (the comfort-only #14/#15 pack) now lives in Items, beside
 # create_item; re-exported because it was importable from the package before.
-from . import Items
+from . import Items, content_item_pool
 from .Items import SURFACE_ITEM_NAMES
 from . import slot_data
 
@@ -159,6 +159,8 @@ class ctrAPWorld(World):
         # group is part of the checksummed datapackage.
         "Traps": set(ALL_TRAP_ITEM_NAMES) | set(MINTED_TRAP_ITEM_NAMES),
         "Itemsanity Weapons": set(ITEM_NAMES),
+        # Character looks (JL2): one filler item per look.
+        "Character Looks": set(CHARACTER_LOOKS),
     }
     # Issue #536: Characters, Stats (+ one per racer), CTR Letters, Filler,
     # Ignore Ground Types. Built from the registries; see item_groups.py.
@@ -192,15 +194,28 @@ class ctrAPWorld(World):
         one comes from v0.2.x and is refused with the client's sentence."""
         passthrough = getattr(self.multiworld, "re_gen_passthrough", {}).get(self.game)
         from . import content_plan
-        content_plan.swap_in_bundled_cortex(self)
         if passthrough:
             if "content_plan" not in passthrough:
                 raise OptionError("CTR: This room was made with v0.2.x. Play it on the v0.2.4 client.")
             content_plan.restore(self, passthrough)
         else:
-            from . import content_item_boxes
+            from . import character_looks, content_bosses, content_item_boxes, tizi_madness, track_origins
+            character_looks.park(self)
+            content_bosses.garages_off_goal_as_disabled(self.options)
+            content_plan.drop_duplicate_tracks(self)
+            content_plan.swap_in_bundled_cortex(self)
             content_item_boxes.settings(self.options)
+            content_plan.prune_transfers_for_excluded_tracks(self, tizi_madness.exclude_from_seed(self))
             content_plan.generate(self)
+            track_origins.prune_unused_option_names(self)
+        self._ctr_relic_prog = content_plan.relic_progression_map(self)
+        from .notices import emit_summary
+        emit_summary(self)
+
+    @classmethod
+    def stage_generate_early(cls, multiworld):
+        from .track_origins import restore_legacy_link_pools
+        restore_legacy_link_pools(multiworld, cls)
 
     def create_regions(self):
         from . import content_plan
@@ -209,6 +224,8 @@ class ctrAPWorld(World):
     @classmethod
     def stage_modify_multidata(cls, multiworld, multidata):
         from .custom_track_datapackage import embed_track_names
+        from .track_origins import preserve_legacy_package
+        preserve_legacy_package(multiworld, multidata, cls.game)
         embed_track_names(multiworld, multidata, cls.game)
 
     def set_rules(self):
@@ -243,7 +260,10 @@ class ctrAPWorld(World):
         sphere0_guard.mark_early_boost(self)
         # Plando on content plans (#133 PR 4f): Main.py has parsed the
         # blocks; check them before plando runs.
-        from . import content_item_pool
+        self.ctr_missing_plando = {}
+        self.ctr_link_replacements = []
+        content_item_pool.stage_start_items(self)
+        content_item_pool.prepare_pool_depletion(self)
         content_item_pool.check_planned_blocks(self)
 
     def pre_fill(self) -> None:
@@ -256,8 +276,10 @@ class ctrAPWorld(World):
         # slot_data, and the server supplies the real item placements.
         if getattr(self.multiworld, "generation_is_fake", False):
             return
-        from . import content_item_pool
         self.ctr_framework_accounting = content_item_pool.settle_after_plando(self)
+        self.ctr_link_replacements = None
+        from . import track_origins
+        track_origins._set_slot_option(self.options, "start_inventory_from_pool", self.ctr_content_original_starts)
         # Narrow starts (0.3.0 review finding 1): open the start before
         # the fill, see sphere0_guard.bootstrap_start.
         from . import sphere0_guard
@@ -270,13 +292,6 @@ class ctrAPWorld(World):
                 self._manual_rules_fill_check()
             else:
                 self._reshuffle_fill(self._panic_method())
-
-    def post_fill(self) -> None:
-        """Content plans (#133 PR 4f): refuse a fill that dropped a created
-        copy or moved one to the start inventory."""
-        if not getattr(self.multiworld, "generation_is_fake", False):
-            from . import content_item_pool
-            content_item_pool.audit_before_output(self)
 
     # Content plans, solo: how many other shuffles a dead-end fill may try. AP's
     # fill places items in a random order and can dead-end on a layout another
@@ -307,7 +322,6 @@ class ctrAPWorld(World):
             if self._rollback_simulate_fill(panic) is True:
                 if attempt:
                     self._ctr_fill_reshuffles = attempt
-                    logging.info("[CTR] fill dead-ended; green after %d reshuffle(s).", attempt)
                 return True
             self.multiworld.random.random()
         return False
@@ -412,7 +426,16 @@ class ctrAPWorld(World):
     # --- Item creation ---
 
     def create_item(self, name: str) -> "ctrAPItem":
-        return Items.create_item(self, name)
+        if type(name) is str:
+            return Items.create_item(self, name)
+        item = Items.create_item(self, str(name))
+        if isinstance(name, content_item_pool.FromPoolPlandoName):
+            self.ctr_missing_plando[item.name] = self.ctr_missing_plando.get(item.name, 0) + 1
+        elif isinstance(name, content_item_pool.LinkReplacementName):
+            replacements = getattr(self, "ctr_link_replacements", None)
+            if replacements is not None:
+                replacements.append(item)
+        return item
 
     def create_event(self, event: str):
         return ctrAPItem(
@@ -423,9 +446,17 @@ class ctrAPWorld(World):
         )
 
     def create_filler(self) -> Item:
-        # Standard AP World signature: the core itself calls create_filler() with
-        # no arguments on the panic_method='start_inventory' paths (Fill.py).
-        return self.create_item("Wumpa Fruit")
+        item = self.create_item("Wumpa Fruit")
+        # Main.py calls this between generate_basic and the link/plando pass.
+        # Those replacements are actual pool copies for the pre_fill audit.
+        if getattr(self, "ctr_pending_start_filler", 0):
+            self.ctr_created_items.append(item)
+            self.ctr_pending_start_filler -= 1
+        else:
+            replacements = getattr(self, "ctr_link_replacements", None)
+            if replacements is not None:
+                replacements.append(item)
+        return item
 
     def create_items(self):
         from . import content_plan
@@ -444,35 +475,41 @@ class ctrAPWorld(World):
         if text:
             hint_data[self.player] = text
 
-    @classmethod
-    def stage_post_fill(cls, multiworld) -> None:
-        """Prove the racer-lock self-lock invariant on the FILLED multiworld,
-        once for every CTR slot in the room.
-
-        Issue #209 names "a fill can never place a character's own unlock item
-        behind a pad that requires that same character" as a thing that has to
-        be built and proven, not asserted. With the unlock items as progression
-        AP's fill already guarantees it; this re-derives it from the real
-        placements so a future change to the lock selection cannot quietly
-        break it. A stage hook runs after every world's `post_fill`, so it sees
-        the final placements, and one shared all-items state serves every CTR
-        slot. No-op when racer locks are off.
-        """
-        characters.verify_room_no_self_lock(multiworld)
-        # Content plans (#133 PR 4f): no item of any slot is dropped.
-        from . import content_item_pool
-        content_item_pool.audit_room_before_output(multiworld)
-
     def write_spoiler(self, spoiler_handle) -> None:
-        """Record this seed's content plan, its boss encounters, plando and item
+        """Record this seed's pad requirements, boss encounters, plando and item
         link accounting, and the Hit Character Key fallback."""
-        spoiler_handle.write("\nCTR independent content/item plan:\n")
-        json.dump(self.ctr_content_plan, spoiler_handle, indent=2)
+        from . import pad_spoiler
+        player = self.multiworld.player_name[self.player]
+        spoiler_handle.write(f"\nCTR warp-pad unlock requirements ({player}):\n")
+        for line in pad_spoiler.lines(self.ctr_content_plan):
+            spoiler_handle.write(f"  {line}\n")
+        from . import track_rulings
+        if track_rulings.enabled(self.ctr_content_plan):
+            for package, family, revision, digest in track_rulings.spoiler_sources(self.ctr_content_plan):
+                spoiler_handle.write(f"\nCTR rulings for {package}: {family} from {revision} ({digest})")
         spoiler_handle.write("\nOriginal from-pool starts: " + repr(self.ctr_content_original_starts) + "\n")
         if getattr(self, "ctr_cortex_swap", None):
             spoiler_handle.write("CTR Cortex Vortex: the downloaded copy (" + ", ".join(self.ctr_cortex_swap)
                                  + ") was replaced by the Cortex Vortex that comes with CTR AP "
                                  "(cortex_vortex_track " + self.ctr_cortex_swap_mode + ").\n")
+        # The pad budget (A4-83) and the arena cap (A4-83b): one line, only when
+        # a count was changed.
+        budget = getattr(self, "ctr_pad_budget", None)
+        cap = getattr(self, "ctr_crystal_cap", None)
+        if budget and not cap:
+            spoiler_handle.write("CTR pad budget: asked for {} cups and {} Crystal Challenges, {} of the 27 normal "
+                                 "pads left after required tracks, shared out as {} cups and {} Crystal Challenges.\n"
+                                 .format(*budget["requested"], 27 - budget["required_tracks"], *budget["final"]))
+        elif cap and not budget:
+            spoiler_handle.write("CTR pad budget: asked for {} Crystal Challenges, but crystal_arenas lists {} "
+                                 "arenas, so the seed has {} Crystal Challenges.\n"
+                                 .format(cap["requested"], cap["arenas"], cap["arenas"]))
+        elif cap:
+            spoiler_handle.write("CTR pad budget: asked for {} cups and {} Crystal Challenges, crystal_arenas lists "
+                                 "{} arenas so the Crystal Challenges are capped at {}, {} of the 27 normal pads "
+                                 "left after required tracks, shared out as {} cups and {} Crystal Challenges.\n"
+                                 .format(budget["requested"][0], cap["requested"], cap["arenas"], cap["arenas"],
+                                         27 - budget["required_tracks"], *budget["final"]))
         # Boss opponent and kit shuffle on content plans.
         from . import content_bosses
         _lines = content_bosses.spoiler_lines(self.ctr_content_plan)
