@@ -43,11 +43,18 @@ jobs:
           persist-credentials: false
       - name: Toolchain (32-bit capable)
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q gcc-multilib g++-multilib glslang-tools
+          # A runner's package mirror sometimes serves an empty index for a
+          # minute; retry update + install instead of failing the whole run.
+          apt_retry() {
+            for n in 1 2 3 4 5; do
+              sudo apt-get update -q && sudo apt-get install -y -q "$@" && return 0
+              echo "apt attempt $n failed; retrying in 30s"; sleep 30
+            done
+            return 1
+          }
+          apt_retry gcc-multilib g++-multilib glslang-tools
           sudo dpkg --add-architecture i386
-          sudo apt-get update -q
-          sudo apt-get install -y -q libssl-dev:i386 zlib1g-dev:i386 openssl
+          apt_retry libssl-dev:i386 zlib1g-dev:i386 openssl
       - name: Vendor headers (pinned by ap/vendor/versions.lock)
         run: bash ap/vendor/fetch-deps.sh
       - name: Build and run this shard's harnesses, Python harnesses and boundary checks
