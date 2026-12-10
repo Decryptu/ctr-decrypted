@@ -25,6 +25,7 @@
 
 #include "platform/native_custom_tracks.c"
 #include "platform/native_cortex_music_select.h"
+#include "platform/native_custom_content_verify.c" /* the snowy-track music fallback reads the LEV */
 
 struct sData sdata_static;
 struct Data data;
