@@ -17,7 +17,6 @@ import sys
 
 # Docs about upstream itself, and this script.
 ALLOWED_FILES = {
-    "docs/UPSTREAM-ISSUES.md",
     "docs/DEVELOPMENT.md",
     "ROADMAP.md",
     "RELEASING.md",  # dowlle's release process, kept as he wrote it

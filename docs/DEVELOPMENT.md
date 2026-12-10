@@ -1,6 +1,6 @@
 # Working on CTR Decrypted
 
-Everything a new contributor needs. [ROADMAP.md](../ROADMAP.md) has what is in progress and planned; [UPSTREAM-ISSUES.md](UPSTREAM-ISSUES.md) summarizes the projects we draw from.
+Everything a new contributor needs. [ROADMAP.md](../ROADMAP.md) has what is in progress and planned.
 
 ## What this is
 A fork of [dowlle/ctr-native-ap](https://github.com/dowlle/ctr-native-ap) (the native CTR port, CTR-native, with an Archipelago client compiled in), plus enhancements ported from [High Octane](https://github.com/Rinnegatamante/Crash-Team-Racing-High-Octane) and fixes for bugs reported upstream. The base is dowlle's `main`. Only content-plan seeds (`ctr.apworld` 0.3.0 and later) are played; older seed formats are kept only when that costs nothing, and dropped when they get in the way of a sync or new work. Game, client and Archipelago world live in one repository so they are versioned together: the world in `apworld/ctr` was imported with its history from [dowlle/ctr-archipelago-apworld](https://github.com/dowlle/ctr-archipelago-apworld) (`worlds/ctr`). The game reads assets from the player's own NTSC-U disc image (`assets/ctr-u.bin`); nothing copyrighted is in the repo.
