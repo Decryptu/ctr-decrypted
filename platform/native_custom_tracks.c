@@ -10,6 +10,10 @@
 #include <platform/native_assets.h>
 #include <platform/native_custom_package.h>
 #include <platform/native_custom_music.h>
+#include <platform/native_custom_content_verify.h>
+
+// The retail level whose music a snowy or icy custom track falls back to.
+#define CUSTOM_TRACK_SNOWY_MUSIC_LEVEL 12 /* POLAR_PASS */
 #endif
 
 #include <stdio.h>
@@ -739,14 +743,26 @@ int CustomTrack_MusicFallbackLevel(int levelID, int adventureCupActive, int cupI
 	const struct CustomTrackRaceContext *race = CustomTrack_StandaloneContext(levelID);
 	int garage;
 
+	// A track with snow or ice plays Polar Pass, whose bank holds the snow and
+	// ice samples, as offline custom races do (CustomOffline_MusicFallbackLevel).
 	if (race != NULL)
-		return !race->retail && CustomTrack_ServingLoad(levelID, adventureCupActive, cupID)
-		       ? CustomMusic_FallbackPick(race->roomIdentity, race->trackID) : -1;
+	{
+		if (race->retail || !CustomTrack_ServingLoad(levelID, adventureCupActive, cupID))
+			return -1;
+		if (CustomContentVerify_LevHasSnowOrIce(s_standaloneLev.bytes, s_standaloneLev.size))
+			return CUSTOM_TRACK_SNOWY_MUSIC_LEVEL;
+		return CustomMusic_FallbackPick(race->roomIdentity, race->trackID);
+	}
 	if (CustomTrack_ServingLoad(levelID, adventureCupActive, cupID))
 		return CustomMusic_FallbackPick(0, s_descriptor.levSha256);
 	garage = CustomTrack_GarageVenueServing(levelID, bossID, adventureBossActive);
 	if (garage >= 0)
+	{
+		if (CustomTrack_BossVenueLoadMatches(levelID, bossID) &&
+		    CustomContentVerify_LevHasSnowOrIce(s_bossVenueLoad.lev.bytes, s_bossVenueLoad.lev.size))
+			return CUSTOM_TRACK_SNOWY_MUSIC_LEVEL;
 		return CustomMusic_FallbackPick(s_garageVenue[garage].roomIdentity, s_garageVenue[garage].trackID);
+	}
 	if (CustomTrack_OxideFinalServing(levelID, bossID, adventureBossActive) ||
 	    CustomTrack_CortexTrackServing(levelID, adventureBossActive))
 		return CustomMusic_FallbackPick(0, s_oxideFinalDescriptor.levSha256);

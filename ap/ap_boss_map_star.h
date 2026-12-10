@@ -6,7 +6,8 @@
 // Boss garage star on the hub map (game/232/AH_Map.c), #458 follow-up.
 //
 // The open garage of an unbeaten boss shows a blinking star with an arrow
-// ring: the garage's "accessible" glow. A boss counted as beaten shows no star.
+// ring: the garage's "accessible" glow. A boss counted as beaten shows a still
+// red star, as retail does for a beaten boss.
 //
 // Without a Bosses goal, "beaten" is the checked boss race location: once it
 // is checked, racing the boss gives nothing more, whoever checked it.

@@ -126,6 +126,9 @@ int CustomContentVerify_ReadPair(const char *levPath, const char *vrmPath,
 	                              struct CustomContentOwnedPair *pair,
 	                              char *error, size_t errorBytes);
 void CustomContentVerify_FreePair(struct CustomContentOwnedPair *pair);
+/* 1 when the LEV's drivable ground has snow or ice (the music fallback plays
+   Polar Pass for it), 0 when not or when the bytes do not parse. */
+int CustomContentVerify_LevHasSnowOrIce(const unsigned char *lev, size_t bytes);
 
 /* The weapon crates (PU_RANDOM_CRATE instances) of an acquired LEV, in
    instance-table order: out[i] holds x, y, z and the Y turn of the i-th one,

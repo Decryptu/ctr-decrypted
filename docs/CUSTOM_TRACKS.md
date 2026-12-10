@@ -602,7 +602,9 @@ bank and song of a random retail race level instead (`CustomMusic_FallbackPick`,
 one of the 18 race tracks, bank and song from the same level). The pick is
 made per track from the room identity and the track key (offline: from the
 package pin), so it is stable across Retry and across sessions of one room and
-the same in Arcade, Time Trial, seed races and boss venues. Every music
+the same in Arcade, Time Trial, seed races and boss venues. A track whose
+drivable ground has snow or ice plays Polar Pass instead, because that bank
+holds the snow and ice samples (`CustomContentVerify_LevHasSnowOrIce`). Every music
 decision logs one line with its reason, and each race logs once which song data
 is active when the song starts.
 
