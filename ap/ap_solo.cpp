@@ -1912,7 +1912,6 @@ void HideRelicOnlyDescriptor(const std::string &key, const std::string &revision
 {
 	const std::string plain = AP_SoloDescriptorFileName(key, revision);
 	const nlohmann::json files = nlohmann::json::parse(filesJson, nullptr, false);
-	std::error_code ec;
 	if (plain.empty() || !files.is_array() || SoloRootIsLink())
 		return;
 	// PS2: a Relic build may also sit under its own build name.
@@ -1922,7 +1921,7 @@ void HideRelicOnlyDescriptor(const std::string &key, const std::string &revision
 		for (const char *folder : {"tracks", "needs-laps"})
 		{
 			const fs::path dir = fs::u8path(SoloPath(folder));
-			if (name.empty() || fs::is_symlink(dir, ec))
+			if (name.empty() || NativeFs_IsLink(dir))
 				continue;
 			const fs::path target = dir / fs::u8path(name);
 			const auto kept = nlohmann::json::parse(ReadSmallPlainFile(target, kDescriptorMax), nullptr, false);
@@ -1948,7 +1947,6 @@ void RetireExactBuild(const std::string &key, const std::string &revision, const
 	const nlohmann::json files = what.is_object() ? what.value("files", nlohmann::json()) : nlohmann::json();
 	const std::string uuid = what.is_object() ? AP_SoloJsonString(what, "uuid") : std::string();
 	const std::string plain = AP_SoloDescriptorFileName(key, revision);
-	std::error_code ec;
 	if (plain.empty() || !files.is_array() || uuid.empty() || SoloRootIsLink())
 		return;
 	const std::string build = AP_SoloBuildDescriptorFileName(key, revision, AP_SoloBuildTag(files));
@@ -1957,7 +1955,7 @@ void RetireExactBuild(const std::string &key, const std::string &revision, const
 		for (const char *folder : {"tracks", "needs-laps"})
 		{
 			const fs::path dir = fs::u8path(SoloPath(folder));
-			if (name.empty() || fs::is_symlink(dir, ec))
+			if (name.empty() || NativeFs_IsLink(dir))
 				continue;
 			const fs::path target = dir / fs::u8path(name);
 			const auto kept = nlohmann::json::parse(ReadSmallPlainFile(target, kDescriptorMax), nullptr, false);

@@ -16,7 +16,7 @@ What it builds (`ctr_native_authoring`):
 - the AI lap recorder.
 
 How the custom track system works, file by file:
-[`docs/CUSTOM_TRACKS.md`](docs/CUSTOM_TRACKS.md).
+[`docs/CUSTOM_TRACKS.md`](../../docs/CUSTOM_TRACKS.md).
 
 ## Build (Linux)
 

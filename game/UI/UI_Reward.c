@@ -39,7 +39,7 @@ enum
 {
 	UI_LAP_TIME_NATIVE_MAX_LAPS = 10,
 	UI_LAP_TIME_NATIVE_MAX_DRIVERS = 8,
-	UI_LAP_TIME_RETAIL_SLOTS = 2 * UI_LAP_TIME_LAPS_PER_PLAYER,
+	UI_LAP_TIME_RETAIL_PLAYERS = 2,
 };
 
 static s32 s_nativeLapTimes[UI_LAP_TIME_NATIVE_MAX_DRIVERS][UI_LAP_TIME_NATIVE_MAX_LAPS];
@@ -90,7 +90,7 @@ void UI_LapTime_Format(char *text, s32 lapTime)
 void UI_SaveLapTime(s32 lapIndex, s32 lapTime, s16 driverID)
 {
 	s32 *minuteSlots = GAME_LAP_MINUTE_UNITS;
-	s32 playerLapIndex = ((s32)driverID * UI_LAP_TIME_LAPS_PER_PLAYER) + lapIndex;
+	s32 playerLapIndex;
 	s32 numMinutes;
 	s32 tenSeconds;
 	s32 seconds;
@@ -101,12 +101,14 @@ void UI_SaveLapTime(s32 lapIndex, s32 lapTime, s16 driverID)
 		s_nativeLapTimes[driverID][lapIndex] = lapTime;
 	}
 
-	if ((playerLapIndex < 0) || (playerLapIndex >= UI_LAP_TIME_RETAIL_SLOTS))
+	if ((driverID < 0) || (driverID >= UI_LAP_TIME_RETAIL_PLAYERS) ||
+	    (lapIndex < 0) || (lapIndex >= UI_LAP_TIME_LAPS_PER_PLAYER))
 	{
 		return;
 	}
 #endif
 
+	playerLapIndex = ((s32)driverID * UI_LAP_TIME_LAPS_PER_PLAYER) + lapIndex;
 	numMinutes = (minuteSlots[playerLapIndex] = lapTime / UI_LAP_TIME_TICKS_PER_MINUTE);
 
 	if (UI_LAP_TIME_MAX_MINUTES < numMinutes)

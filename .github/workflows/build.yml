@@ -126,6 +126,13 @@ jobs:
             mingw-w64-i686-gcc mingw-w64-i686-cmake
             mingw-w64-i686-ninja mingw-w64-i686-openssl
             mingw-w64-i686-zlib
+      - name: Check Windows junction handling
+        if: matrix.variant == 'ap'
+        run: |
+          test_dir="$(mktemp -d)"
+          trap 'rm -f -- "$test_dir/test-fs-link.exe"; rmdir -- "$test_dir"' EXIT
+          g++ -std=c++17 -Wall -Wextra -I include tools/test-fs-link.cpp -o "$test_dir/test-fs-link.exe"
+          "$test_dir/test-fs-link.exe"
       - name: Restore compiler cache
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

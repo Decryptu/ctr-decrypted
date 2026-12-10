@@ -4,6 +4,7 @@ tools/test-calmer-feed.c
 tools/test-calmer-feed-production.py
 tools/test-builtin-manifest.py
 tools/test-fs-link.cpp
+cmd native-filesystem :: python3 tools/ci/check-native-filesystem.py
 tools/test-instance-pool.c
 tools/test-ai-difficulty-menu.py
 tools/test-ai-racers.c
@@ -151,6 +152,7 @@ tools/test-native-clip-scratch.c
 tools/test-native-rendered-lists.py
 tools/test-native-spawn-pools.c
 tools/test-native-ptr-scratch.c
+tools/test-native-lap-times.c
 tools/test-navrec-label.c
 tools/test-navrec.c
 tools/test-navrec-production.py

@@ -8,4 +8,4 @@
 
 Gem Cup templates replace count, track selection and both gauntlet toggles; a meta name ending in `-gauntlet` enables the toggles, while other Gem Cup arms disable them.
 
-A failed generation uploads its YAML and log as `fuzz-failure-<arm>`. The log records the generation seed and `PYTHONHASHSEED`; use both to reproduce it. See [development testing](../../docs/DEVELOPMENT.md#world-tests-and-fuzzing) for reproduction and release gates.
+A failed generation uploads its YAML and log as `fuzz-failure-<arm>`. The log records the generation seed and `PYTHONHASHSEED`. Use both to reproduce it in the [Archipelago test checkout](../../docs/DEVELOPMENT.md#testing).

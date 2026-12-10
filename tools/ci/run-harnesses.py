@@ -31,11 +31,11 @@ Usage:
   tools/ci/run-harnesses.py --shard K/N --results DIR  run a weighted shard, K from 0
   tools/ci/run-harnesses.py --summary DIR --count N   check all shard results
 """
-import concurrent.futures, glob, hashlib, os, re, shlex, shutil, subprocess, sys, time
+import concurrent.futures, glob, hashlib, os, re, shlex, shutil, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 LIST = os.path.join(ROOT, "tools", "ci", "harnesses.txt")
-OUT = os.environ.get("HARNESS_OUT", "/tmp/ctr-harness")
+OUT = os.environ.get("HARNESS_OUT") or os.path.join(tempfile.gettempdir(), "ctr-harness")
 JSON_INC = os.environ.get("HARNESS_JSON_INCLUDE", "ap/vendor/json/include")
 JOBS = int(os.environ.get("HARNESS_JOBS", "0")) or os.cpu_count() or 1
 # Sources are UTF-8. Python steps open files in UTF-8 mode, as on Linux;
@@ -83,19 +83,18 @@ def header_command(src):
 
 def build_command(src):
     name = os.path.splitext(os.path.basename(src))[0]
-    # Forward slash, not os.path.join: on Windows a backslash would be eaten
-    # by shlex.split below, and the binary would land beside the folder.
-    out = OUT.rstrip("/") + "/" + name
+    out = os.path.join(OUT, name)
+    out_arg = shlex.quote(out)
     cmd = header_command(src)
     if cmd:
         # rewrite the header's -o target to our output dir
-        cmd = re.sub(r"-o\s+\S+", lambda _: "-o " + out, cmd)
+        cmd = re.sub(r"-o\s+\S+", lambda _: "-o " + out_arg, cmd)
         if "-o " not in cmd:
-            cmd += " -o " + out
-        cmd = cmd.replace("ap/vendor/json/include", JSON_INC)
+            cmd += " -o " + out_arg
+        cmd = cmd.replace("ap/vendor/json/include", shlex.quote(JSON_INC))
     else:
         tmpl = DEFAULT_CPP if src.endswith(".cpp") else DEFAULT_C
-        cmd = tmpl.format(out=out, src=src)
+        cmd = tmpl.format(out=out_arg, src=shlex.quote(src))
         # production units a harness links against when it names them
         text = open(os.path.join(ROOT, src), encoding="utf-8", errors="replace").read()
         for needle, unit in EXTRA_UNITS.items():
@@ -191,7 +190,7 @@ def run_one(src):
         if b.returncode != 0 and os.name == "nt":
             stubbed = unreached_stubs(src, out, b.stderr + b.stdout)
             if stubbed:
-                cmd += " " + stubbed
+                cmd += " " + shlex.quote(stubbed)
                 b = subprocess.run(shlex.split(cmd), cwd=ROOT, capture_output=True, text=True, timeout=600)
     except Exception as e:  # noqa: BLE001
         return "build-error", cmd, str(e)

@@ -102,4 +102,12 @@ typedef PSX_PTR(struct IconGroup4) PsxIconGroup4Ptr;
 typedef PSX_PTR(struct TextureLayout) PsxTextureLayoutPtr;
 typedef PSX_PTR(struct ModelAnim) PsxModelAnimPtr;
 
+#if defined(CTR_NATIVE)
+#if defined(__cplusplus)
+static_assert(sizeof(PsxVoidPtr) == 4 && alignof(PsxVoidPtr) == 4, "PSX pointer layout");
+#else
+_Static_assert(sizeof(PsxVoidPtr) == 4 && _Alignof(PsxVoidPtr) == 4, "PSX pointer layout");
+#endif
+#endif
+
 #endif

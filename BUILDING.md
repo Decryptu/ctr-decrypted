@@ -2,30 +2,6 @@
 
 Developer documentation for CTR Native and its Archipelago build. For playing, see the [README](README.md).
 
-## Philosophy
-
-- **No byte budget.** Game source lives in `game/` as our own copies. Edit freely.
-- **No PSX toolchain.** Targets Windows, Linux and macOS with SDL3. No MIPS compiler needed.
-- **Clean platform layer.** `main.c` owns process startup; host details stay in `platform/native_*`.
-- **No build system nonsense.** Just `build.bat` / `build.sh`.
-- **Fully static build.** Single executable, zero dependencies. SDL3 is compiled from vendored source and linked statically.
-
-## Directory Layout
-
-```
-ctr_native/
-  main.c              Entrypoint and native platform boundary
-  platform/           Native-owned audio, input, memcard, CD, and PSX facade glue
-  ap/                 Archipelago client layer (only compiled with CTR_AP)
-  build.bat           Windows build (MinGW32)
-  build.sh            Linux build
-  game/               Our copies of all decompiled game source (943 files)
-    game_unity.h      Ordered unity include chain for all game source files
-  include/            Project headers (structs, globals, declarations, platform facade)
-  externals/
-    SDL/              SDL3 source (static build)
-```
-
 ## Prerequisites
 
 ### Windows
@@ -214,26 +190,6 @@ assets/
 
 Internal builds can record a small bug report folder. See [docs/REPLAYS.md](docs/REPLAYS.md).
 
-## Architecture
+## Engine changes
 
-```
-main.c (entrypoint)
-  |
-  +-- platform/native_* (platform shell, audio, input, memcard, CD, renderer, PSX facade glue)
-  |
-  +-- game/game_unity.h
-        |
-        +-- game/ (all decompiled game source)
-              |
-              +-- include/ (headers: structs, globals, declarations)
-```
-
-- `CTR_NATIVE` is defined for native host/platform-specific code
-- The default build uses 32-bit mode while remaining PSX address-shaped data and host-pointer contracts are audited. GPU primitive links are bridged through 24-bit native tokens; see [docs/MEMORY_MODEL.md](docs/MEMORY_MODEL.md).
-
-Further internals: [docs/DATA_SECTIONS.md](docs/DATA_SECTIONS.md), [docs/OVERLAYS.md](docs/OVERLAYS.md).
-
-## Roadmap
-
-- Clean up `game/` copies: strip byte-budget hacks and route platform-specific code through `CTR_NATIVE`
-- Keep reducing 32-bit host-pointer assumptions in PSX-shaped data, and keep pruning inherited compatibility code now owned in `include/` and `platform/`.
+For disc layouts and native pointer boundaries, see the [memory model](docs/MEMORY_MODEL.md) and [64-bit checks](docs/64BIT.md#checking). For upstream imports and gameplay testing, see the [development guide](docs/DEVELOPMENT.md).

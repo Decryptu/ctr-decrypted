@@ -1,6 +1,6 @@
 # Roadmap
 
-Open work only: what is in progress, what is planned, what may come, and what is not planned. A finished item is deleted. Standing design rules live in the doc of the feature they govern ([docs/](docs/)), not here.
+Open work and standing scope decisions.
 
 - How to work on the project: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 

@@ -1,5 +1,6 @@
 """Write a custom track package (docs/CUSTOM_TRACKS.md section 3) from a LEV and VRM."""
-import hashlib, json, os, re, shutil, sys, uuid
+import argparse
+import hashlib, json, os, re, shutil, uuid
 
 
 def canonical(manifest):
@@ -57,5 +58,11 @@ def build(lev, vrm, title, key, version, store, author='Decrypt', picture=None, 
 
 
 if __name__ == '__main__':
-    lev, vrm, title, key, store = sys.argv[1:6]
-    print(build(lev, vrm, title, key, '1.0.0', store))
+    parser = argparse.ArgumentParser(description="Build a custom track package and print its pin.")
+    parser.add_argument("lev", help="source level file")
+    parser.add_argument("vrm", help="source texture file")
+    parser.add_argument("title", help="track name shown in the game")
+    parser.add_argument("key", help="stable game/course key used for the package UUID")
+    parser.add_argument("store", help="output directory for the pinned package")
+    args = parser.parse_args()
+    print(build(args.lev, args.vrm, args.title, args.key, '1.0.0', args.store))

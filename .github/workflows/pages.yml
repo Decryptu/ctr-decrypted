@@ -12,7 +12,7 @@ on:
     branches: [main, dev]
     paths:
       - 'site/**'
-      - '*.md'
+      - '**/*.md'
       - 'docs/**'
       - 'apworld/ctr/**'
       - 'platform/icon/**'
@@ -20,7 +20,7 @@ on:
   pull_request:
     paths:
       - 'site/**'
-      - '*.md'
+      - '**/*.md'
       - 'docs/**'
       - 'apworld/ctr/**'
       - 'platform/icon/**'

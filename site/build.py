@@ -2,6 +2,7 @@
 written in site/ itself (the Start here checklist and the YAML builder).
 
     python site/build.py OPTIONS_JSON OUT_DIR
+    python site/build.py --check-links
 
 OPTIONS_JSON comes from site/dump_options.py. The pages are rendered from the
 Markdown files listed in PAGES, so the site never holds a second copy of a doc.
@@ -15,7 +16,12 @@ import os
 import posixpath
 import re
 import shutil
+import subprocess
 import sys
+from functools import lru_cache
+from html.parser import HTMLParser
+from pathlib import Path
+from urllib.parse import quote, unquote, urlsplit
 
 import markdown
 
@@ -76,29 +82,79 @@ def render_md(text):
                              extension_configs={"toc": {"permalink": False}})
 
 
+class DocLinks(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.anchors = set()
+        self.links = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if "id" in attrs:
+            self.anchors.add(attrs["id"])
+        url = attrs.get({"a": "href", "img": "src"}.get(tag))
+        if url:
+            self.links.append(url)
+
+
+def check_doc_links():
+    """Validate first-party Markdown links using the site's Markdown renderer."""
+    root = Path(ROOT).resolve()
+    paths = subprocess.check_output(
+        ["git", "ls-files", "-z", "--", "*.md"], cwd=root, text=True, encoding="utf-8"
+    ).split("\0")
+
+    @lru_cache(maxsize=None)
+    def parse(path):
+        doc = DocLinks()
+        doc.feed(render_md(path.read_text(encoding="utf-8-sig")))
+        return doc
+
+    errors = []
+    for path in filter(None, paths):
+        if path.startswith(("externals/", "vendor/", "include/psn00bsdk/")) or not (root / path).is_file():
+            continue
+        src = root / path
+        for link in parse(src).links:
+            url = urlsplit(link)
+            if url.scheme or url.netloc:
+                continue
+            target = (src.parent / unquote(url.path)).resolve() if url.path else src
+            if not target.is_relative_to(root) or not target.exists():
+                errors.append(f"{path}: missing repository link target {link}")
+            elif (url.fragment and target.suffix == ".md"
+                  and unquote(url.fragment) not in parse(target).anchors):
+                errors.append(f"{path}: missing Markdown anchor {link}")
+    if errors:
+        raise SystemExit("\n".join(errors))
+
+
 def rewrite_links(body, src, out_dir):
     """Point relative links at pages, GitHub or copied images."""
     src_dir = posixpath.dirname(src)
 
     def fix(m):
-        attr, quote, url = m.group(1), m.group(2), m.group(3)
+        attr, delimiter, url = m.group(1), m.group(2), m.group(3)
         if url.startswith(SITE_URL):
-            return f'{attr}={quote}{url[len(SITE_URL):] or "index.html"}{quote}'
+            return f'{attr}={delimiter}{url[len(SITE_URL):] or "index.html"}{delimiter}'
         if re.match(r"^[a-z]+:|^#|^//", url):
             return m.group(0)
         path, _, anchor = url.partition("#")
-        target = posixpath.normpath(posixpath.join(src_dir, html.unescape(path)))
+        target = posixpath.normpath(posixpath.join(src_dir, unquote(html.unescape(path))))
+        target_path = os.path.join(ROOT, *target.split("/"))
+        if not os.path.exists(target_path):
+            raise ValueError(f"{src}: missing repository link target {url}")
         if attr == "src":
             dest = os.path.join(out_dir, *target.split("/"))
             os.makedirs(os.path.dirname(dest), exist_ok=True)
-            shutil.copyfile(os.path.join(ROOT, *target.split("/")), dest)
+            shutil.copyfile(target_path, dest)
             new = target
         elif target in PAGES:
             new = PAGES[target] + (f"#{anchor}" if anchor else "")
         else:
-            kind = "tree" if os.path.isdir(os.path.join(ROOT, *target.split("/"))) else "blob"
-            new = f"{REPO_URL}/{kind}/main/{target}" + (f"#{anchor}" if anchor else "")
-        return f'{attr}={quote}{html.escape(new)}{quote}'
+            kind = "tree" if os.path.isdir(target_path) else "blob"
+            new = f"{REPO_URL}/{kind}/main/{quote(target)}" + (f"#{anchor}" if anchor else "")
+        return f'{attr}={delimiter}{html.escape(new)}{delimiter}'
     return re.sub(r'\b(href|src)=(["\'])(.*?)\2', fix, body)
 
 
@@ -141,6 +197,9 @@ def page(template, title, current, body, head="", main_class="", body_class="", 
 
 
 def main():
+    check_doc_links()
+    if sys.argv[1:] == ["--check-links"]:
+        return
     options_json, out_dir = sys.argv[1], sys.argv[2]
     if os.path.isdir(out_dir):
         shutil.rmtree(out_dir)
