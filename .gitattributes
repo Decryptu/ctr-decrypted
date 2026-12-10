@@ -16,6 +16,9 @@ vendor/** text eol=lf
 # The world is packed into ctr.apworld and its test fixtures are checked against
 # SHA256 pins of their LF bytes, so a Windows checkout must not convert it.
 apworld/** text eol=lf
+# Shipped game assets go into every platform's release archive, which the
+# release assembly check requires to be byte-identical across platforms.
+assets/** text=auto eol=lf
 
 # Vendored upstream snapshots are byte-preserved.
 /externals/maspsx/** -text

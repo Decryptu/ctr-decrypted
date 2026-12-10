@@ -39,7 +39,7 @@ The root and `tools/` keep dowlle's layout, including files we don't use (`build
 From PowerShell, set `MSYSTEM=MINGW32` and `CHERE_INVOKING=1` and call `C:\msys64\usr\bin\bash.exe -lc "<command>"`.
 
 ### Windows gotchas
-- **Line endings.** Text files are stored with LF (`* text=auto`). `.gitattributes` forces LF on `*.sh`, `*.py`, `*.yml`, `*.patch` and `*.lock`, since the vendor patch hashes depend on it. `fetch-deps.sh` clones with your global git config, so if its tree-hash check fails under `core.autocrlf=true`, run it with `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.autocrlf GIT_CONFIG_VALUE_0=false` from the MSYS2 or WSL shell; Git for Windows' own bash patches the websocketpp tree differently and the hash check rejects it.
+- **Line endings.** Text files are stored with LF (`* text=auto`). `.gitattributes` forces LF on `*.sh`, `*.py`, `*.yml`, `*.patch` and `*.lock`, since the vendor patch hashes depend on it, and on `assets/`, since every platform's release archive must carry the same asset bytes. `fetch-deps.sh` clones with your global git config, so if its tree-hash check fails under `core.autocrlf=true`, run it with `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.autocrlf GIT_CONFIG_VALUE_0=false` from the MSYS2 or WSL shell; Git for Windows' own bash patches the websocketpp tree differently and the hash check rejects it.
 - **Path length.** Keep the checkout at a short path. The repo uses `core.longpaths=true`.
 - **Pointer size.** Windows releases build as 32-bit x86, Linux releases as 64-bit (x86_64 and arm64). Disc-format structs hold PSX addresses, never host pointers: read [64BIT.md](64BIT.md) before touching level, model or nav data.
 
