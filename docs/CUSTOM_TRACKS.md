@@ -10,7 +10,7 @@ and most decisions have a host harness under `tools/test-custom-*`.
 There are two ways a custom track reaches the engine. Both end in the same
 byte-serving hook (section 6).
 
-- **Packages (offline).** A verified, immutable folder per track revision,
+- **Packages (offline).** A verified manifest and immutable files per track revision,
   installed from Project Saphi, from the Decrypted track catalogue, from an
   xdelta patch or by hand, and raced from
   extra pages on the normal Arcade and Time Trial track selector. Every build
@@ -82,7 +82,8 @@ directory, the same place as `config.ini`.
 
 | Path | Written by | Contents |
 |---|---|---|
-| `assets/tracks/packages/<pin>/` | Saphi install, inbox import | One installed package revision. Never modified after install |
+| `assets/tracks/packages/<pin>/` | Saphi install, inbox import | One installed package revision. The manifest and its declared files are immutable |
+| `assets/tracks/packages/<pin>/.saphi-music/` | Custom Tracks | Optional restored audio and its verification metadata for this package pin |
 | `assets/tracks/packages/.pending-<pin>-…` | an install in progress | Staging; a failed one is kept for review and never treated as installed |
 | `assets/tracks/inbox/<pin>/` | you | A package to import by hand |
 | `assets/tracks/mods-off.txt` | the Mods screen | Tracks turned off: one package UUID (or pin, for a package without one) per line. Off tracks stay installed and leave the Arcade and Time Trial pages; seeds ignore the list (`platform/native_mods_off.c`) |
@@ -132,9 +133,8 @@ Rules the parser enforces:
 dump, keys in sorted order, `files` sorted by role then path) and hashed with
 SHA-256. That 64-character lowercase hex digest is the package's pin and its
 directory name. A package is only ever asked for by pin, and a pin that does
-not match the manifest refuses the whole package. Changing any byte of any
-file, the title or the version gives a new pin, so an installed revision is
-immutable.
+not match the manifest refuses the whole package. Changing any declared file,
+the title or the version gives a new pin, so an installed revision is immutable.
 
 **Identity.** Three different identities are used for three jobs:
 
@@ -307,6 +307,13 @@ there first.
   then published to `packages/<pin>/` (`CustomPackage_InstallInbox`). An
   install never overwrites an existing revision; it re-verifies it instead.
 
+Tizi Madness is a training track for the Tiziano shortcut. While it is raced,
+in any mode, player 1 always holds a Mask: the weapon slot is filled with a Mask
+whenever it is empty, no box needed. On an Itemsanity seed this starts once the
+Mask item has arrived. Seeds with `shortcut_knowledge` easy or medium leave the
+track out. The track is recognised by its LEV and VRM hashes
+(`include/platform/native_tizi_madness.h`), so a renamed copy counts too.
+
 ## 5. Project Saphi catalogue and install
 
 The Saphi code is in `ap/ap_custom_track_download.cpp` (it sits under `ap/`
@@ -336,6 +343,42 @@ for history; it has no Archipelago dependency) and
 - Older versions of a track can be listed and installed side by side; the
   manager marks a newer Saphi version as "Update available" and never replaces
   an installed revision.
+- **Track author permission (0.3.0-alpha4).** The client offers a track for
+  in-game download only when its author said yes. One resolver,
+  `ap_track_permission` in `ap/ap_track_consent.cpp`, answers allow, deny or
+  unknown from, in order: the author's recorded answer in `consent.json` of the
+  public registry `dowlle/ctr-track-registry` (a track entry first, then the
+  author's; granted allows, declined or withdrawn denies, and it wins over
+  Saphi either way, because it is what the author told the maintainer
+  directly), then, only when `consent.json` has no applicable answer, Project
+  Saphi's own permission value (read by one adapter, `saphi_permission` in
+  `platform/native_saphi_catalogue.cpp`, which reads the track's `permissions`
+  object: once the uploader has specified, `public_non_profit` true allows and
+  false denies, since the CTR Archipelago is a free public project; a track that
+  is unspecified, or whose object is missing or malformed, is unknown, and
+  `reach`, `monetization` and `saphi` do not decide), otherwise unknown. So a
+  blanket grant in `consent.json` also covers a track whose Saphi setting is
+  "Saphi only". With several credited authors every one must allow, each by
+  their `consent.json` answer if any, else Saphi's track value. The
+  author's credit setting is kept on the catalogue revision (`creditRequired`)
+  for a later credits change; nothing reads it yet. Unknown and deny both mean: not listed in Browse, and no
+  Download, Update or Versions. The gate also sits in `CustomSaphi_StartInstall`
+  and in the shared download worker, so the Seed tab's install and the
+  compiled Baby T Park download are covered. A track that is not allowed is
+  still shown where the player has it or a seed needs it, with the reason and
+  its Saphi page; installed copies keep racing, manual LEV/VRM and xdelta
+  imports are untouched, and nothing on disk is deleted. `consent.json` is
+  fetched like `registry.json` (GitHub raw only, 1 MiB cap, last good copy in
+  `assets/track-consent-cache.json`, used only when GitHub cannot be reached).
+  A missing (HTTP 4xx) or unreadable live file, or no live copy and no cache,
+  leaves every track not offered (unknown, or deny where Saphi says deny), and the screen says the list is not loaded. A track
+  is matched to its authors by the catalogue's `author_id`, by the Saphi track
+  id the catalogue or the install recorded (`saphi-source.json` now records
+  `author_id` and the registry `track_key`; the Seed tab's
+  `seed-source.json` records `saphi_track_id` and `saphi_author_id`), and by
+  the registry's credits for the track key; every credited author must have
+  said yes (or, where nothing is recorded for an author, Saphi's value for the track allows). A package that cannot be matched to any author or
+  recorded answer takes Saphi's value for the track if it has one, else it is unknown.
 
 ### The Decrypted track catalogue
 
@@ -554,35 +597,51 @@ Saphi's files; there is no public specification
 sectors from the package (`game/HOWL/HOWL_CustomMusic.c:
 HOWL_CustomMusic_ServeSectors`), and `game/HOWL/HOWL_Music.c:
 Music_AsyncParseBanks` takes the level bank and song from the `.sca`
-(`HOWL_CustomMusic_LoadBank`, `HOWL_CustomMusic_SetSong`). A missing or refused `.sca` keeps the
-default: Crash Cove's song and sound bank. A package imported from an xdelta
-patch has no `.sca`; it falls back to the retail bank and song of the arcade
-track whose BIGFILE group holds the patched LEV
-(`CustomMusic_ReplacedLevel`, set by the custom page), or Crash Cove's when
-that is not one of the 18 arcade tracks.
+(`HOWL_CustomMusic_LoadBank`, `HOWL_CustomMusic_SetSong`). A missing or refused `.sca` plays the
+bank and song of a random retail race level instead (`CustomMusic_FallbackPick`,
+one of the 18 race tracks, bank and song from the same level). The pick is
+made per track from the room identity and the track key (offline: from the
+package pin), so it is stable across Retry and across sessions of one room and
+the same in Arcade, Time Trial, seed races and boss venues. Every music
+decision logs one line with its reason, and each race logs once which song data
+is active when the song starts.
 
 **Where the `.sca` comes from.** The Track Manager install stores it with the
-package (role `sca`, section 5). The Seed tab's install into the
-shared package store (`ap_custom_track_download_start_shared`) also fetches the
-one current `.sca` Saphi lists for the same version as the LEV, up to 1 MiB, and
-pins it in the package manifest as `original/sca-<id>.sca`. Music is optional:
-a missing, ambiguous, oversized or failed `.sca` installs the track without it.
-A seed does not pin the `.sca`; the package manifest does, and the race reads
-the file only when its size and SHA-256 match that pin
-(`CustomTrack_UseContentMusic`). Tracks installed before this change have no
-`.sca` in the store; install them again to add it.
+package (role `sca`, section 5). The Mods screen's Seed tab install into the
+shared package store (`ap_custom_track_download_start_shared`) fetches the
+single current `.sca` for a current LEV/VRM pair. Saphi versions the audio
+independently. Historical pairs take a current `.sca` only at the exact LEV
+version. The downloader verifies size and CRC32, caps the audio at 1 MiB and
+pins it in the package manifest as `original/sca-<id>.sca`. A failed or ambiguous
+audio download leaves the track available with fallback music.
+
+**Restoring music.** The Mods screen checks installed Saphi and seed packages
+after the catalogue refresh. It requires track author permission and matches
+both installed file SHA-256 pins and the revision against the catalogue or
+its verified registry alias. The worker loads the registry when an alias needs it.
+The worker verifies the audio's size, CRC32, SHA-256 and SCA structure,
+including the CSEQ song, sequence, and sample references.
+It publishes the audio by its Saphi SHA-256 and then commits its source
+record under `.saphi-music/` for that package pin. Each writer checks that the
+record still matches the digest it read before downloading. The original manifest
+and track files keep their identity. Offline and seed playback verify the
+audio against this local source record and prefer audio pinned by a package
+manifest. Refreshing the lists (L2) compares the local digest with Saphi's current
+listing and retries a missed transfer or a damaged or stale repair.
 
 **Which races play it.** The Arcade and Time Trial custom pages, and a
 content-plan race (a room pad or cup leg) on the package's own host
 slot. Cortex Vortex keeps its bundled music. A content-plan package without a
-pinned `.sca` plays its host slot's own music, as before.
+pinned `.sca` plays a random retail track's music (see above). The Oxide Final
+venue and the bundled Cortex Vortex pad track pick from their bundled LEV pin,
+not the room, because those routes carry no room identity.
 
 **Sound memory.** Builds with `CTR_CUSTOM_PACKAGES`, which includes the
 player client built with `CTR_CUSTOM_TRACKS`, have 1 MiB of SPU memory
 (`include/platform/native_spu_memory.h`). Before a `.sca` replaces the level
 bank, `CustomMusic_Admit` checks that it fits next to bank 0, bank 54 and the
 character banks; if not, the race keeps the default music and logs
-`[CUSTOM MUSIC] track music refused, default music`.
+`[CUSTOM MUSIC] track music refused, fallback music`.
 
 ## 11. Box Author Mode and the AI lap recorder
 
@@ -655,7 +714,9 @@ lanes are blocked for them.
 
 ### Where a missing track comes from
 
-`include/platform/native_track_sources.inc` lists, by LEV SHA-256, the Project Saphi download or the xdelta patch (file name, patch SHA-256, slot, public page) each known track was published in. `include/platform/native_track_sources.h` reads it. The Seed tab and the seed preflight use it to say "Download from Project Saphi" (and to offer the existing download when the live registry does not list the track) or "Import <patch file> (slot N) from <page>". The first row for a LEV wins: Saphi rows come first, and a LEV that two patches share names the pack players most likely have, with the other pack after "Also in". The table holds no track bytes, rehosts nothing, and never decides what installs: the room's pinned hashes still do. A LEV that is not listed keeps the plain "put the LEV and VRM in tracks/<key>/original" text.
+`include/platform/native_saphi_sources.inc` lists Project Saphi downloads by their exact LEV and VRM hashes. It is generated from a pinned track registry commit. `include/platform/native_track_sources.inc` lists xdelta patch names, hashes, slots and public pages. The Seed tab and the seed preflight use these tables to say "Download from Project Saphi" or "Import <patch file> (slot N) from <page>". The built-in Saphi rows serve as a fallback when the live or cached registry has no entry for the pair or is unavailable. If a registry entry is patch-only, the Seed tab can show the import hint even when the built-in list has a Saphi source for the same files. When two patches share a pair, the hint names the preferred pack first and the other after "Also in". The room's pinned hashes decide what installs. A pair with no known source keeps the plain "put the LEV and VRM in tracks/<key>/original" text.
+
+Some tracks keep their race modes (Trophy Race, CTR Challenge) in one LEV/VRM pair and their Relic Race in another (merged mode builds, `relic_files`). When Play Solo lists installed tracks, and when it writes a YAML, the client looks up the race pair's exact pins in the registry's `mode_pairs` and then in its built-in table `include/platform/native_track_mode_pairs.inc`. A match writes one track entry: the race pair as `files`, the Relic pair as `relic_files` with `relic_revision`, the pair's `relic_targets` and capabilities `relic` and `time_trial` on. The Relic pair is never offered as a track's main pair: Play Solo leaves it out and never exports it alone. A track no pair names, or a race pair that waits for its lap count or already has a Relic Race of its own, is written as before, with the reason in the log. The Relic pair need not be installed: the Seed tab's install fetches it like any missing pair.
 
 ## 13. The authoring-client branch
 

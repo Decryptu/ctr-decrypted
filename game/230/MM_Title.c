@@ -109,6 +109,12 @@ HANDLE_EXITING:
 	// adventure character selection
 	case MM_EXIT_ROUTE_ADV_NEW:
 
+#if defined(CTR_AP) && !defined(CTR_AP_AUTHORING)
+		// Every Adventure starts from its save slot, which carries its room.
+		MM_Title_CameraReset();
+		SelectProfile_OpenTitleSlots();
+		break;
+#endif
 		GAMEPROG_NewProfile_InsideAdv(&GAME_ADV_PROGRESS);
 
 		MM_ADV_PROFILE_INDEX = 0xffff;
@@ -124,11 +130,16 @@ HANDLE_EXITING:
 	// adventure save/load
 	case MM_EXIT_ROUTE_ADV_LOAD:
 
+		MM_Title_CameraReset();
+#if defined(CTR_AP) && !defined(CTR_AP_AUTHORING)
+		// The save slots with their rooms: Continue, Overwrite or Back.
+		SelectProfile_OpenTitleSlots();
+#else
 		// Go to save/load
 		MM_DESIRED_MENU = &MM_MENU_FOUR_ADV_PROFILES;
 
-		MM_Title_CameraReset();
 		SelectProfile_ToggleMode(SELECT_PROFILE_SCREEN_ADV_LOAD);
+#endif
 		break;
 
 	// regular character selection screen
@@ -647,6 +658,10 @@ void MM_Title_Init(void)
 	    (PSX_GET(GAME_TRACKER->level1->ptrSpawnType1)->count > 2))
 	{
 		// freecam mode
+#if defined(CTR_AP) && !defined(CTR_AP_AUTHORING)
+		// The attract demo leaves the save's room.
+		if (SelectProfile_ActiveRoomRow() >= 0) SelectProfile_LeaveRoom();
+#endif
 		GAME_TRACKER->cameraDC[0].cameraMode = CAMERA_MODE_FREECAM;
 
 		GAME_TRACKER->pushBuffer[0].distanceToScreen_CURR = TITLE_INTRO_DISTANCE_TO_SCREEN;

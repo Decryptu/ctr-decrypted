@@ -275,6 +275,331 @@ static void test_chaos(void)
 	}
 }
 
+// A4-77 (2026-11-14): a short field's start grid. A tester's seed held Crash,
+// Cortex, Tiny and Coco behind four garages and started as Papu Papu: six AI
+// race, and the grid order the pad wrote for eight karts left one place empty.
+static void test_short_grid(void)
+{
+	const int held[6] = {3, 1, 2, 0, OXIDE, OXIDE};
+	ap_hit_field f;
+	int i, j;
+
+	draw(held, 0, PAPU, 7, &f);
+	CHECK(f.count == 6, "Papu Papu with four defaults held: six AI");
+
+	{
+		// The pad's order: P1 last, drivers 1..7 shuffled over 0..6. Driver 7
+		// is not born, and here held the pole.
+		unsigned char order[8] = {7, 3, 5, 1, 6, 2, 4, 0};
+		const unsigned char want[8] = {6, 2, 4, 0, 5, 1, 3, 0};
+		unsigned char seen[8] = {0};
+		AP_RosterCompactSpawnOrder(order, 1 + f.count);
+		CHECK(memcmp(order, want, sizeof want) == 0, "places renumbered in order");
+		for (i = 0; i < 7; i++)
+			seen[order[i]]++;
+		for (i = 0, j = 0; i < 7; i++)
+			j += seen[i] == 1;
+		CHECK(j == 7, "every place 0..6 taken once: no blank rank");
+		CHECK(order[0] == 6, "P1 starts last of seven");
+		CHECK(order[7] == 0, "the unborn driver's entry is left alone");
+	}
+	{
+		// A full field and a dense order are unchanged.
+		unsigned char order[8] = {7, 3, 5, 1, 6, 2, 4, 0};
+		const unsigned char same[8] = {7, 3, 5, 1, 6, 2, 4, 0};
+		AP_RosterCompactSpawnOrder(order, 8);
+		CHECK(memcmp(order, same, sizeof same) == 0, "a full field keeps its grid");
+	}
+	{
+		// The speed champion order: the champion at 0, driver 7 holds the
+		// champion's old place. Five karts after four seats are held.
+		unsigned char order[8] = {7, 1, 2, 0, 4, 5, 6, 3};
+		const unsigned char want[8] = {4, 1, 2, 0, 3, 5, 6, 3};
+		AP_RosterCompactSpawnOrder(order, 5);
+		CHECK(memcmp(order, want, sizeof want) == 0, "champion order, five karts");
+	}
+	{
+		// A stale duplicate (a later cup leg copies ranks of the karts that
+		// raced) still gives distinct places.
+		unsigned char order[8] = {6, 0, 0, 2, 1, 3, 4, 5};
+		const unsigned char want[8] = {6, 0, 1, 3, 2, 4, 5, 5};
+		AP_RosterCompactSpawnOrder(order, 7);
+		CHECK(memcmp(order, want, sizeof want) == 0, "a tie keeps driver order");
+	}
+	{
+		unsigned char order[8] = {7, 3, 5, 1, 6, 2, 4, 0};
+		const unsigned char same[8] = {7, 3, 5, 1, 6, 2, 4, 0};
+		AP_RosterCompactSpawnOrder(order, 0);
+		AP_RosterCompactSpawnOrder(order, 9);
+		AP_RosterCompactSpawnOrder(0, 5);
+		CHECK(memcmp(order, same, sizeof same) == 0, "out of range counts change nothing");
+	}
+}
+
+// The Adventure pad's order for eight karts (game/232/AH_WarpPad.c), with the
+// retail speed champion rule: a champion id 0..7 other than P1 takes pole,
+// anything else (Papu's Pyramid's champion is Papu Papu, id 9, and custom
+// tracks have none) takes the random shuffle. Rng is a plain LCG here.
+static void pad_order(unsigned char order[8], int champ, int p1, const int ids[8], unsigned seed)
+{
+	int i, rnd[8], slot = 0;
+	if (champ >= 0 && champ < 8 && champ != p1)
+	{
+		for (i = 1; i < 8; i++)
+		{
+			if (champ == ids[i])
+			{
+				order[i] = 0;
+				slot = i;
+			}
+			else if (i == 7)
+				order[7] = (unsigned char)slot;
+			else
+				order[i] = (unsigned char)i;
+		}
+	}
+	else
+	{
+		for (i = 1; i < 8; i++)
+			rnd[i] = i;
+		for (i = 0; i < 7; i++)
+		{
+			int r, k = 7 - i;
+			seed = seed * 1664525u + 1013904223u;
+			r = (int)(((seed >> 8) & 0xfff) % (unsigned)k) + 1;
+			order[rnd[r]] = (unsigned char)i;
+			while (r < 7)
+			{
+				rnd[r] = rnd[r + 1];
+				r++;
+			}
+		}
+	}
+	order[0] = 7;
+}
+
+// A4-77b: sturg's third case is retail Papu's Pyramid in the same seed. The
+// field draw does not look at the track, and the pad's order is the same
+// shape on a retail track, so the same short field must give a dense grid on
+// the shuffle branch (Papu's Pyramid, champion Papu Papu) and on every
+// champion branch (champion 0..7, seated or held).
+static void test_retail_short_grid(void)
+{
+	const int held[6] = {3, 1, 2, 0, OXIDE, OXIDE};
+	ap_hit_field f;
+	int champs[10] = {PAPU, 0, 1, 2, 3, 4, 5, 6, 7, -1};
+	int c, k, i, bad = 0, notlast = 0, tail = 0, drift = 0;
+	unsigned seed;
+
+	draw(held, 0, PAPU, 7, &f);
+	CHECK(f.count == 6, "retail pad: six AI for Papu Papu with four held");
+	for (c = 0; c < 10; c++)
+	{
+		for (seed = 1; seed <= 200; seed++)
+		{
+			unsigned char order[8], before[8], seen[8] = {0};
+			int ids[8];
+			// The pad runs LOAD_Robots1P first: a guest player's AI carry
+			// the pack ids 0..6, before the drawn field replaces them.
+			ids[0] = PAPU;
+			for (i = 1; i < 8; i++)
+				ids[i] = i - 1;
+			pad_order(order, champs[c], PAPU, ids, seed * 7919u + (unsigned)c);
+			memcpy(before, order, 8);
+			AP_RosterCompactSpawnOrder(order, 1 + f.count);
+			for (k = 0; k < 7; k++)
+				if (order[k] < 7)
+					seen[order[k]]++;
+			for (k = 0; k < 7; k++)
+				bad += seen[k] != 1;
+			notlast += order[0] != 6;
+			tail += order[7] != before[7];
+			// relative order of the seven karts is kept
+			for (k = 0; k < 7; k++)
+				for (i = 0; i < 7; i++)
+					drift += (before[k] < before[i]) != (order[k] < order[i]);
+		}
+	}
+	CHECK(bad == 0, "retail pad: every place 0..6 taken once, shuffle and champion branches");
+	CHECK(notlast == 0, "retail pad: P1 starts last of seven");
+	CHECK(tail == 0, "retail pad: unborn driver entry untouched");
+	CHECK(drift == 0, "retail pad: relative order of the karts kept");
+}
+
+// A4-81 (ruled 2026-11-14): ordinary races always have eight karts. The held
+// mask the native side builds from the swap.
+static void held_mask(const int ident[6], unsigned checked, unsigned char held[16])
+{
+	int i;
+	for (i = 0; i < 16; i++)
+		held[i] = (unsigned char)AP_RosterHeld(ident, i, checked);
+}
+
+static const int kOrder[16] = {3, 14, 1, 9, 5, 0, 12, 7, 15, 2, 10, 4, 8, 13, 6, 11};
+
+static int fill(const int ident[6], unsigned checked, int player, ap_hit_field *f)
+{
+	unsigned char eligible[16], held[16];
+	int i;
+	for (i = 0; i < 16; i++)
+		eligible[i] = (unsigned char)AP_RosterEligibleNoHit(ident, i, checked);
+	held_mask(ident, checked, held);
+	f->count = AP_RosterFillField(f->ids, f->count, 7, kOrder, eligible, held, player, 3, in_stock);
+	return f->count;
+}
+
+static int field_ok(const ap_hit_field *f, int player)
+{
+	int i, j, extras = 0;
+	for (i = 0; i < f->count; i++)
+	{
+		if (f->ids[i] < 0 || f->ids[i] > 15 || f->ids[i] == player)
+			return 0;
+		for (j = 0; j < i; j++)
+			if (f->ids[j] == f->ids[i])
+				return 0;
+		extras += !in_stock(f->ids[i], player);
+	}
+	return extras <= 3;
+}
+
+static void test_full_field(void)
+{
+	// sturg's seed: Roo's garage Coco, Papu's Cortex, Joe's Tiny, Pinstripe's
+	// Crash, N. Oxide in his own; he starts as Papu Papu.
+	const int sturg[6] = {1, 2, 3, CRASH, OXIDE, OXIDE};
+	ap_hit_field f, before;
+	unsigned char held[16];
+	int i, filler = -1, heldSeated = 0, first = -1;
+
+	draw(sturg, 0, PAPU, 7, &f);
+	CHECK(f.count == 6, "sturg: the draw seats six pool racers");
+	before = f;
+	CHECK(fill(sturg, 0, PAPU, &f) == 7, "sturg: the field fills to seven AI, eight karts");
+	CHECK(field_ok(&f, PAPU), "sturg: no player, no duplicate, three extras at most");
+	CHECK(memcmp(f.ids, before.ids, sizeof(int) * 6) == 0, "sturg: the drawn six keep their seats");
+	held_mask(sturg, 0, held);
+	for (i = 0; i < f.count; i++)
+		if (held[f.ids[i]])
+		{
+			heldSeated++;
+			filler = f.ids[i];
+		}
+	for (i = 0; i < 16 && first < 0; i++)
+		if (kOrder[i] <= 3)
+			first = kOrder[i];
+	CHECK(heldSeated == 1 && f.count == 7 && filler == f.ids[6], "sturg: one held racer, in the last seat");
+	CHECK(filler == first, "sturg: the filler is the first held stock id in the seeded order");
+	CHECK(in_stock(filler, PAPU), "sturg: the filler needs no extra model");
+	{
+		// Every grid place is taken: the pad's order for eight karts is
+		// already dense, so the A4-77 compaction changes nothing.
+		unsigned char order[8] = {7, 3, 5, 1, 6, 2, 4, 0};
+		const unsigned char same[8] = {7, 3, 5, 1, 6, 2, 4, 0};
+		unsigned char seen[8] = {0};
+		int k, ok = 1;
+		AP_RosterCompactSpawnOrder(order, 1 + f.count);
+		CHECK(memcmp(order, same, sizeof same) == 0, "sturg: eight karts keep the pad's grid");
+		for (k = 0; k < 8; k++)
+			seen[order[k]]++;
+		for (k = 0; k < 8; k++)
+			ok &= seen[k] == 1;
+		CHECK(ok, "sturg: every grid place 0..7 taken once");
+	}
+	{
+		// Stable across re-entry: the same pool gives the same filler, and the
+		// draw's cursors are what they were without the fill.
+		ap_hit_field g;
+		draw(sturg, 0, PAPU, 7, &g);
+		fill(sturg, 0, PAPU, &g);
+		CHECK(g.count == 7 && memcmp(g.ids, f.ids, sizeof(int) * 7) == 0, "sturg: re-entry seats the same eight");
+	}
+	{
+		// Beating Roo's garage frees Coco: she joins the pool, and the filler
+		// is another held racer (or none is needed).
+		ap_hit_field g;
+		draw(sturg, 1u << 0, PAPU, 7, &g);
+		fill(sturg, 1u << 0, PAPU, &g);
+		CHECK(g.count == 7 && field_ok(&g, PAPU), "sturg, Roo's garage won: still eight karts");
+	}
+
+	// A full field is unchanged.
+	draw(kRetail, 0, CRASH, 7, &f);
+	before = f;
+	CHECK(f.count == 7 && fill(kRetail, 0, CRASH, &f) == 7, "a full field stays seven AI");
+	CHECK(memcmp(f.ids, before.ids, sizeof(int) * 7) == 0, "a full field keeps every seat");
+
+	{
+		// Pool racers come before held ones: a short field with a free stock
+		// id takes it first.
+		const int crash[6] = {CRASH, PAPU, JOE, PINSTRIPE, OXIDE, OXIDE};
+		unsigned char eligible[16], h[16];
+		int ids[7] = {5, 6};
+		int n;
+		for (i = 0; i < 16; i++)
+			eligible[i] = (unsigned char)AP_RosterEligibleNoHit(crash, i, 0);
+		held_mask(crash, 0, h);
+		n = AP_RosterFillField(ids, 2, 3, kOrder, eligible, h, CORTEX, 3, in_stock);
+		CHECK(n == 3 && ids[2] == 3, "a pool stock id fills before a held racer");
+		n = AP_RosterFillField(ids, 3, 3, kOrder, eligible, h, CORTEX, 3, in_stock);
+		CHECK(n == 3, "a full count is left alone");
+	}
+	{
+		// A held racer with no model room stays out: the field is then left
+		// short (the A4-77 grid fix covers it). Not reachable from the draw.
+		unsigned char eligible[16] = {0}, h[16] = {0};
+		int ids[7] = {7, 8, 10};
+		h[OXIDE] = 1;
+		CHECK(AP_RosterFillField(ids, 3, 7, kOrder, eligible, h, PAPU, 3, in_stock) == 3,
+		      "no fourth extra model");
+		CHECK(AP_RosterFillField(0, 3, 7, kOrder, eligible, h, PAPU, 3, in_stock) == 3, "null ids");
+	}
+
+	{
+		// Every swap: four garages from any of the sixteen racers, three
+		// final racers, every player. The draw plus the fill always seats
+		// seven valid AI, and the drawn ids keep their seats.
+		int g[4], fin, player, bad = 0, total = 0;
+		const int finals[3] = {OXIDE, 4, 12};
+		for (g[0] = 0; g[0] < 16; g[0]++)
+			for (g[1] = 0; g[1] < 16; g[1]++)
+				for (g[2] = 0; g[2] < 16; g[2]++)
+					for (g[3] = 0; g[3] < 16; g[3]++)
+					{
+						int ident[6], a, b, dup = 0;
+						for (a = 0; a < 4; a++)
+							for (b = 0; b < a; b++)
+								dup |= g[a] == g[b];
+						if (dup)
+							continue;
+						for (fin = 0; fin < 3; fin++)
+						{
+							int clash = 0;
+							for (a = 0; a < 4; a++)
+							{
+								ident[a] = g[a];
+								clash |= g[a] == finals[fin];
+							}
+							if (clash)
+								continue;
+							ident[4] = ident[5] = finals[fin];
+							for (player = 0; player < 16; player++)
+							{
+								ap_hit_field d, e;
+								draw(ident, 0, player, 7, &d);
+								e = d;
+								fill(ident, 0, player, &e);
+								total++;
+								if (e.count != 7 || !field_ok(&e, player) ||
+								    memcmp(e.ids, d.ids, sizeof(int) * (size_t)d.count) != 0)
+									bad++;
+							}
+						}
+					}
+		CHECK(total > 1000000 && bad == 0, "every swap and player: seven AI after the fill");
+	}
+}
+
 int main(void)
 {
 	test_eligibility();
@@ -282,6 +607,9 @@ int main(void)
 	test_draw();
 	test_seat();
 	test_chaos();
+	test_short_grid();
+	test_retail_short_grid();
+	test_full_field();
 	printf("roster swap: %d passed, %d failed\n", s_pass, s_fail);
 	return s_fail != 0;
 }

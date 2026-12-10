@@ -15,6 +15,7 @@ extern "C" {
 
 // Construct the client. uri is "ws://host:port". Returns 0 on success.
 int  ap_net_init(const char *uuid, const char *game, const char *uri);
+void ap_net_set_save_card_directory(const char *directory);
 
 // Set the slot (player) name + password; the actual Connect is sent on RoomInfo.
 void ap_net_connect_slot(const char *slot, const char *password);
@@ -60,6 +61,7 @@ int  ap_net_dial_blocked(void);
 // journalled checks the server still misses on each slot-connect to `seed`.
 // NULL path stops journalling.
 void ap_net_set_check_journal(const char *path, const char *seed);
+void ap_net_leave_save(void);
 
 // ── Reward-glow / pad-state support (scouted on slot-connect) ──
 // 1 (and fills any non-null out params) if a scout result is known for
@@ -177,6 +179,7 @@ int  ap_net_host(char *buf, int n);
 // short status host above, this distinguishes two separately hosted instances
 // of the same generated seed. Scheme and a trailing slash are normalized away.
 int  ap_net_room_endpoint(char *buf, int n);
+int ap_net_feed_room_instance(uint64_t *instance);
 
 // ── AI-difficulty option sync (data storage) ──
 // Per-slot difficulty override lives in the server's data storage under the key
@@ -340,7 +343,7 @@ int ap_net_wumpa_ready(void);
 int ap_net_wumpa_bought(long long code);
 int ap_net_wumpa_pending(void);
 int ap_net_wumpa_buy(long long code, int price, int unlock);
-void ap_net_wumpa_hint(const long long *codes, int n);
+int ap_net_wumpa_hint(const long long *codes, int n);
 // #124 Pad Approach Hints (ap_pad_hints_logic.h). Ready once connected and
 // the room's latch of hinted codes is read. ap_net_pad_approach_hint hints the
 // given open codes that are not latched yet and latches them; returns how many.

@@ -100,6 +100,19 @@ enum CsThreadConstants
 
 CTR_STATIC_ASSERT(offsetof(struct CSThreadParentFrameScratch, parentPos) == 0x00);
 CTR_STATIC_ASSERT(offsetof(struct CSThreadParentFrameScratch, parentRot) == 0x10);
+
+// The podium gives each racer its own place even when their model IDs match
+// (two racers on the same character). Other callers keep the model test.
+static int CS_PodiumRank(const char *name)
+{
+	if (name == csPodiumNames.s_first)
+		return 0;
+	if (name == csPodiumNames.s_second)
+		return 1;
+	if (name == csPodiumNames.s_third)
+		return 2;
+	return -1;
+}
 CTR_STATIC_ASSERT((u16)CS_FADE_FROM_BLACK_STEP == 0xfd56);
 CTR_STATIC_ASSERT(CS_INTRO_MODEL_SCRIPT_COUNT == sizeof(D233.introModelScripts) / sizeof(D233.introModelScripts[0]));
 CTR_STATIC_ASSERT(CS_BOX_MODEL_SCRIPT_COUNT == sizeof(D233.boxModelScripts) / sizeof(D233.boxModelScripts[0]));
@@ -147,12 +160,13 @@ int CS_Thread_UseOpcode(struct Instance *instance, struct CutsceneObj *cs)
 
 	if (instance != 0)
 	{
+		int podiumRank = instance->thread ? CS_PodiumRank(instance->thread->name) : -1;
 		if ((instance->flags & SPLIT_LINE) != 0)
 		{
 			instance->vertSplit = CS_VERT_SPLIT;
 		}
 
-		if ((s32)instance->model->id == (s32)(u8)gGT->podium_modelIndex_Second)
+		if (podiumRank == 1 || (podiumRank < 0 && (s32)instance->model->id == (s32)(u8)gGT->podium_modelIndex_Second))
 		{
 			if ((u32)(CS_PODIUM_CAMERA_FRAME - CS_PODIUM_SECOND_HIDE_START_FRAME) < CS_PODIUM_SECOND_HIDE_FRAME_COUNT)
 			{
@@ -171,7 +185,7 @@ int CS_Thread_UseOpcode(struct Instance *instance, struct CutsceneObj *cs)
 		}
 	afterPodiumSecondModelCheck:
 
-		if ((s32)instance->model->id == (s32)(u8)gGT->podium_modelIndex_First)
+		if (podiumRank == 0 || (podiumRank < 0 && (s32)instance->model->id == (s32)(u8)gGT->podium_modelIndex_First))
 		{
 			if ((u32)(CS_PODIUM_CAMERA_FRAME - CS_PODIUM_FIRST_HIDE_START_FRAME) < CS_PODIUM_FIRST_HIDE_FRAME_COUNT)
 			{
@@ -744,6 +758,8 @@ afterCameraAndSkipChecks:
 			initData->rot.z += CS_SCRIPT(creditsDancerRotOffset).z;
 
 			dancerThread = (struct Thread *)CS_Thread_Init(opcodeMeta->arg1.i, csThreadNames.s_g_dancer, initData, 0, 0);
+			// May be NULL on native; CS_Credits_NewDancer then runs the epilogue
+			// without a dancer.
 			CS_Credits_NewDancer(dancerThread, (s32)(s16)opcodeMeta->arg1.i);
 		}
 			goto nextOpcode;
@@ -1723,6 +1739,19 @@ struct Thread *CS_Thread_Init(s32 modelID, const char *name, struct CsThreadInit
 
 		t = inst->thread;
 		t->funcThDestroy = PROC_DestroyInstance;
+
+		// LOAD stage 8 registers models by ID, so the losing copy overwrites
+		// the winner when both racers have the same character. The loader also
+		// retains the separate assets by place. Bind this instance to its own
+		// asset before any animation is selected. Oxide's missing win asset
+		// continues to use the existing model-table fallback.
+		int podiumRank = CS_PodiumRank(name);
+		if (podiumRank >= 0)
+		{
+			struct Model *model = (&data.podiumModel_firstPlace)[podiumRank];
+			if (model != NULL && model->id == modelID)
+				inst->model = model;
+		}
 	}
 
 	cs = t->object;
@@ -1808,7 +1837,8 @@ struct Thread *CS_Thread_Init(s32 modelID, const char *name, struct CsThreadInit
 		{
 			// Oxide in first place wears his lose-dance model (see the podium
 			// stage in LOAD_TenStages), so he dances its script.
-			if ((modelID == GAME_TRACKER->podium_modelIndex_First) && (modelID != STATIC_OXIDEDANCE))
+			int danceRank = CS_PodiumRank(name);
+			if ((danceRank == 0 || (danceRank < 0 && modelID == GAME_TRACKER->podium_modelIndex_First)) && (modelID != STATIC_OXIDEDANCE))
 				CS_ScriptCmd_OpcodeAt(cs, CS_SCRIPT(danceFirstScripts)[value]);
 			else
 				CS_ScriptCmd_OpcodeAt(cs, CS_SCRIPT(danceOtherScripts)[value]);

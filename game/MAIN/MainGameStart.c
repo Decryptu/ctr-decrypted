@@ -6,6 +6,10 @@ void MainGameStart_Initialize(struct GameTracker *gGT, b32 boolStopAudio)
 	register u32 gameModeFlag CTR_PSX_REGISTER("$2");
 	register u32 startMask CTR_PSX_REGISTER("$3");
 
+#ifdef CTR_CUSTOM_PACKAGES
+	UI_ResetTrackCreditBanner();
+#endif
+
 	// The global tracker selects startup behavior; the argument receives the updates.
 	if ((GAME_TRACKER->gameMode1 & (GAME_CUTSCENE | MAIN_MENU)) != 0)
 	{

@@ -318,7 +318,7 @@ int main(void)
 	           "Ready package renders YAML");
 	expect_contains(yaml, "custom_tracks:\n  - id: \"package/fixture-track/1.2.3\"",
 	                "YAML is one plan descriptor in a custom_tracks list");
-	expect_contains(yaml, "    content_id: \"fixture-track\"\n", "YAML names the track key");
+	expect_contains(yaml, "    track_key: \"fixture-track\"\n", "YAML names the track key");
 	expect_contains(yaml, "    uuid: \"11111111-2222-4333-8444-555555555555\"",
 	                "YAML carries package provenance");
 	expect_contains(yaml, "    revision: \"1.2.3\"\n", "revision is quoted so 1.0 stays text");
@@ -867,6 +867,49 @@ int main(void)
 		expect_int(CustomTrackManager_LocateContentFiles(root, "open-key", "Open\nTrack", "2.1", s_fixtureLevSha,
 		           (unsigned long)s_fixtureLevLen, vrmSha, 3, &open), CTR_CT_MANAGER_READY, "an unprintable title is not echoed");
 		expect_int(strchr(open.detail, '\n') == NULL, 1, "status detail stays one line");
+		{
+			char aliasDir[2048], aliasOriginal[2048], aliasLev[2048], aliasVrm[2048];
+			if (!Manager_Join(aliasDir, sizeof aliasDir, tracks, "n-gage-assembly-lane-2.1") ||
+			    !Manager_Join(aliasOriginal, sizeof aliasOriginal, aliasDir, "original") ||
+			    !Manager_Join(aliasLev, sizeof aliasLev, aliasOriginal, "lane.lev") ||
+			    !Manager_Join(aliasVrm, sizeof aliasVrm, aliasOriginal, "lane.vrm") ||
+			    !Manager_CreateDirectory(aliasDir) || !Manager_CreateDirectory(aliasOriginal))
+				return 2;
+			write_bytes(aliasLev, s_fixtureLev, s_fixtureLevLen);
+			write_file(aliasVrm, "def");
+			expect_int(CustomTrackManager_LocateContentFiles(root, "assembly-lane-n-gage", "Assembly Lane", "2.1",
+			           s_fixtureLevSha, (unsigned long)s_fixtureLevLen, vrmSha, 3, &open),
+			           CTR_CT_MANAGER_READY, "versioned alias resolves both pinned files");
+			expect_int(strcmp(open.levPath, aliasLev) == 0 && strcmp(open.vrmPath, aliasVrm) == 0,
+			           1, "versioned alias uses the whole pair in one folder");
+			expect_int(CustomTrackManager_LocateContentFiles(root, "assembly-lane-n-gage", "Assembly Lane", "2.2",
+			           s_fixtureLevSha, (unsigned long)s_fixtureLevLen, vrmSha, 3, &open),
+			           CTR_CT_MANAGER_NOT_INSTALLED, "a different version folder is not used");
+		}
+		// A4-95: a room made before the track was named "Tizi Madness" still says "CocoTeamRacing track 3".
+		// The files are found by the folder key and the pinned hashes, so either title resolves the same
+		// pair, and the title is only shown.
+		{
+			struct CustomTrackManagerStatus oldTitle, newTitle;
+			expect_int(CustomTrackManager_LocateContentFiles(root, "open-key", "CocoTeamRacing track 3", "1.0.0", s_fixtureLevSha,
+			           (unsigned long)s_fixtureLevLen, vrmSha, 3, &oldTitle), CTR_CT_MANAGER_READY, "A4-95 old generic title resolves");
+			expect_int(CustomTrackManager_LocateContentFiles(root, "open-key", "Tizi Madness", "1.0.0", s_fixtureLevSha,
+			           (unsigned long)s_fixtureLevLen, vrmSha, 3, &newTitle), CTR_CT_MANAGER_READY, "A4-95 new title resolves");
+			expect_int(strcmp(oldTitle.levPath, newTitle.levPath) == 0 && strcmp(oldTitle.vrmPath, newTitle.vrmPath) == 0 &&
+			           oldTitle.levBytes == newTitle.levBytes, 1, "A4-95 both titles give the same files");
+			// A missing Coco pair says where it comes from under either title and the same folder key.
+			expect_int(CustomTrackManager_LocateContentFiles(root, "cocoteamracing-track-3", "CocoTeamRacing track 3", "1.0.0",
+			           "3e80b47339d243db00acc33d6b7eb9efb15eaf946aa830b1766d56f5b1c15e42", (unsigned long)s_fixtureLevLen,
+			           "74c00036dd24a34134c76236ae89dba1f3caa4b67bb30ca5717988b8987bf6ce", 3, &oldTitle),
+			           CTR_CT_MANAGER_NOT_INSTALLED, "A4-95 absent Coco pair under the old title");
+			expect_int(CustomTrackManager_LocateContentFiles(root, "cocoteamracing-track-3", "Tizi Madness", "1.0.0",
+			           "3e80b47339d243db00acc33d6b7eb9efb15eaf946aa830b1766d56f5b1c15e42", (unsigned long)s_fixtureLevLen,
+			           "74c00036dd24a34134c76236ae89dba1f3caa4b67bb30ca5717988b8987bf6ce", 3, &newTitle),
+			           CTR_CT_MANAGER_NOT_INSTALLED, "A4-95 absent Coco pair under the new title");
+			expect_contains(oldTitle.detail, "Import CocoTeamRacing.xdelta (slot 47)", "A4-95 old title names the Coco patch and slot");
+			expect_contains(newTitle.detail, "Import CocoTeamRacing.xdelta (slot 47)", "A4-95 new title names the Coco patch and slot");
+			expect_contains(newTitle.detail, "tracks/cocoteamracing-track-3/original", "A4-95 the folder key is the one rooms already use");
+		}
 	}
 	{
 		// A track installed from the Mods menu: no tracks/<track key> folder, the

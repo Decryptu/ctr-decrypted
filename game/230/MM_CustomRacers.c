@@ -370,6 +370,7 @@ static void MM_ModsRacers_Page(uint32_t *ot, int tapped)
         if (tag) MM_CustomText_Draw(tag, MODS_LIST_RIGHT, box.y + 2, 80, 1, JUSTIFY_RIGHT | GRAY, ot);
         if (i == s_racerSelection) CTR_Box_DrawClearBox(&box, &sdata->menuRowHighlight_Normal, TRANS_50_DECAL, ot, &GAME_TRACKER->backBuffer->primMem);
     }
+    MM_Mods_DrawScrollBar(count, first, ot);
     if (!count)
         MM_CustomText_Draw(s_racerRefreshBusy ? "Loading racers..." : *s_saphiQuery ? "No search matches" :
                            s_racerMessage[0] ? s_racerMessage : "Racer list unavailable", 32, 84, MODS_LIST_TEXT_W, 3, WHITE, ot);

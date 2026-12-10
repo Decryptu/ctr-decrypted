@@ -15,6 +15,10 @@ extern "C" {
 
 #define CTR_XDELTA_CUTTER_VERSION 1
 #define CTR_XDELTA_ITEM_MAX 96
+/* Items at or above this index are a level found inside a changed disc file
+   outside BIGFILE (the LEV takes an odd index, its VRM the even one before).
+   The package's xdelta-source.json names the file and offsets ("disc_file"). */
+#define CTR_XDELTA_EMBEDDED_INDEX_BASE 0x10000
 #define CTR_XDELTA_TITLE_MAX 641
 #define CTR_XDELTA_REASON_MAX 96
 
@@ -24,6 +28,7 @@ extern "C" {
 #define XDELTA_NAME_KNOWN 2      /* The table of tracks whose names were read from pack code. */
 #define XDELTA_NAME_EDITED 3     /* The player typed it at import. */
 #define XDELTA_NAME_TESTER 4     /* The curated table (patch hash and slot), from tester feedback. */
+#define XDELTA_NAME_REGISTRY 5   /* The canonical registry identity. */
 
 /* What installing an item does to an older copy of the same patch track that
    still has alpha1's generic "slot" title (XdeltaImportItem.oldCopy, A3-20). */

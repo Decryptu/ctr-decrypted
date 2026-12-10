@@ -8,6 +8,7 @@
 // in that order.
 
 #ifdef CTR_AP
+#include "ap_solo.h"
 
 #include "ap_version.h"
 
@@ -50,7 +51,13 @@
 #define AP_FEED_X                  0x10
 #define AP_FEED_BASE_Y             0xC8 // bottom (newest) line anchor
 #define AP_FEED_RESULTS_BASE_Y     0xAC // same anchor on the results screens: clears the prompt
-#define AP_FEED_MAX_CHARS          28   // DeathLink lines stay clear of the minimap (small font: ~13 px a character)
+#define AP_FEED_RACE_WIDTH         364
+#define AP_FEED_BOX_WARNING_Y      0x48
+#define AP_FEED_CONTENT_WARNING_Y  0x30
+
+#ifdef CTR_CUSTOM_TRACKS
+static int AP_CustomContentWarningVisible(void);
+#endif
 
 // ── RACE anchor (bottom-left, matches the hub) ──────────────────────────────
 // Previously the race surface used its own mid-screen band (upper-left of the
@@ -73,6 +80,7 @@
 #define AP_FEED_ITEM_UNKNOWN "AP ITEM"
 
 static AP_FeedLines ap_feed; // pending ring + visible lines (ap_feed_lines_logic.h)
+static AP_FeedLines ap_feed_saved; // held lines from the previous connection
 
 static int       ap_feed_primed = 0;  // 0 while absorbing the initial inventory
 static long long ap_feed_hwm = -1;    // highest already-known server index
@@ -85,21 +93,31 @@ static int       ap_feed_quiet = 0;   // consecutive no-new-item frames (priming
 static long long ap_feed_self_rung_items[AP_FEED_SELF_RUNG_MAX];
 static int ap_feed_self_rung_count = 0;
 
-static int ap_hub_feed_on = 1; // ap-config.txt "hub_feed=" (default on; governs
-                               // BOTH feed surfaces since #192, key name kept)
-int AP_HubFeedOn(void)
+static int AP_ItemFeedMode(void)
 {
-	// Options > Archipelago > Item Feed (ruling of 2026-11-02), with the same
-	// config.ini-over-ap-config.txt precedence as AP_MapFlashOn.
-	if (NativeConfig_HasIni())
-		return g_config.itemFeed;
-	return ap_hub_feed_on;
+	return g_config.itemFeed;
 }
 
-// Append a ready-formatted line to the pending queue. Oldest is dropped if full.
+int AP_HubFeedOn(void)
+{
+	return AP_ItemFeedMode() != AP_ITEM_FEED_OFF;
+}
+
+static int AP_FeedFiltersItem(unsigned flags)
+{
+	return AP_ItemFeedMode() == AP_ITEM_FEED_IMPORTANT &&
+	       AP_ItemFlagsClass(flags) == AP_ITEM_CLASS_FILLER;
+}
+
+// Append a ready-formatted line to the pending queue.
 static void AP_FeedEnqueue(const char *text, int color, int playCue)
 {
 	AP_FeedLinesEnqueue(&ap_feed, text, color, playCue);
+}
+
+static void AP_FeedEnqueueHeld(const char *text, int suffixOffset, int color, int playCue)
+{
+	AP_FeedLinesEnqueueNotice(&ap_feed, text, color, playCue, 1)->suffixOffset = suffixOffset;
 }
 
 static void AP_FeedRememberSelfRung(long long item)
@@ -127,19 +145,47 @@ static int AP_FeedConsumeSelfRung(long long item)
 	return 0;
 }
 
-// Clear feed state on a fresh (re)connect: drop stale toasts and re-arm the
-// initial-inventory absorb window. Called from the connect-reset block.
-static unsigned char ap_feed_letters_ready[CTR_CFG_LETTER_TRACK_COUNT];
+// Keep held notices scoped to the same room and slot. All other toasts are
+// cleared and the initial-inventory absorb window is re-armed on connect.
+static uint64_t ap_feed_room;
+static uint64_t ap_feed_room_instance;
+static int ap_feed_resume_pending;
+static unsigned ap_feed_letters_held, ap_feed_letters_announced;
+static unsigned ap_feed_saved_letters_held, ap_feed_saved_letters_announced;
+static unsigned ap_feed_letters_reported;
+static int ap_feed_letters_baseline;
 static void AP_FeedLetterReadyUpdates(void);
 static void AP_FeedOxideFinalOpenUpdate(void);
+static void AP_UnlockReasonsConnectReset(int mayResume, int alreadyPending);
+static void AP_UnlockReasonsResolveReconnect(int sameRoom);
 
 void AP_FeedConnectReset(void)
 {
-	memset(ap_feed_letters_ready, 0, sizeof ap_feed_letters_ready);
+	uint64_t room = ap_content_plan_room_identity();
+	int mayResume = room && room == ap_feed_room && ap_feed_room_instance;
+	if (mayResume && !ap_feed_resume_pending)
+	{
+		ap_feed_saved = ap_feed;
+		AP_FeedLinesReconnect(&ap_feed_saved);
+		ap_feed_saved_letters_held = ap_feed_letters_held;
+		ap_feed_saved_letters_announced = ap_feed_letters_announced;
+	}
+	if (!mayResume)
+	{
+		AP_FeedLinesReset(&ap_feed_saved);
+		ap_feed_room_instance = 0;
+	}
+	AP_UnlockReasonsConnectReset(mayResume, ap_feed_resume_pending);
+	ap_feed_room = room;
+	ap_feed_resume_pending = mayResume;
+	AP_FeedLinesReset(&ap_feed);
+	ap_feed_letters_held = 0;
+	ap_feed_letters_announced = 0;
+	ap_feed_letters_reported = 0;
+	ap_feed_letters_baseline = 1;
 	ap_feed_primed = 0;
 	ap_feed_hwm = -1;
 	ap_feed_quiet = 0;
-	AP_FeedLinesReset(&ap_feed);
 	ap_feed_self_rung_count = 0;
 }
 
@@ -164,7 +210,15 @@ void AP_FeedOnItemReceived(long long item, int player, long long index, unsigned
 	if (index > ap_feed_hwm)
 		ap_feed_hwm = index;
 	if (AP_FeedConsumeSelfRung(item))
+	{
+		ap_feed.receiptWindow = 0; // a distinct receipt ends a filler run
 		return; // descriptive podium-rung line already queued
+	}
+	if (AP_FeedFiltersItem(flags))
+	{
+		ap_feed.receiptWindow = 0;
+		return;
+	}
 
 	int self = ap_net_self_slot();
 	// Display rule: own slot OR the server (slot <= 0) shows just the item; anyone
@@ -199,14 +253,15 @@ void AP_FeedOnItemReceived(long long item, int player, long long index, unsigned
 
 	// Colour by AP class, not by own/foreign: an own filler reads cyan exactly
 	// like a foreign one. own only shaped the wording above.
-	AP_FeedEnqueue(line, AP_ClassFontColor(flags), 1);
+	AP_FeedLinesReceipt(&ap_feed, item, player,
+	    AP_ItemFlagsClass(flags) == AP_ITEM_CLASS_FILLER, line, AP_ClassFontColor(flags));
 }
 
 // Trap-state line from the trap scheduler (ap_traps.c): armed, incoming, active.
 // Coloured as a trap so a warning reads the same as the receipt that produced it.
 // Deliberately outside the initial-inventory absorb window that gates the received
 // feed: an armed trap is live gameplay state, not a replayed receipt.
-void AP_FeedTrapLine(int trapSlot, unsigned int trapSeq, int stage, const char *text)
+void AP_FeedTrapLine(int effect, int trapSlot, unsigned int trapSeq, int stage, const char *text, int racing)
 {
 	char line[AP_FEED_TEXT_CAP];
 	if (!ctr_cfg_active() || text == 0)
@@ -214,7 +269,13 @@ void AP_FeedTrapLine(int trapSlot, unsigned int trapSeq, int stage, const char *
 	AP_CeremonySanitize(text, line, (int)sizeof line);
 	if (line[0] == '\0')
 		return;
-	AP_FeedLinesTrapState(&ap_feed, trapSlot, trapSeq, stage, line, CORTEX_RED);
+	AP_FeedLinesTrapGrouped(&ap_feed, effect, trapSlot, trapSeq, stage, line, CORTEX_RED, racing);
+}
+
+void AP_FeedTrapReissue(int effect, int oldSlot, unsigned oldSeq, int newSlot, unsigned newSeq)
+{
+	if (ctr_cfg_active())
+		AP_FeedLinesReissue(&ap_feed, effect, oldSlot, oldSeq, newSlot, newSeq);
 }
 
 // One received-DeathLink line: a death applied (red) or ignored because it did not
@@ -227,7 +288,6 @@ void AP_FeedNoticeLine(const char *text)
 	if (!ctr_cfg_active() || text == 0)
 		return;
 	AP_CeremonySanitize(text, line, (int)sizeof line);
-	line[AP_FEED_MAX_CHARS] = '\0';
 	if (line[0] == '\0')
 		return;
 	AP_FeedEnqueue(line, ORANGE, 1);
@@ -239,7 +299,6 @@ void AP_FeedDeathLinkLine(const char *text, int ignored)
 	if (!ctr_cfg_active() || text == 0)
 		return;
 	AP_CeremonySanitize(text, line, (int)sizeof line);
-	line[AP_FEED_MAX_CHARS] = '\0';
 	if (line[0] == '\0')
 		return;
 	AP_FeedEnqueue(line, ignored ? ORANGE : CORTEX_RED, 0);
@@ -269,6 +328,8 @@ static void AP_FeedOnLocationSent(long code)
 	int scoutKnown = ap_net_scout_known(code, &item, &player, &flags);
 	if (!AP_LocationSentShouldToastPure(scoutKnown, player == ap_net_self_slot()))
 		return; // unscouted: cannot attribute; own item: the ReceivedItems echo already toasts it
+	if (AP_FeedFiltersItem(flags))
+		return;
 
 	char itemRaw[64], playerRaw[64];
 	char itemS[AP_FEED_ITEM_CAP], playerS[AP_FEED_PLAYER_CAP];
@@ -292,22 +353,51 @@ static void AP_FeedOnLocationSent(long code)
 		snprintf(itemS, sizeof itemS, "%s", AP_FEED_ITEM_UNKNOWN);
 	if (playerS[0] == '\0')
 		snprintf(playerS, sizeof playerS, "%s", "PLAYER");
+	const int save = AP_Solo_RecipientSave(player);
+	if (save >= 0) snprintf(playerS, sizeof playerS, "SLOT %d", save + 1);
 
 	// "%s TO %s": item (<=31) + " TO " + player (<=23) = 58 < AP_FEED_TEXT_CAP (64),
 	// so it never truncates. Class-coloured like a received line; a sent item is
 	// never our own, but that no longer drives the colour.
 	snprintf(line, sizeof line, AP_FEED_FMT_SENT, itemS, playerS);
-	AP_FeedEnqueue(line, AP_ClassFontColor(flags), 0);
+	AP_FeedLinesEnqueue(&ap_feed, line, AP_ClassFontColor(flags), 0)->unimportant =
+		AP_ItemFlagsClass(flags) == AP_ITEM_CLASS_FILLER;
 }
 
-// Called once after each frame's received-item drain (n = items drained this
-// frame). Handles the go-live transition: once connected and the initial dump
-// has gone quiet for AP_FEED_PRIME_QUIET_FRAMES, the feed primes and starts
-// toasting. Any item that arrives while unprimed keeps resetting the window (and
-// is absorbed by AP_FeedOnItemReceived), so a chunked initial sync stays silent.
+// The room token validates only previous-connection notices. The live
+// inventory barrier has its own clock, including for goal presentation.
+static void AP_FeedResolveReconnect(void)
+{
+	uint64_t instance;
+	if (!ap_net_feed_room_instance(&instance))
+		return;
+	if (ap_feed_resume_pending)
+	{
+		int sameRoom = instance == ap_feed_room_instance;
+		if (sameRoom)
+		{
+			for (int i = 0; i < ap_feed_saved.qcount; ++i)
+			{
+				const AP_FeedLine *line = &ap_feed_saved.queue[(ap_feed_saved.qhead + i) % AP_FEED_QUEUE_MAX];
+				AP_FeedEnqueueHeld(line->text, line->suffixOffset, line->color, line->playCue);
+			}
+			unsigned released = ap_feed_saved_letters_held & ~ap_feed_letters_reported;
+			ap_feed_letters_held |= released;
+			ap_feed_letters_announced = (ap_feed_letters_announced | ap_feed_saved_letters_announced) & ~released;
+		}
+		AP_FeedLinesReset(&ap_feed_saved);
+		AP_UnlockReasonsResolveReconnect(sameRoom);
+		ap_feed_resume_pending = 0;
+	}
+	ap_feed_room_instance = instance;
+}
+
+// Any item while unprimed resets the quiet window, so a chunked initial
+// inventory stays silent. A room token never changes the live threshold.
 void AP_FeedEndDrain(int drainedThisFrame)
 {
-	AP_FeedLetterReadyUpdates();
+	AP_FeedLinesReceiptTick(&ap_feed);
+	AP_FeedResolveReconnect();
 	AP_FeedOxideFinalOpenUpdate();
 	if (ap_feed_primed)
 		return;
@@ -320,6 +410,29 @@ void AP_FeedEndDrain(int drainedThisFrame)
 		ap_feed_primed = 1;
 }
 
+void AP_FeedDiscardUnimportant(void)
+{
+	if (AP_FeedLinesFilterImportant(&ap_feed))
+		for (int i = 0; i < AP_FEED_MAX_VISIBLE; ++i)
+			DecalFont_ResetLineBox(TEXT_SLOT_FEED + i);
+}
+
+// Keep the action and count readable in races. Only shorten the destination
+// name; the hub and results still get the full text.
+static const char *AP_FeedRaceText(AP_FeedLine *line, char text[AP_FEED_TEXT_CAP])
+{
+	if (!line->suffixOffset ||
+	    DecalFont_GetLineWidthStrlen(line->text, -1, FONT_SMALL) <= AP_FEED_RACE_WIDTH)
+		return line->text;
+	const char *suffix = line->text + line->suffixOffset;
+	int width = AP_FEED_RACE_WIDTH - DecalFont_GetLineWidthStrlen((char *)suffix, -1, FONT_SMALL);
+	memcpy(text, line->text, line->suffixOffset);
+	text[line->suffixOffset] = '\0';
+	int keep = DecalFont_LineBoxPrefixLen(text, width, FONT_SMALL);
+	snprintf(text, AP_FEED_TEXT_CAP, "%.*s...%s", keep, line->text, suffix);
+	return text;
+}
+
 // Tick + render the feed at one anchor: promote one pending line per stagger into
 // a free visible slot (oldest first), age + expire visible lines from the top,
 // and draw newest at baseY with older lines stacked upward.
@@ -330,10 +443,40 @@ void AP_FeedEndDrain(int drainedThisFrame)
 // most once per frame (see the block comment above).
 static void AP_FeedTickAndDraw(int x, int baseY, int playableRace)
 {
-	// The hub's persistent box warning occupies y=72 and y=84. Keep the
-	// newest three lines at 96..120 while it is present; new lines wait in
-	// the queue rather than being promoted into the warning's band.
-	const int visibleLimit = !playableRace && ctr_cfg.box_placement_refused ? 3 : AP_FEED_MAX_VISIBLE;
+	if (playableRace != 0)
+	{
+		int armedMoved = AP_FeedLinesRetireArmed(&ap_feed);
+		if (armedMoved >= 0)
+			for (int i = armedMoved; i < AP_FEED_MAX_VISIBLE; ++i)
+				DecalFont_ResetLineBox(TEXT_SLOT_FEED + i);
+	}
+	if (AP_ItemFeedMode() == AP_ITEM_FEED_IMPORTANT)
+		AP_FeedDiscardUnimportant();
+	// Leave room below the lowest active hub warning and above the pad.
+	int visibleLimit = AP_FEED_MAX_VISIBLE;
+	if (!playableRace)
+	{
+		int warningY = 0;
+		if (ctr_cfg.box_placement_refused)
+		{
+			warningY = AP_FEED_BOX_WARNING_Y;
+			visibleLimit = 3;
+		}
+#ifdef CTR_CUSTOM_TRACKS
+		else if (AP_CustomContentWarningVisible())
+			warningY = AP_FEED_CONTENT_WARNING_Y;
+#endif
+		// CN1b: a tall custom pad title lifts the anchor. Never stack a row above
+		// the line the content warning would take (clear of the screen top and the
+		// Wumpa counter row); the rows wait queued until the anchor drops again.
+		if (!warningY)
+			warningY = AP_FEED_CONTENT_WARNING_Y;
+		{
+			const int firstFeedY = warningY + AP_FEED_LINE_H + 8; // FONT_SMALL height
+			const int rows = baseY >= firstFeedY ? 1 + (baseY - firstFeedY) / AP_FEED_LINE_H : 0;
+			if (rows < visibleLimit) visibleLimit = rows;
+		}
+	}
 	// Promote a pending line into a free slot, rate-limited so a deep queue
 	// cascades in rather than snapping full in one frame.
 	if (ap_feed.vcount < visibleLimit)
@@ -343,7 +486,15 @@ static void AP_FeedTickAndDraw(int x, int baseY, int playableRace)
 	}
 
 	// Age, then compact out expired lines (oldest reach 0 first).
+	int movedFrom = -1;
+	for (int i = 0; i < ap_feed.vcount; i++)
+		if (ap_feed.vis[i].framesLeft <= 1) { movedFrom = i; break; }
 	AP_FeedLinesAge(&ap_feed);
+	// Clocks use visible indices. Restart the moved suffix even when the
+	// incoming line has exactly the same text as the expired line.
+	if (movedFrom >= 0)
+		for (int i = movedFrom; i < AP_FEED_MAX_VISIBLE; i++)
+			DecalFont_ResetLineBox(TEXT_SLOT_FEED + i);
 
 	// Draw: newest (last) at the bottom anchor, older lines stacked upward.
 	// Each line renders in its stored classification colour (issue #195); the
@@ -353,12 +504,24 @@ static void AP_FeedTickAndDraw(int x, int baseY, int playableRace)
 	{
 		int fromBottom = ap_feed.vcount - 1 - i;
 		int y = baseY - fromBottom * AP_FEED_LINE_H;
-		DecalFont_DrawLine(ap_feed.vis[i].text, x, y, FONT_SMALL,
-		                   ap_feed.vis[i].color);
+		char shortened[AP_FEED_TEXT_CAP];
+		const char *text = playableRace == 1 ? AP_FeedRaceText(&ap_feed.vis[i], shortened)
+		                                    : ap_feed.vis[i].text;
+		DecalFont_DrawLineBox(text, x, y, playableRace == 1 ? AP_FEED_RACE_WIDTH : 480,
+		    FONT_SMALL, ap_feed.vis[i].color, playableRace == 1 ? TEXT_ELLIPSIS : TEXT_MARQUEE,
+		    TEXT_SLOT_FEED + i, NULL);
 	}
 }
 
-// Leave the bottom title/racer block clear, including while approaching a pad.
+static int ap_feed_hub_pad_y;
+
+// Reset before hub threads run; the pad sets this only when it draws its title.
+void AP_FeedHubPadTitle(int feedY)
+{
+	ap_feed_hub_pad_y = feedY;
+}
+
+// Leave the bottom title/racer block clear only while it is drawn.
 // The picker owns the screen: keep both pending and visible feed lines until it
 // closes, just as the race feed waits while paused.
 void AP_FeedDrawHub(void)
@@ -366,7 +529,7 @@ void AP_FeedDrawHub(void)
 	if (!ctr_cfg_active() || !AP_HubFeedOn() || AP_CharSwap_HubHudHidden())
 		return;
 
-	AP_FeedTickAndDraw(AP_FEED_X, 120, 0);
+	AP_FeedTickAndDraw(AP_FEED_X, ap_feed_hub_pad_y ? ap_feed_hub_pad_y : AP_FEED_BASE_Y, 0);
 }
 
 // In-race surface (issue #192): the same feed, on the race HUD, so an item sent
@@ -383,7 +546,7 @@ void AP_FeedDrawHub(void)
 //     just the draw) also FREEZES the lifetimes: a line does not burn its four
 //     seconds behind a pause menu, it resumes where it was. That mirrors how a
 //     line queued in a menu keeps its full dwell for later.
-void AP_FeedDrawRace(void)
+static void AP_FeedDrawRaceAt(int y)
 {
 	struct GameTracker *gGT = sdata->gGT;
 
@@ -394,7 +557,27 @@ void AP_FeedDrawRace(void)
 	if ((gGT->gameMode1 & PAUSE_ALL) != 0)
 		return;
 
-	AP_FeedTickAndDraw(AP_FEED_X, AP_FEED_BASE_Y, 1);
+	AP_FeedTickAndDraw(AP_FEED_X, y, 1);
+}
+
+void AP_FeedDrawRace(void)
+{
+	AP_FeedDrawRaceAt(AP_FEED_BASE_Y);
+}
+
+// CN2c: a wrapped custom track name makes the fly-in's opaque bottom bar `lift`
+// px taller, so its top edge rises from y 186 to 186 - lift and would paint over
+// the newest row at y 172. The rows move up by the same lift. They stop below
+// the 30 px top bar (the full five rows), which only a name of nine or ten small
+// lines (synthetic, no roster name) can reach. With no lift this is the old anchor.
+#define AP_FEED_TOP_BAR_H 30
+void AP_FeedDrawRaceIntro(int lift)
+{
+	const int floorY = AP_FEED_TOP_BAR_H + (AP_FEED_MAX_VISIBLE - 1) * AP_FEED_LINE_H;
+	int y = AP_FEED_RESULTS_BASE_Y - (lift > 0 ? lift : 0);
+	if (y < floorY && lift > 0)
+		y = floorY;
+	AP_FeedDrawRaceAt(y);
 }
 
 // End-of-race screens: the race HUD pass returns before AP_FeedDrawRace, so the
@@ -410,8 +593,13 @@ void AP_FeedDrawResults(void)
 	if ((gGT->gameMode1 & PAUSE_ALL) != 0)
 		return;
 
-	AP_FeedTickAndDraw(AP_FEED_X, AP_FEED_RESULTS_BASE_Y, 1);
+	AP_FeedTickAndDraw(AP_FEED_X, AP_FEED_RESULTS_BASE_Y, 2);
 }
+
+// Hub warning for a seed whose item-box numbering the client cannot match.
+// Two lines at 13 px a character: 480 px is the most that fits.
+#define AP_BOX_WARN_LINE1 "ITEM BOX CHECKS OFF ON SOME TRACKS"
+#define AP_BOX_WARN_LINE2 "Box numbering differs from this seed."
 
 // Persistent "this seed is from a newer apworld -- update the client" banner
 // (issue #8). Drawn every adventure-hub frame while ctr_cfg.schema_newer is set,
@@ -423,19 +611,22 @@ void AP_DrawSchemaWarning(void)
 {
 	// Item-box slot numbering does not match this seed (Contract 7e): the
 	// affected tracks stand no boxes. Drawn below the schema lines (0x14) and
-	// the custom-content lines (0x30, 0x3c) so the three never overlap.
+	// the custom-content lines (0x30, 0x3c) so the three never overlap. Each
+	// line must fit between AP_FEED_X and the same margin on the right edge of
+	// the 512 px screen (tools/test-hub-box-warning.py measures it); the first
+	// version was 533 px wide and ran off the right edge.
 	if (ctr_cfg.box_placement_refused)
 	{
-		static char boxWarn1[] = "!! ITEM BOX CHECKS OFF ON SOME TRACKS !!";
-		static char boxWarn2[] = "Box numbering does not match this seed.";
-		DecalFont_DrawLine(boxWarn1, AP_FEED_X, 0x48, FONT_SMALL, RED);
-		DecalFont_DrawLine(boxWarn2, AP_FEED_X, 0x48 + AP_FEED_LINE_H, FONT_SMALL, RED);
+		static char boxWarn1[] = AP_BOX_WARN_LINE1;
+		static char boxWarn2[] = AP_BOX_WARN_LINE2;
+		DecalFont_DrawLine(boxWarn1, AP_FEED_X, AP_FEED_BOX_WARNING_Y, FONT_SMALL, RED);
+		DecalFont_DrawLine(boxWarn2, AP_FEED_X, AP_FEED_BOX_WARNING_Y + AP_FEED_LINE_H, FONT_SMALL, RED);
 	}
 	if (!ctr_cfg.schema_newer)
 		return;
 	// Static so the strings are not rebuilt per frame; DrawLine takes char*.
 	static char warn1[] = "!! CTR DECRYPTED OUT OF DATE !!";
-	static char warn2[] = "This seed needs a newer client. Gates may be wrong.";
+	static char warn2[] = "Update client. Gates may be wrong.";
 	DecalFont_DrawLine(warn1, AP_FEED_X, 0x14, FONT_SMALL, RED);
 	DecalFont_DrawLine(warn2, AP_FEED_X, 0x14 + AP_FEED_LINE_H, FONT_SMALL, RED);
 }

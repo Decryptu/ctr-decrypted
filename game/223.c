@@ -36,6 +36,7 @@ enum RelicRaceEndMenuConstants
 	RR_RELIC_FULL_SCALE = 0xc00,
 	RR_RELIC_GROW_STEP = 0x80,
 	RR_SCREEN_DEPTH = 0x100,
+	RR_SAPPHIRE_RELIC_COLOR = 0x60a5ff0,
 	RR_PLATINUM_RELIC_COLOR = INST_COLOR_PLATINUM_RELIC,
 	RR_GOLD_RELIC_COLOR = INST_COLOR_GOLD_RELIC,
 	RR_RELIC_AWARD_SFX = 0x67,
@@ -108,6 +109,10 @@ void RR_EndEvent_UnlockAward(void)
 	s32 timeDeduct;
 
 #ifdef CTR_AP
+#ifdef CTR_CUSTOM_TRACKS
+	if (AP_TrackFillFailed(sdata->gGT))
+		return;
+#endif
 	// #49: the Relic Race perfect check reads the same crate counters as the
 	// ten-second bonus below, before any tier or Cortex Vortex handling, so it
 	// pays whatever relic (or none) the time reaches. It applies the #286
@@ -132,7 +137,27 @@ void RR_EndEvent_UnlockAward(void)
 		if (driver->numTimeCrates == gGT->timeCratesInLEV)
 		{
 			timeDeduct = RR_RACE_TIME_TEN_SECONDS;
+	}
+
+#if defined(CTR_AP) && defined(CTR_CUSTOM_PACKAGES)
+	if (AP_TrackFillOfflineTarget(0) > 0)
+	{
+		const int tier = AP_TrackFillOfflineTier(driver->timeElapsedInRace - timeDeduct);
+		gGT->fillRelicTier = tier;
+		if (tier >= 0)
+		{
+			gGT->podiumRewardID = STATIC_RELIC;
+			gGT->gameModeEnd |= NEW_RELIC;
+			const int relicTime = AP_TrackFillOfflineTarget(tier);
+			sdata->relicTime_1min = relicTime / RR_RACE_TIME_ONE_MINUTE;
+			sdata->relicTime_10sec = (relicTime / RR_RACE_TIME_TEN_SECONDS) % 6;
+			sdata->relicTime_1sec = (relicTime / RR_RACE_TIME_ONE_SECOND) % 10;
+			sdata->relicTime_10ms = (relicTime / (RR_RACE_TIME_ONE_SECOND / 10)) % 10;
+			sdata->relicTime_1ms = ((relicTime * 100) / RR_RACE_TIME_ONE_SECOND) % 10;
 		}
+		return;
+	}
+#endif
 
 #ifdef CTR_AP
 #ifdef CTR_CUSTOM_TRACKS
@@ -265,7 +290,11 @@ void RR_EndEvent_DrawHighScore(s16 startX, s32 startY, s16 scoreMode)
 #if defined(CTR_AP) && defined(CTR_CUSTOM_TRACKS)
 	// A content-plan custom track keeps no scores, and the table below would
 	// be its engine host's saved best times.
-	if (CustomTrack_KeepsNoScores(GAME_TRACKER->levelID))
+	if (CustomTrack_KeepsNoScores(GAME_TRACKER->levelID)
+#ifdef CTR_CUSTOM_PACKAGES
+	    || AP_TrackFillOfflineTarget(0) > 0
+#endif
+	)
 	{
 		return;
 	}
@@ -432,13 +461,20 @@ void RR_EndEvent_DrawMenu(void)
 	// AP: the bits above are AP_ApplyItems' received-item view, not the run just
 	// finished, so they mis-colour the ceremony relic. Drive the colour from the
 	// true just-won tier instead; tier 0 keeps the model's base sapphire colour.
-	if (ctr_cfg_active())
+	int fillRelic = 0;
+#ifdef CTR_CUSTOM_TRACKS
+	// A track-fill race awards its own relic: colour it even off a session.
+	fillRelic = AP_TrackFillRaceActive(GAME_TRACKER);
+#endif
+	if (ctr_cfg_active() || fillRelic)
 	{
 		int apRelicTier = AP_CeremonyRelicTier();
 		if (apRelicTier == 2)
 			RR_RELIC->colorRGBA = RR_PLATINUM_RELIC_COLOR;
 		else if (apRelicTier == 1)
 			RR_RELIC->colorRGBA = RR_GOLD_RELIC_COLOR;
+		else if (fillRelic)
+			RR_RELIC->colorRGBA = RR_SAPPHIRE_RELIC_COLOR;
 	}
 #endif
 

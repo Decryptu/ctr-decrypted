@@ -6,6 +6,7 @@
 
 #include <macros.h>
 #include "platform/native_gpu.h"
+#include "platform/native_sanity_recolour.h"
 
 #include <platform.h>
 
@@ -132,6 +133,9 @@ typedef struct
 	TextureID trialLetterTexture;
 	int trialLetterWidth;
 	int trialLetterHeight;
+	TextureID timeCrateTexture;
+	int timeCrateWidth;
+	int timeCrateHeight;
 	// The racer VRAM bank, sampled by primitives tagged NATIVE_TPAGE_RACER_BANK.
 	TextureID racerBankTexture;
 
@@ -208,6 +212,13 @@ void NativeGpu_SetTrialLetterTexture(unsigned int texture, int width, int height
 	s_gpu.trialLetterTexture = (TextureID)texture;
 	s_gpu.trialLetterWidth = width;
 	s_gpu.trialLetterHeight = height;
+}
+
+void NativeGpu_SetTimeCrateTexture(unsigned int texture, int width, int height)
+{
+	s_gpu.timeCrateTexture = (TextureID)texture;
+	s_gpu.timeCrateWidth = width;
+	s_gpu.timeCrateHeight = height;
 }
 
 void ClearSplits(void)
@@ -803,6 +814,8 @@ static void NativeGpu_DumpTexcoords(const GrVertex *vertex, int count, s16 page,
 
 void MakeTexcoordQuad(GrVertex *vertex, u8 *uv0, u8 *uv1, u8 *uv2, u8 *uv3, s16 page, s16 clut, u8 dither)
 {
+	for (int i = 0; i < 4; ++i) vertex[i]._p0 = NativeSanityDecodeTag((u16)page);
+
 	assert(uv0);
 	assert(uv1);
 	assert(uv2);
@@ -873,6 +886,8 @@ void MakeTexcoordQuad(GrVertex *vertex, u8 *uv0, u8 *uv1, u8 *uv2, u8 *uv3, s16 
 
 void MakeTexcoordTriangle(GrVertex *vertex, u8 *uv0, u8 *uv1, u8 *uv2, s16 page, s16 clut, u8 dither)
 {
+	for (int i = 0; i < 3; ++i) vertex[i]._p0 = NativeSanityDecodeTag((u16)page);
+
 	assert(uv0);
 	assert(uv1);
 	assert(uv2);
@@ -933,6 +948,8 @@ void MakeTexcoordTriangle(GrVertex *vertex, u8 *uv0, u8 *uv1, u8 *uv2, s16 page,
 
 void MakeTexcoordRect(GrVertex *vertex, u8 *uv, s16 page, s16 clut, s16 w, s16 h)
 {
+	for (int i = 0; i < 4; ++i) vertex[i]._p0 = NativeSanityDecodeTag((u16)page);
+
 	assert(uv);
 
 	// sim overflow
@@ -995,6 +1012,7 @@ void MakeTexcoordRect(GrVertex *vertex, u8 *uv, s16 page, s16 clut, s16 w, s16 h
 
 void MakeTexcoordLineZero(GrVertex *vertex, u8 dither)
 {
+	for (int i = 0; i < 4; ++i) vertex[i]._p0 = 0;
 	const u8 bright = 1;
 
 	vertex[0].u = 0;
@@ -1028,6 +1046,8 @@ void MakeTexcoordLineZero(GrVertex *vertex, u8 dither)
 
 void MakeTexcoordTriangleZero(GrVertex *vertex, u8 dither)
 {
+	for (int i = 0; i < 3; ++i) vertex[i]._p0 = 0;
+
 	const u8 bright = 1;
 
 	vertex[0].u = 0;
@@ -1054,6 +1074,8 @@ void MakeTexcoordTriangleZero(GrVertex *vertex, u8 dither)
 
 void MakeTexcoordQuadZero(GrVertex *vertex, u8 dither)
 {
+	for (int i = 0; i < 4; ++i) vertex[i]._p0 = 0;
+
 	const u8 bright = 1;
 
 	vertex[0].u = 0;
@@ -1450,8 +1472,20 @@ internal void AddSplit(bool semiTrans, bool textured, bool framebufferFeedback)
 	// a second VRAM, so only the texture changes, not the format or blending.
 	const int nativeTag = tpage & AP_TPAGE_SIDELOAD_MASK;
 	bool racerBank = textured && (nativeTag == NATIVE_TPAGE_RACER_BANK) && (s_gpu.racerBankTexture != 0);
-	bool trialLetter = nativeTag == AP_TPAGE_TRIAL_LETTER_BIT;
-	TextureID sideloadTexture = trialLetter ? s_gpu.trialLetterTexture : s_gpu.apSideloadTexture;
+	TextureID sideloadTexture = s_gpu.apSideloadTexture;
+	int sideloadWidth = s_gpu.apSideloadWidth, sideloadHeight = s_gpu.apSideloadHeight;
+	if (nativeTag == AP_TPAGE_TRIAL_LETTER_BIT)
+	{
+		sideloadTexture = s_gpu.trialLetterTexture;
+		sideloadWidth = s_gpu.trialLetterWidth;
+		sideloadHeight = s_gpu.trialLetterHeight;
+	}
+	else if ((tpage & AP_TPAGE_TIME_CRATE_BITS) == AP_TPAGE_TIME_CRATE_BITS && nativeTag == AP_TPAGE_SIDELOAD_BIT)
+	{
+		sideloadTexture = s_gpu.timeCrateTexture;
+		sideloadWidth = s_gpu.timeCrateWidth;
+		sideloadHeight = s_gpu.timeCrateHeight;
+	}
 	bool apSideload = textured && (nativeTag != 0) && (nativeTag != NATIVE_TPAGE_RACER_BANK) && sideloadTexture != 0;
 
 	// A depth-tested level is a converted one. Its faces' blend bit (see
@@ -1549,8 +1583,8 @@ internal void AddSplit(bool semiTrans, bool textured, bool framebufferFeedback)
 
 	if (apSideload)
 	{
-		split->drawenv.tw.w = trialLetter ? s_gpu.trialLetterWidth : s_gpu.apSideloadWidth;
-		split->drawenv.tw.h = trialLetter ? s_gpu.trialLetterHeight : s_gpu.apSideloadHeight;
+		split->drawenv.tw.w = sideloadWidth;
+		split->drawenv.tw.h = sideloadHeight;
 	}
 	else
 	{
@@ -2360,7 +2394,7 @@ internal int ProcessTileAndSprt(P_TAG *polyTag)
 		// verbatim, and only DR_TPAGE masks it back to 0x1FF). Nothing
 		// sideloaded is ever drawn as a sprite, so strip it here rather than
 		// let a sprite sample the AP atlas.
-		activeDrawEnv.tpage &= (u16)~AP_TPAGE_SIDELOAD_MASK;
+		activeDrawEnv.tpage = (u16)(NativeSanityClearTag(activeDrawEnv.tpage) & ~AP_TPAGE_SIDELOAD_MASK);
 
 		AddSplit(semiTrans, true, NativeGpu_TPageOverlapsActiveDrawPage(activeDrawEnv.tpage));
 
@@ -2413,7 +2447,7 @@ internal int ProcessTileAndSprt(P_TAG *polyTag)
 	{
 		SPRT_8 *poly = (SPRT_8 *)polyTag;
 
-		activeDrawEnv.tpage &= (u16)~AP_TPAGE_SIDELOAD_MASK;  // see case 0x64
+		activeDrawEnv.tpage = (u16)(NativeSanityClearTag(activeDrawEnv.tpage) & ~AP_TPAGE_SIDELOAD_MASK);  // see case 0x64
 
 		AddSplit(semiTrans, true, NativeGpu_TPageOverlapsActiveDrawPage(activeDrawEnv.tpage));
 
@@ -2449,7 +2483,7 @@ internal int ProcessTileAndSprt(P_TAG *polyTag)
 	{
 		SPRT_16 *poly = (SPRT_16 *)polyTag;
 
-		activeDrawEnv.tpage &= (u16)~AP_TPAGE_SIDELOAD_MASK;  // see case 0x64
+		activeDrawEnv.tpage = (u16)(NativeSanityClearTag(activeDrawEnv.tpage) & ~AP_TPAGE_SIDELOAD_MASK);  // see case 0x64
 
 		AddSplit(semiTrans, true, NativeGpu_TPageOverlapsActiveDrawPage(activeDrawEnv.tpage));
 

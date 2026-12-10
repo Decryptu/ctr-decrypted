@@ -23,6 +23,7 @@
 #include "ap_cup_sweeps.h"
 #include "ap_lap_checks.h"
 #include "ap_wumpa_shop.h"
+#include "../include/platform/native_cortex_asset_pins.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -187,12 +188,6 @@ typedef struct
 	int chaos;
 	int chaos_lineup[5];
 } ctr_oxide_final_venue;
-
-// The exact Lockheart Cortex Vortex pair. One definition for the Oxide 2 venue
-// and the pad track, which serve the same bundled bytes.
-#define CTR_CFG_CORTEX_LEV_SHA256 "4e3a2daf56c67be3ac645d3bb5375e516c828a0bca24c35ac69b3366c466fe13"
-#define CTR_CFG_CORTEX_VRM_SHA256 "4131444b9d1d53971befcfd11349efceaf887c20b795c8890fdcb2c36bdff07d"
-
 
 // One trophy race's podium rungs, as AP location codes (NOT AdvProgress bits --
 // the game has no bit for "held 3rd" or "finished 2nd", so these fire event-only
@@ -439,11 +434,11 @@ typedef struct
 #define CTR_CFG_HIT_CHARACTER_COUNT    16 // engine character ids 0..15
 #define CTR_CFG_HIT_TRACK_COUNT        18 // ordinary destinations 0..17
 #define CTR_CFG_HIT_CUP_COUNT          5  // cup LevelIDs 100..104
-// Content-plan cups (#133 PR 5b): one order per cup name index 0..40, in the
-// block's optional `content_cups`; their draw destinations are 200..240. The
-// count is the size of the named cup pool (apworld cup_checks.CUP_NAMES, 41
-// since A4-16c); a pool name past it would be refused at connect.
-#define CTR_CFG_HIT_CONTENT_CUP_COUNT  41
+// Content-plan cups (#133 PR 5b): one order per cup name index 0..43, in the
+// block's optional `content_cups`; their draw destinations are 200..243. The
+// count is the size of the named cup pool (apworld cup_checks.CUP_NAMES, 44
+// since A4-71); a pool name past it would be refused at connect.
+#define CTR_CFG_HIT_CONTENT_CUP_COUNT  44
 #define CTR_CFG_HIT_CONTENT_CUP_DEST   200
 #define CTR_CFG_HIT_BOSS_COUNT         6  // canonical boss-win codes, see below
 #define CTR_CFG_HIT_TRIGGER_COUNT      8  // guest engine ids 8..15
@@ -619,6 +614,8 @@ typedef struct
 	// 1 as_progression, 2 mixed with trap_display_salt. Display only.
 	int trap_display;
 	unsigned trap_display_salt;
+	int shop_trap_items;
+	unsigned shop_trap_items_salt;
 	// ctr_options.box_locations (always emitted on ordinary rooms, present on a
 	// content-plan envelope exactly with its item_boxes record). Absent is off.
 	// Read only so Spoiler Items knows the seed has AP boxes, and therefore an
@@ -854,8 +851,8 @@ extern ctr_seed_config ctr_cfg;
 // Checks the authored count before a retail track may expose any box checks.
 // Logs each distinct mismatch once per parsed room; also refuses a malformed map.
 int ctr_cfg_box_placement_valid(int levelID, int nativeCount);
-// Changes on every slot-data parse so a live race rebuilds after reconnect.
-unsigned int ctr_cfg_box_placement_revision(void);
+// Changes on every slot-data parse, including reconnect to the same slot.
+unsigned int ctr_cfg_parse_revision(void);
 extern AP_CrystalChecks ctr_crystal_checks;
 extern AP_CupSweepConfig ctr_cup_sweeps;
 extern AP_WumpaShopConfig ctr_wumpa_shop;
@@ -1052,16 +1049,8 @@ int AP_BossMapStarBeaten(int bossIdx);
 // DecalFont_DrawMultiLine, not DecalFont_DrawLine. IMPLEMENTED C-SIDE in
 // ap_hooks.c.
 int AP_BossGateAdvert(int bossIdx, char *out, int cap);
+int AP_BossGateTrackerAdvert(int bossIdx, int page, char *out, int cap);
 
-// #152/#322: the pause menu's composed-goal readout. Writes the approved
-// compact one-line checklist -- "GOAL: OXIDE 2 - BOSS 3/4 - GEM 4/5" -- into
-// `out` and returns 1; returns 0 when there is nothing to advertise (no
-// slot_data, or no active goal arm). Reads the same ctr_cfg fields and
-// AP_GateCount* helpers AP_EvaluateGoal reads, so the two cannot disagree.
-// The shape itself is ap/ap_goal_line.h. This is the completion CHECKLIST, not
-// the next-encounter advert: which Oxide visit is available and why the garage
-// is shut belongs to AP_BossGateAdvert. IMPLEMENTED C-SIDE in ap_hooks.c.
-int AP_GoalAdvert(char *out, int cap);
 
 // The hub pause page's row for a physical pad in a content-plan room: the
 // name of what the pad leads to and whether its Trophy, best relic (0 none,
@@ -1086,6 +1075,7 @@ int AP_BossGarageVenue(int bossIdx);
 // asks this so the boss keeps its own inherited attack on any venue.
 // IMPLEMENTED C-SIDE in ap_hooks_gates.c.
 int AP_BossRetailRulesLevel(int levelID);
+int AP_BossMineExpiryNow(void);
 
 // "Track: <name>" for the four garages when the seed drew their venues; 0
 // otherwise (retail seed, refused record). Shown on the garage panel whether
@@ -1097,6 +1087,8 @@ int AP_BossVenueAdvert(int bossIdx, char *out, int cap);
 // IMPLEMENTED C-SIDE in ap_hooks_gates.c.
 int AP_BossRivalAdvert(int bossIdx, char *out, int cap);
 int AP_BossChallengeTitle(int bossIdx, char *out, int cap);
+int AP_BossGarageTitle(int bossIdx, char *out, int cap);
+int AP_BossGarageHoldsCup(int bossIdx);
 int AP_BossKitAdvert(int bossIdx, char *out, int cap);
 
 // #169 tier 2: the engine character garage bossIdx races (the garage load
@@ -1134,6 +1126,17 @@ int AP_BossLossEasingNow(void);
 // running. IMPLEMENTED C-SIDE in ap_hooks_gates.c.
 struct MetaDataBOSS;
 struct MetaDataBOSS *AP_BossVenueAttackSchedule(int fill);
+
+// A4-48a2: a composed boss kit's missile or bomb, which the garage's retail
+// table does not carry, locks onto the human player when the retail rules find
+// no target. PickupBots_UpdateBoss brackets its projectile ShootNow with Set
+// (the weaponType about to fire) and Clear; ShootNow asks Target when retail
+// found nobody. NULL when the shot does not qualify.
+// IMPLEMENTED C-SIDE in ap_hooks_gates.c; the rule is ap_boss_kit_target_logic.h.
+struct Driver;
+void AP_BossKitShotSet(int weaponType);
+void AP_BossKitShotClear(void);
+struct Driver *AP_BossKitShotTarget(struct Driver *shooter);
 
 #ifdef __cplusplus
 } // extern "C"

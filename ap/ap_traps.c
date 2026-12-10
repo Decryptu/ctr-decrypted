@@ -4,6 +4,7 @@
 #include <stdio.h>
 
 #include "ap_traps.h"
+#include "ap_navrec.h"
 #include "ap_wumpa.h"
 #include "ap_capability.h"
 #include "ap_democam.h"
@@ -87,6 +88,9 @@ static int g_sched_ready = 0;
 // call-sites read this instead of scanning the registry, which keeps them O(1) and
 // keeps their behaviour identical between two calls in one frame.
 static unsigned char g_active[AP_TRAP_EFFECT_COUNT];
+static int g_trap_boost_tainted;
+static int g_trap_forced_press;
+static int g_trap_forced_fire_pending;
 
 // Camera latch: 1 while we own cameraDC[0], so chase is restored exactly once.
 static int g_fp_applied = 0;
@@ -545,6 +549,7 @@ static int AP_TrapCanActNow(struct GameTracker *gGT, struct Driver *local)
 // the result is juiced.
 static void AP_TrapStartReroll(struct GameTracker *gGT, struct Driver *local)
 {
+	AP_NavRec_NoteKartEffect();
 	AP_TrapReleaseHeldItemClaims(gGT, local);
 	g_trap_reroll_excluded = (int)local->heldItemID;
 
@@ -929,6 +934,7 @@ static void AP_TrapApplyInstant(struct GameTracker *gGT, struct Driver *local, i
 		// normal hit. The predicate has already established that nothing is
 		// protecting the fruit, so this genuinely takes it.
 		RB_Player_ModifyWumpa(local, -AP_WumpaRaceCount(local));
+		AP_NavRec_NoteKartEffect();
 		AP_TrapSchedEffectDone(&g_sched, AP_TRAP_WUMPA_WIPEOUT);
 		break;
 	case AP_TRAP_ITEM_REROLL:
@@ -953,6 +959,7 @@ static void AP_TrapApplyInstant(struct GameTracker *gGT, struct Driver *local, i
 		// and the mask veto behave as for a normal hit. Half, rounded down: 11
 		// fruit leave 6.
 		RB_Player_ModifyWumpa(local, -AP_TrapWumpaLeakAmount(AP_WumpaRaceCount(local)));
+		AP_NavRec_NoteKartEffect();
 		AP_TrapSchedEffectDone(&g_sched, AP_TRAP_WUMPA_LEAK);
 		break;
 	case AP_TRAP_STUCK_STEERING:
@@ -983,6 +990,7 @@ static void AP_TrapDrainEvents(struct GameTracker *gGT, struct Driver *local)
 {
 	AP_TrapEvent ev;
 	char msg[128];
+	int context = AP_TrapContextOf(gGT, sdata->Loading.stage);
 
 	while (AP_TrapSchedPopEvent(&g_sched, &ev))
 	{
@@ -998,7 +1006,8 @@ static void AP_TrapDrainEvents(struct GameTracker *gGT, struct Driver *local)
 		{
 		case AP_TRAP_EV_ARMED:
 			snprintf(msg, sizeof msg, "%s ARMED", name);
-			AP_FeedTrapLine(ev.slot, ev.seq, AP_FEED_TRAP_ARMED, msg);
+			AP_FeedTrapLine(ev.effect, ev.slot, ev.seq, AP_FEED_TRAP_ARMED, msg,
+			    context != 0 && context != AP_TRAP_CTX_HUB);
 			snprintf(msg, sizeof msg, "[AP TRAP] armed: %s (slot %d)\n", name, ev.slot);
 			AP_LogLine(msg);
 			break;
@@ -1012,18 +1021,19 @@ static void AP_TrapDrainEvents(struct GameTracker *gGT, struct Driver *local)
 			break;
 		case AP_TRAP_EV_WARN:
 			snprintf(msg, sizeof msg, "%s INCOMING", name);
-			AP_FeedTrapLine(ev.slot, ev.seq, AP_FEED_TRAP_INCOMING, msg);
+			AP_FeedTrapLine(ev.effect, ev.slot, ev.seq, AP_FEED_TRAP_INCOMING, msg, 0);
 			snprintf(msg, sizeof msg, "[AP TRAP] warning: %s (slot %d)\n", name, ev.slot);
 			AP_LogLine(msg);
 			break;
 		case AP_TRAP_EV_FIRE:
 			snprintf(msg, sizeof msg, AP_TrapMudSeasonBlocked(ev.effect, AP_SurfaceHeld(AP_SURFACE_DIRT))
 			                              ? "%s BLOCKED" : "%s", name);
-			AP_FeedTrapLine(ev.slot, ev.seq, AP_FEED_TRAP_FIRED, msg);
+			AP_FeedTrapLine(ev.effect, ev.slot, ev.seq, AP_FEED_TRAP_FIRED, msg, 0);
 			snprintf(msg, sizeof msg, "[AP TRAP] active: %s (slot %d)\n", name, ev.slot);
 			AP_LogLine(msg);
 			break;
 		case AP_TRAP_EV_REFRESH:
+			AP_FeedTrapLine(ev.effect, ev.slot, ev.seq, AP_FEED_TRAP_FIRED, name, 0);
 			snprintf(msg, sizeof msg, "[AP TRAP] refreshed: %s (slot %d)\n", name, ev.slot);
 			AP_LogLine(msg);
 			break;
@@ -1092,6 +1102,7 @@ void AP_Trap_ConnectReset(void)
 	g_trap_reroll_wait = 0;
 	g_trap_use_pending = 0;
 	g_trap_use_wait = 0;
+	g_trap_forced_fire_pending = 0;
 	g_trap_steer_mirrored = 0;
 	g_trap_jump_owned = 0;
 	AP_TrapClockedOutReset(AP_TrapLocalDriver());
@@ -1299,6 +1310,28 @@ static int AP_TrapReverseRestored(void)
 	return g_recover_ms >= AP_TRAP_RECOVER_MS;
 }
 
+// Owed effects keep the scheduler's usual fresh priority on reissue; only the
+// feed's receipt membership follows them to the freshly allocated identity.
+static void AP_TrapSaveFeedIdentities(int *slots, unsigned *seqs)
+{
+	for (int e = 0; e < AP_TRAP_EFFECT_COUNT; ++e) { slots[e] = -1; seqs[e] = 0; }
+	for (int i = 0; i < AP_TRAP_SCHED_CAP; ++i)
+		if (g_sched.slots[i].state == AP_TRAP_SLOT_ACTIVE) {
+			int effect = g_sched.slots[i].effect;
+			if (effect < AP_TRAP_EFFECT_COUNT) {
+				slots[effect] = i;
+				seqs[effect] = g_sched.slots[i].seq;
+			}
+		}
+}
+
+static void AP_TrapReceiveOwed(int effect, const int *oldSlots, const unsigned *oldSeqs)
+{
+	int slot = AP_TrapSchedReceive(&g_sched, effect);
+	if (slot >= 0)
+		AP_FeedTrapReissue(effect, oldSlots[effect], oldSeqs[effect], slot, g_sched.slots[slot].seq);
+}
+
 // ── Per-frame lifecycle ──
 void AP_TrapTick(struct GameTracker *gGT)
 {
@@ -1353,6 +1386,9 @@ void AP_TrapTick(struct GameTracker *gGT)
 	g_prev_load = loadStage;
 	if (boundary)
 	{
+		int feedSlots[AP_TRAP_EFFECT_COUNT];
+		unsigned feedSeqs[AP_TRAP_EFFECT_COUNT];
+		AP_TrapSaveFeedIdentities(feedSlots, feedSeqs);
 		// Forced Use is ruled to wait through transitions rather than be consumed
 		// unsuccessfully, but the shared lifecycle clears every ACTIVE copy at a
 		// map boundary. A copy that fired and never got its weapon away is
@@ -1380,6 +1416,8 @@ void AP_TrapTick(struct GameTracker *gGT)
 		int refireWarpball = g_trap_spawn_pending[AP_TRAP_WARPBALL_AMBUSH];
 
 		g_epoch++;
+		g_trap_boost_tainted = 0;
+		g_trap_forced_fire_pending = 0;
 		AP_TrapSchedMapChange(&g_sched);
 		for (e = 0; e < AP_TRAP_EFFECT_COUNT; e++)
 			g_active[e] = 0;
@@ -1402,16 +1440,16 @@ void AP_TrapTick(struct GameTracker *gGT)
 			g_trap_spawn_pending[e] = 0;
 
 		if (refireClocked)
-			AP_TrapSchedReceive(&g_sched, AP_TRAP_CLOCKED_OUT);
+			AP_TrapReceiveOwed(AP_TRAP_CLOCKED_OUT, feedSlots, feedSeqs);
 		if (refireFlatten)
-			AP_TrapSchedReceive(&g_sched, AP_TRAP_FLATTEN);
+			AP_TrapReceiveOwed(AP_TRAP_FLATTEN, feedSlots, feedSeqs);
 		if (refireForcedUse)
-			AP_TrapSchedReceive(&g_sched, AP_TRAP_FORCED_USE);
+			AP_TrapReceiveOwed(AP_TRAP_FORCED_USE, feedSlots, feedSeqs);
 		if (refireReroll)
-			AP_TrapSchedReceive(&g_sched, AP_TRAP_ITEM_REROLL);
-		if (refireNitro) AP_TrapSchedReceive(&g_sched, AP_TRAP_NITRO);
-		if (refirePotion) AP_TrapSchedReceive(&g_sched, AP_TRAP_RED_POTION);
-		if (refireWarpball) AP_TrapSchedReceive(&g_sched, AP_TRAP_WARPBALL_AMBUSH);
+			AP_TrapReceiveOwed(AP_TRAP_ITEM_REROLL, feedSlots, feedSeqs);
+		if (refireNitro) AP_TrapReceiveOwed(AP_TRAP_NITRO, feedSlots, feedSeqs);
+		if (refirePotion) AP_TrapReceiveOwed(AP_TRAP_RED_POTION, feedSlots, feedSeqs);
+		if (refireWarpball) AP_TrapReceiveOwed(AP_TRAP_WARPBALL_AMBUSH, feedSlots, feedSeqs);
 	}
 
 	w.context = AP_TrapContextOf(gGT, loadStage);
@@ -1455,6 +1493,20 @@ void AP_TrapTick(struct GameTracker *gGT)
 }
 
 // ── Engine physics/input call-sites ──
+
+int AP_TrapAffectsRecordedLap(struct Driver *driver)
+{
+	if (!AP_TrapIsLocal(driver) || g_trap_paused)
+		return 0;
+	return (g_trap_boost_tainted && driver->reserves != 0) ||
+	       g_active[AP_TRAP_ICY] || g_active[AP_TRAP_LOWGRAV] ||
+	       g_active[AP_TRAP_USF_NOBRAKE] || g_active[AP_TRAP_BOOST] ||
+	       g_active[AP_TRAP_WEAKENED_KART] || g_active[AP_TRAP_BOOST_BLOCKER] ||
+	       g_active[AP_TRAP_REVERSE_STEERING] || g_active[AP_TRAP_ALWAYS_JUMPING] ||
+	       g_active[AP_TRAP_NO_DRIFTING] || g_active[AP_TRAP_MUD_SEASON] ||
+	       g_active[AP_TRAP_LIMP_MODE] || g_active[AP_TRAP_STUCK_STEERING] ||
+	       (g_trap_use_pending && g_active[AP_TRAP_FORCED_USE]);
+}
 
 // The Demo Camera prototype must not engage while the First Person trap owns
 // cameraMode (it forces the mode every frame while active), and must force-
@@ -1573,6 +1625,10 @@ void AP_TrapForceBoost(struct Driver *driver)
 {
 	if (!AP_TrapIsLocal(driver))
 		return;
+	int oldReserves = driver->reserves;
+	int oldCap = driver->fireSpeedCap;
+	if (oldReserves == 0)
+		g_trap_boost_tainted = 0;
 	if (g_active[AP_TRAP_USF_NOBRAKE])
 	{
 		// Genuinely USF-tier cap, derived from the real fire-level formula
@@ -1600,6 +1656,12 @@ void AP_TrapForceBoost(struct Driver *driver)
 		if (driver->fireSpeedCap < driver->const_SingleTurboSpeed)
 			driver->fireSpeedCap = driver->const_SingleTurboSpeed;
 	}
+	// A forced floor can survive the scheduler's expiry. Keep this boost
+	// marked until its reserves run out or the kart is reset on a new load.
+	if (driver->reserves != oldReserves || driver->fireSpeedCap != oldCap)
+		g_trap_boost_tainted = 1;
+	if (g_trap_boost_tainted)
+		AP_NavRec_NotePhysicsEffect();
 }
 
 // Mirror one steering axis about the centre the engine will measure it from.
@@ -1654,7 +1716,9 @@ void AP_TrapDriveInput(struct Driver *driver, struct GamepadBuffer *pad,
 	// held item keeps whatever juiced state it had. An incompatible state simply
 	// ignores the press, and the effect stays active and tries again next frame,
 	// which is the ruled "wait rather than consume unsuccessfully" behaviour.
-	if (g_trap_use_pending && g_active[AP_TRAP_FORCED_USE] && buttonsTapped != 0)
+	g_trap_forced_press = g_trap_use_pending && g_active[AP_TRAP_FORCED_USE] &&
+	                      buttonsTapped != 0 && !(*buttonsTapped & BTN_CIRCLE);
+	if (g_trap_forced_press)
 		*buttonsTapped |= BTN_CIRCLE;
 
 	// No Drifting. L1 and R1 are the hop and power-slide buttons, read from
@@ -1718,6 +1782,24 @@ void AP_TrapDriveInput(struct Driver *driver, struct GamepadBuffer *pad,
 	}
 }
 
+void AP_TrapNoteWeaponRequest(struct Driver *driver)
+{
+	if (AP_TrapIsLocal(driver))
+		g_trap_forced_fire_pending = g_trap_forced_press;
+}
+
+void AP_TrapNoteWeaponFire(struct Driver *driver, int weaponID)
+{
+	if (!AP_TrapIsLocal(driver) || !g_trap_forced_fire_pending)
+		return;
+	g_trap_forced_fire_pending = 0;
+	AP_NavRec_NotePhysicsEffect();
+	if (weaponID == 0) // Turbo
+		AP_NavRec_NoteBoostGrant(AP_NAVREC_GRANT_RESERVES);
+	if (weaponID == 7) // Mask
+		AP_NavRec_NoteBoostGrant(AP_NAVREC_GRANT_MASK);
+}
+
 // Limp Mode: the local kart's speed is held to half its class top speed, boosts
 // included (VehPhysForce_OnApplyForces, right after the engine's own clamp).
 int AP_TrapLimpSpeed(struct Driver *driver, int speed)
@@ -1753,7 +1835,8 @@ int AP_TrapMudSeason(struct Driver *driver)
 // gate). A one-frame jump buffer is written for the local kart when it is on
 // the ground and could hop, so the engine's own gate makes the hop: one hop per
 // chance, with its sound, cooldown and coyote rules. Not through the input
-// hook: the input block clears the buffer later in the frame.
+// hook: the input block clears the buffer later in the frame. Runs in normal
+// driving and in a running drift, boosting or not (A4-47a2).
 void AP_TrapAlwaysJump(struct Driver *d)
 {
 	int active;
@@ -1769,7 +1852,7 @@ void AP_TrapAlwaysJump(struct Driver *d)
 		g_trap_jump_owned = 0;
 	}
 	active = g_active[AP_TRAP_ALWAYS_JUMPING] && !g_trap_paused;
-	if (AP_TrapAlwaysJumpWants(active, d->kartState == KS_NORMAL, d->jump_TenBuffer,
+	if (AP_TrapAlwaysJumpWants(active, d->kartState, d->jump_TenBuffer,
 	                           d->jump_CoyoteTimerMS, d->jump_CooldownMS,
 	                           d->rainCloudEffect == RAIN_CLOUD_EFFECT_JUMP_LOCKOUT))
 	{

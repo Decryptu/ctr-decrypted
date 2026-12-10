@@ -1,5 +1,6 @@
 #ifdef CTR_AP
 
+#include <platform/native_psx_space.h>
 #include <common.h> // struct Instance / GameTracker / Driver / Thread, sdata, functions.h
 #include <stdio.h>
 #include <stdlib.h> // rand(), same source of cosmetic spin the vanilla shatter uses
@@ -16,6 +17,9 @@
 #include "ap_box_colour_logic.h" // AP_BoxColour_Pick: which colour one box wears
 #include "ap_spoiler_items.h"    // #459: AP Box Colours may still hold the colours back
 #include "ap_box_number_logic.h"
+#if defined(CTR_NATIVE)
+#include "ap_world_number.h"
+#endif
 #include <platform/native_config.h> // g_config.itemBoxColours: the player's opt-out
 #ifdef CTR_CUSTOM_TRACKS
 #include <platform/native_custom_tracks.h> // the event race's own box verdict
@@ -91,7 +95,8 @@ static int s_spawnFull;     // the loader refused a box on this level: stop aski
 static int s_standDown;     // author mode / no seed: logged once per transition
 
 // Scratch for the set builder. Static rather than automatic: the placement
-// table is 512 entries and this is a rebuild path, not a per-frame one.
+// table is AP_AUTHOR_MAX_PLACEMENTS entries and this is a rebuild path, not a
+// per-frame one.
 static AP_BoxPlacement s_scratch[AP_AUTHOR_MAX_PLACEMENTS];
 
 int AP_Boxes_LiveCount(void)
@@ -396,6 +401,38 @@ static void AP_BoxesFreeSeat(int i)
 	s_live[i].seatFlags = 0;
 }
 
+#ifdef CTR_CUSTOM_TRACKS
+// WF1: a quick load restores the instance pool, flags included, but not this
+// module's live set. Give every filled crate the state the live set says: a
+// crate under a standing seated box stays hidden, every other one is live.
+void AP_BoxesAfterCheckpointRestore(struct GameTracker *gGT)
+{
+	int k, i, n = AP_TrackFillWeaponCount(gGT);
+
+	for (k = 0; k < n; k++)
+	{
+		struct Instance *crate = AP_TrackFillWeaponOrdinal(gGT, k);
+		int claimed = 0;
+
+		if (crate == 0)
+			continue;
+		for (i = 0; i < AP_BOX_LIVE_MAX; i++)
+			if (s_live[i].used && s_live[i].seated && s_live[i].x == crate->matrix.t[0] &&
+			    s_live[i].y == crate->matrix.t[1] && s_live[i].z == crate->matrix.t[2])
+			{
+				s_live[i].seatInst = crate;
+				s_live[i].seatGen = AP_Spawn_Generation();
+				s_live[i].seatFlags = DRAW_COLLISION_MASK;
+				claimed = 1;
+			}
+		if (claimed)
+			crate->flags &= ~DRAW_COLLISION_MASK;
+		else
+			crate->flags |= DRAW_COLLISION_MASK;
+	}
+}
+#endif
+
 static void AP_BoxesClear(void)
 {
 	int i;
@@ -463,8 +500,8 @@ static int AP_BoxesColourFor(long code)
 
 int AP_Boxes_ColourRowState(void)
 {
-	return AP_BoxColour_RowStateWithItem(ctr_cfg_active(), ctr_cfg.color_boxes_by_item,
-	                                     AP_SpoilerBoxColoursUnlocked());
+	return AP_BoxColour_RowStateWithItem(ctr_cfg_active(), ctr_cfg.seed_box_locations,
+	                                     ctr_cfg.color_boxes_by_item, AP_SpoilerBoxColoursUnlocked());
 }
 
 static void AP_BoxesApplyColour(struct GameTracker *gGT, int i)
@@ -554,7 +591,7 @@ static int AP_BoxesGeometryHere(const AP_BoxPlacement *scratch, int count, int l
 // is not read for such a track.
 static void AP_BoxesStandSpots(struct GameTracker *gGT, const ctr_content_pad *pad)
 {
-	int i, n = 0;
+	int i, n = 0, seated = 0;
 	char msg[224];
 
 	AP_BoxProbeSeedClass();
@@ -574,11 +611,31 @@ static void AP_BoxesStandSpots(struct GameTracker *gGT, const ctr_content_pad *p
 		s_live[n].rotY = pad->box_rot_y[i];
 		s_live[n].ghostTouched = 0;
 		s_live[n].seated = 0;
+		// WF1: a spot at a filled weapon crate's exact position and angle is
+		// a fallback seat on that crate (Arabian Heights Day): hide it while
+		// its AP box stands, as the crate seats below do.
+		{
+			struct Instance *crate = AP_TrackFillWeaponAt(gGT, s_live[n].x, s_live[n].y, s_live[n].z, s_live[n].rotY);
+			if (crate != 0)
+			{
+				s_live[n].seated = 1;
+				s_live[n].seatGen = AP_Spawn_Generation();
+				s_live[n].seatInst = crate;
+				s_live[n].seatFlags = crate->flags & DRAW_COLLISION_MASK;
+				crate->flags &= ~DRAW_COLLISION_MASK;
+				seated++;
+			}
+		}
 		s_liveCount++;
 		n++;
 	}
 	for (i = 0; i < n; i++)
 		AP_BoxesSpawnOne(gGT, i);
+	if (seated)
+	{
+		snprintf(msg, sizeof msg, "[AP BOX] level %d: %d of those boxes stand on filled weapon crates\n", s_level, seated);
+		AP_LogLine(msg);
+	}
 
 	snprintf(msg, sizeof msg,
 	         "[AP BOX] level %d: %d of %d Item Box(es) standing at hand-placed spots from the seed%s\n",
@@ -620,6 +677,15 @@ static struct InstDef *AP_BoxesCrateDef(struct InstDef *defs, long count, long o
 	return 0;
 }
 
+// The Model record the main pair's crates carry in a merged Relic Race (below).
+static struct Model *s_mainCrateModel; // in PSX space: InstDef.model is a PSX_PTR
+
+static void AP_BoxFreeSynth(struct InstDef *synth)
+{
+	if (synth != 0)
+		PsxSpace_Free(synth);
+}
+
 // #133 PR 4e: stand a content-plan custom track's Item Box checks on its own
 // weapon crates (ap_box_seat_logic.h). The plan's box codes and measured crate
 // count come from the pad the race was entered from; the crates are read from
@@ -633,9 +699,9 @@ static void AP_BoxesSeatCustom(struct GameTracker *gGT, const struct CustomTrack
 	if (pad != 0 && pad->cup)
 		pad = race->leg >= 0 && race->leg < AP_CONTENT_CUP_LEGS && pad->legs[race->leg].track_pad >= 0
 		          ? ap_content_plan_pad(pad->legs[race->leg].track_pad) : 0;
-	struct InstDef *defs;
+	struct InstDef *defs, *synth = 0;
 	long count, k, crates = 0;
-	int seats, i;
+	int seats, i, fillSeats = 0;
 	char msg[224];
 
 	if (pad == 0 || !pad->occupied || pad->box_count <= 0)
@@ -654,36 +720,120 @@ static void AP_BoxesSeatCustom(struct GameTracker *gGT, const struct CustomTrack
 		AP_BoxesStandSpots(gGT, pad);
 		return;
 	}
-	if (lev == 0 || PSX_GET(lev->ptrInstDefs) == 0 || lev->numInstances == 0 ||
-	    lev->numInstances > (u32)AP_BOX_SEAT_CRATES_MAX)
+	// Merged mode builds (relic_files): a Relic Race serves the relic pair, which
+	// can hold other crates than the main pair the seed's box set was built on
+	// (Toasty Terrace 1.3.1 has none). The apworld keeps a Relic Race route on
+	// Item Box checks, so the same boxes stand: they are seated on the MAIN
+	// pair's weapon crates, read from its LEV on disk. Only the standing boxes
+	// change; no crate of the served LEV is hidden. The exclusion ordinals,
+	// reviewed prefix and box_crates all describe the main pair already.
+	if (race->mode == AP_CONTENT_MODE_RELIC && pad->package_index >= 0 &&
+	    ap_content_plan_package(pad->package_index) != 0 &&
+	    ap_content_plan_package(pad->package_index)->has_relic_files)
 	{
-		AP_LogLine("[AP BOX] WARNING: custom track has no readable instance table -- no Item Box seats\n");
-		return;
+		short (*rows)[4] = 0;
+		const long found = AP_ContentMainWeaponCrates(pad->package_index, &rows);
+		if (found <= 0 || found > AP_BOX_SEAT_CRATES_MAX)
+		{
+			free(rows);
+			AP_LogLine("[AP BOX] WARNING: the main pair's weapon crates cannot be read for this Relic Race -- no Item Box seats\n");
+			return;
+		}
+		if (s_mainCrateModel == 0)
+			s_mainCrateModel = PsxSpace_Alloc(sizeof *s_mainCrateModel);
+		synth = s_mainCrateModel ? PsxSpace_Alloc((size_t)found * sizeof *synth) : 0;
+		if (synth == 0)
+		{
+			free(rows);
+			AP_LogLine("[AP BOX] WARNING: no memory for the main pair's weapon crates -- no Item Box seats\n");
+			return;
+		}
+		s_mainCrateModel->id = PU_RANDOM_CRATE;
+		for (k = 0; k < found; k++)
+		{
+			PSX_SET(synth[k].model, s_mainCrateModel);
+			synth[k].pos.x = rows[k][0]; synth[k].pos.y = rows[k][1]; synth[k].pos.z = rows[k][2];
+			synth[k].rot.y = rows[k][3];
+		}
+		free(rows);
+		defs = synth;
+		count = found;
+		snprintf(msg, sizeof msg,
+		         "[AP BOX] Relic Race on a merged package: seating on the main pair's %ld weapon crate(s)\n", found);
+		AP_LogLine(msg);
 	}
-	defs = PSX_GET(lev->ptrInstDefs);
-	count = (long)lev->numInstances;
+	else if (pad->package_index >= 0 && ap_content_plan_package(pad->package_index) != 0 &&
+	         ap_content_plan_package(pad->package_index)->weapon_crates == 0 &&
+	         ap_content_plan_package(pad->package_index)->fill_weapon_count > 0)
+	{
+		// WF1: a LEV measured without weapon crates seats its boxes on the
+		// crates its seed's fill adds, in fill order. A Relic Race spawns no
+		// weapon crates, so its boxes stand at the same places and hide none.
+		const ctr_content_package *fillPkg = ap_content_plan_package(pad->package_index);
+		const int found = fillPkg->fill_weapon_count;
+		if (s_mainCrateModel == 0)
+			s_mainCrateModel = PsxSpace_Alloc(sizeof *s_mainCrateModel);
+		synth = s_mainCrateModel ? PsxSpace_Alloc((size_t)found * sizeof *synth) : 0;
+		if (synth == 0)
+		{
+			AP_LogLine("[AP BOX] WARNING: no memory for the filled weapon crates -- no Item Box seats\n");
+			return;
+		}
+		s_mainCrateModel->id = PU_RANDOM_CRATE;
+		for (k = 0; k < found; k++)
+		{
+			const ctr_content_fill_weapon *row = &fillPkg->fill_weapons[k];
+			PSX_SET(synth[k].model, s_mainCrateModel);
+			PSX_SET(synth[k].ptrInstance, AP_TrackFillWeaponOrdinal(gGT, (int)k));
+			synth[k].pos.x = row->pos[0]; synth[k].pos.y = row->pos[1]; synth[k].pos.z = row->pos[2];
+			synth[k].rot.y = row->rot[1];
+		}
+		defs = synth;
+		count = found;
+		fillSeats = 1;
+		snprintf(msg, sizeof msg, "[AP BOX] seating on the %d filled weapon crate(s) of this track\n", found);
+		AP_LogLine(msg);
+	}
+	else
+	{
+		if (lev == 0 || PSX_GET(lev->ptrInstDefs) == 0 || lev->numInstances == 0 ||
+		    lev->numInstances > (u32)AP_BOX_SEAT_CRATES_MAX)
+		{
+			AP_LogLine("[AP BOX] WARNING: custom track has no readable instance table -- no Item Box seats\n");
+			return;
+		}
+		defs = PSX_GET(lev->ptrInstDefs);
+		count = (long)lev->numInstances;
+	}
 	for (k = 0; k < count; k++)
 		if (PSX_GET(defs[k].model) != 0 && PSX_GET(defs[k].model)->id == PU_RANDOM_CRATE)
 			crates++;
-	// Validate every original ordinal and position before hiding ANY crate.
+	// Validate every ordinal and any exact-revision position before hiding a crate.
 	for (i = 0; i < pad->box_excluded_count; ++i)
 	{
 		struct InstDef *def = AP_BoxesCrateDef(defs, count, pad->box_excluded[i] - 1);
-		if (def == 0 || def->pos.x != pad->box_excluded_pos[i][0] ||
-		    def->pos.y != pad->box_excluded_pos[i][1] || def->pos.z != pad->box_excluded_pos[i][2])
+		if (def == 0 || (!pad->box_excluded_ordinals_only &&
+		    (def->pos.x != pad->box_excluded_pos[i][0] ||
+		     def->pos.y != pad->box_excluded_pos[i][1] || def->pos.z != pad->box_excluded_pos[i][2])))
 		{
 			AP_LogLine("[AP BOX] WARNING: excluded crate position disagrees with seed; no Item Box stands\n");
+			AP_BoxFreeSynth(synth);
 			return;
 		}
 	}
 	seats = pad->box_count;
-	if (crates != pad->box_crates || seats <= 0 || seats > AP_BoxSeat_Count(crates - pad->box_excluded_count))
+	const long limit = pad->box_reviewed_crates ? pad->box_reviewed_crates : crates;
+	int excluded = 0;
+	while (excluded < pad->box_excluded_count && pad->box_excluded[excluded] <= limit)
+		excluded++;
+	if (crates != pad->box_crates || seats <= 0 || seats > AP_BoxSeat_Count(limit - excluded))
 	{
 		snprintf(msg, sizeof msg,
 		         "[AP BOX] WARNING: custom track on pad %d has %ld weapon crate(s), the seed was built for %d "
 		         "with %d box(es) -- no Item Box stands\n",
 		         race->physicalPad, crates, pad->box_crates, pad->box_count);
 		AP_LogLine(msg);
+		AP_BoxFreeSynth(synth);
 		return;
 	}
 
@@ -696,19 +846,23 @@ static void AP_BoxesSeatCustom(struct GameTracker *gGT, const struct CustomTrack
 
 		if (code <= 0 || !AP_BoxInSeed(code, 0) || AP_BoxChecked(code, 0))
 			continue;
+		const int authored = (pad->box_seat_spots & (1u << i)) != 0;
 		def = AP_BoxesCrateDef(defs, count, AP_BoxSeat_Original(
-		    (long)(((long long)i * (crates - pad->box_excluded_count)) / seats), pad->box_excluded, pad->box_excluded_count));
+		    (long)(((long long)i * (limit - excluded)) / seats), pad->box_excluded, excluded));
 		if (def == 0)
 			continue;
 		s_live[i].used = 1;
 		s_live[i].slot = i;
 		s_live[i].code = code;
 		s_live[i].spawn = AP_SPAWN_INVALID;
-		s_live[i].x = def->pos.x;
-		s_live[i].y = def->pos.y;
-		s_live[i].z = def->pos.z;
-		s_live[i].rotY = def->rot.y;
+		s_live[i].x = authored ? pad->box_pos[i][0] : def->pos.x;
+		s_live[i].y = authored ? pad->box_pos[i][1] : def->pos.y;
+		s_live[i].z = authored ? pad->box_pos[i][2] : def->pos.z;
+		s_live[i].rotY = authored ? pad->box_rot_y[i] : def->rot.y;
 		s_live[i].ghostTouched = 0;
+		s_liveCount++;
+		if (authored)
+			continue;
 		s_live[i].seated = 1;
 		s_live[i].seatGen = AP_Spawn_Generation();
 		// A table the engine did not finish initialising leaves raw LEV values
@@ -716,27 +870,29 @@ static void AP_BoxesSeatCustom(struct GameTracker *gGT, const struct CustomTrack
 		// instance from the pool that points back at this crate is touched, and
 		// a word that is no PSX address is not even decoded.
 		crate = PsxSpace_IsAddr(PSX_ADDR(def->ptrInstance)) ? PSX_GET(def->ptrInstance) : 0;
+		// A filled crate has no LEV entry; its instance came from the pool walk.
 		if (crate != 0 &&
 		    (!AP_BoxSeat_PoolItem((uintptr_t)crate, (uintptr_t)gGT->JitPools.instance.ptrPoolData,
 		                          (long)gGT->JitPools.instance.maxItems,
 		                          (unsigned long)gGT->JitPools.instance.itemSize) ||
-		     crate->instDef != def))
+		     (!fillSeats && crate->instDef != def)))
 			crate = 0;
 		s_live[i].seatInst = crate;
 		s_live[i].seatFlags = crate != 0 ? (crate->flags & DRAW_COLLISION_MASK) : 0;
 		if (crate != 0)
 			crate->flags &= ~DRAW_COLLISION_MASK; // hidden and not collectable while its box stands
-		s_liveCount++;
 	}
 	for (i = 0; i < AP_BOX_LIVE_MAX; i++)
 		if (s_live[i].used)
 			AP_BoxesSpawnOne(gGT, i);
 
 	snprintf(msg, sizeof msg,
-	         "[AP BOX] level %d: custom track on pad %d, %d of %d Item Box(es) standing on its weapon crates "
+	         "[AP BOX] level %d: custom track on pad %d, %d of %d Item Box(es) standing %s "
 	         "(%ld crates)\n",
-	         s_level, race->physicalPad, s_liveCount, seats, crates);
+	         s_level, race->physicalPad, s_liveCount, seats,
+	         pad->box_seat_spots ? "at crate seats and authored spots" : "on its weapon crates", crates);
 	AP_LogLine(msg);
+	AP_BoxFreeSynth(synth);
 }
 #endif
 
@@ -750,7 +906,7 @@ static void AP_BoxesRebuild(struct GameTracker *gGT, int level)
 	AP_BoxesClear();
 	s_level = level;
 	s_boxesPlaceGen = AP_Author_PlacementGeneration();
-	s_boxesCfgRev = ctr_cfg_box_placement_revision();
+	s_boxesCfgRev = ctr_cfg_parse_revision();
 	s_advMode = AP_BoxesRaceCarriesBoxes(gGT);
 	s_boxPresent = AP_BoxesPadRoutePolicy(gGT, level);
 
@@ -1290,7 +1446,7 @@ void AP_Boxes_OnFrame(struct GameTracker *gGT)
 	// after the pad opened, and the acceptance row is precisely that the boxes
 	// appear on the running race once the item lands.
 	if (level != s_level || AP_Author_PlacementGeneration() != s_boxesPlaceGen ||
-	    ctr_cfg_box_placement_revision() != s_boxesCfgRev ||
+	    ctr_cfg_parse_revision() != s_boxesCfgRev ||
 	    AP_BoxesRaceCarriesBoxes(gGT) != s_advMode ||
 	    AP_BoxesPadRoutePolicy(gGT, level) != s_boxPresent)
 		AP_BoxesRebuild(gGT, level);
@@ -1308,7 +1464,7 @@ void AP_Boxes_DrawNumbers(void)
 {
 	struct GameTracker *gGT;
 	MATRIX *view;
-	int oldWidth, i;
+	int i;
 
 	if (!g_config.itemBoxNumbers || s_liveCount == 0 || sdata == 0 ||
 	    (gGT = sdata->gGT) == 0 || sdata->Loading.stage != LOAD_IDLE)
@@ -1317,18 +1473,13 @@ void AP_Boxes_DrawNumbers(void)
 		return;
 
 	view = &gGT->pushBuffer[0].matrix_ViewProj;
-	oldWidth = data.font_charPixWidth[FONT_SMALL];
 	gte_SetRotMatrix(view);
 	gte_SetTransMatrix(view);
 	for (i = 0; i < AP_BOX_LIVE_MAX; i++)
 	{
 		struct Instance *inst;
 		SVECTOR world;
-		s16 screen[2];
-		s32 depth;
-		u32 flag;
 		char number[3];
-		int width;
 
 		if (!s_live[i].used)
 			continue;
@@ -1344,23 +1495,8 @@ void AP_Boxes_DrawNumbers(void)
 		world.vy = (s16)s_live[i].labelY;
 		world.vz = (s16)inst->matrix.t[2];
 		world.pad = 0;
-		CTR_GteLoadSV0(&world);
-		gte_rtps();
-		CTR_GteStoreSXY(screen);
-		gte_stsz(&depth);
-		gte_stflg(&flag);
-		width = AP_BoxNumber_LabelWidthForDepth((int)depth);
-		if (width == 0 || (flag & 0x40000u) != 0 ||
-		    screen[0] < 20 || screen[0] > 492 ||
-		    screen[1] < 16 || screen[1] > 200)
-			continue;
-		data.font_charPixWidth[FONT_SMALL] = (s16)width;
-		DecalFont_DrawLine(number, screen[0], screen[1],
-		                   FONT_SMALL, JUSTIFY_CENTER | WHITE);
-		DecalFont_DrawLine(number, screen[0] + 1, screen[1] + 1,
-		                   FONT_SMALL, JUSTIFY_CENTER | BLACK);
+		AP_WorldNumber_Draw(&world, number);
 	}
-	data.font_charPixWidth[FONT_SMALL] = (s16)oldWidth;
 }
 #endif
 

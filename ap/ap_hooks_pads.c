@@ -135,6 +135,11 @@ int AP_RelicTimeFor(int levelID, int tier)
 {
 	if (tier < 0 || tier > 2)
 		tier = 0;
+#ifdef CTR_CUSTOM_PACKAGES
+	int offlineTarget = AP_TrackFillOfflineTarget(tier);
+	if (offlineTarget > 0)
+		return offlineTarget;
+#endif
 #ifdef CTR_CUSTOM_TRACKS
 	{
 		// A content-plan Relic Race shows its own track's targets (#133 PR 3).
@@ -166,7 +171,7 @@ static int AP_GlowPush(int *outBits, int64_t *outCodes, int count, int bit, int6
 }
 
 // outCodes, when not NULL, gets the location code of each listed bit at the
-// same index, so Pad Approach Hints (#124) hint exactly what the glow lists.
+// same index, so Pad Approach Hints (#124) can reuse the glow's locations.
 static int AP_ContentPadGlowBits(int destLevelID, int *outBits, int64_t *outCodes, int cap, int openOnly)
 {
 		const ctr_content_pad *pad = ap_content_plan_pad(destLevelID);
@@ -175,7 +180,8 @@ static int AP_ContentPadGlowBits(int destLevelID, int *outBits, int64_t *outCode
         if(pad->cup) {
             // Cups (#133 PR 5): the Win, the sweep and each leg track's Cup
             // Leg Victory once, then each track's first lap, Wumpa check and
-            // rungs once (its boxes glow on the track's own pad).
+            // boxes once. A leg breaks a box only while the track's own pad
+            // is open, so the glow keeps a shut pad's boxes hidden.
             int64_t codes[6]; int slots[6], k, c=ap_content_cup_codes(pad,codes,slots);
             ap_content_cup_track_check rows[AP_CONTENT_CUP_TRACK_CHECKS];
             for(k=0;k<c && count<cap;++k)
@@ -187,6 +193,7 @@ static int AP_ContentPadGlowBits(int destLevelID, int *outBits, int64_t *outCode
             c=ap_content_cup_track_checks(pad,ap_content_plan_pad,rows);
             for(k=0;k<c && count<cap;++k) {
                 if(ap_net_location_checked((long)rows[k].code))continue;
+                if(openOnly && rows[k].box_pad>=0 && !AP_ContentPadOpen(ap_content_plan_pad(rows[k].box_pad)))continue;
                 count=AP_GlowPush(outBits,outCodes,count,rows[k].bit,rows[k].code);
             }
             return count;
@@ -250,21 +257,53 @@ static int AP_ContentPadGlowBits(int destLevelID, int *outBits, int64_t *outCode
         return count;
 }
 
-// Pad Approach Hints (#124, ap_pad_hints_logic.h). Called every frame the
-// pad's name shows. Filters the glow's open, unchecked locations through
-// each exported location rule on an open content-plan pad; the net side
-// drops codes the room latch already holds, so a standing kart sends nothing
-// after the first frame.
+// Leave room for the glow list and a full pickup row for every cup leg.
+#define AP_APPROACH_HINT_CODES_MAX (AP_PAD_DISPLAY_BITS_MAX + AP_CONTENT_CUP_LEGS * \
+    sizeof(((ctr_content_sanity *)0)->locations) / sizeof(int64_t))
+
+static int AP_ApproachHintsReady(void)
+{
+	return ctr_cfg_active() && ctr_cfg.pad_approach_hints && ap_net_pad_hints_ready() &&
+	       !AP_HintFilter_PadWaits(ctr_cfg.pad_hints_wait_for_spoiler, ctr_cfg.spoiler_items,
+	                               AP_SpoilerPadPreviewShown());
+}
+
+static int AP_ApproachAppendPickups(int64_t *out, const ctr_content_sanity *row)
+{
+	size_t family, ordinal;
+	int count = 0;
+	if (!row) return 0;
+	for (family = 0; family < sizeof row->locations / sizeof row->locations[0]; ++family)
+		for (ordinal = 0; ordinal < sizeof row->locations[family] / sizeof row->locations[family][0]; ++ordinal)
+			if (row->locations[family][ordinal] > 0)
+				out[count++] = row->locations[family][ordinal];
+	return count;
+}
+
+static void AP_ApproachSendHints(int source, int64_t *codes, int count)
+{
+	int i, eligible = 0;
+	for (i = 0; i < count; ++i)
+	{
+		unsigned flags = 0;
+		int known;
+		if (codes[i] <= 0 || AP_ContentCodeChecked(codes[i])) continue;
+		known = ap_net_scout_known(codes[i], NULL, NULL, &flags);
+		// An unknown or filtered scout stays eligible for a later frame.
+		if (AP_HintFilter_Progression(ctr_cfg.pad_hints_progression_only, known, flags) != AP_HINT_KEEP) continue;
+		if (AP_LocationInLogic(codes[i])) codes[eligible++] = codes[i];
+	}
+	if (eligible > 0) ap_net_pad_approach_hint(source, codes, eligible);
+}
+
+// Called while the pad name is drawn. Pickups supplement its glow codes.
 void AP_PadApproachHints(int levelID)
 {
 	int bits[AP_PAD_DISPLAY_BITS_MAX];
-	int64_t codes[AP_PAD_DISPLAY_BITS_MAX];
+	int64_t codes[AP_APPROACH_HINT_CODES_MAX];
 	const ctr_content_pad *pad;
-	int n, i, eligible = 0, contentReady = 1;
-	if (!ctr_cfg_active() || !ctr_cfg.pad_approach_hints || !ap_net_pad_hints_ready()) return;
-	// A2-23: held back until Warp Pad Preview, when asked. Nothing is latched.
-	if (AP_HintFilter_PadWaits(ctr_cfg.pad_hints_wait_for_spoiler, ctr_cfg.spoiler_items, AP_SpoilerPadPreviewShown()))
-		return;
+	int n, i, contentReady = 1;
+	if (!AP_ApproachHintsReady()) return;
 	pad = ap_content_plan_active() ? ap_content_plan_pad(levelID) : NULL;
 #ifdef CTR_CUSTOM_TRACKS
 	contentReady = AP_ContentPadReady(levelID);
@@ -273,16 +312,81 @@ void AP_PadApproachHints(int levelID)
 	                         contentReady, pad && AP_ContentPadOpen(pad)))
 		return;
 	n = AP_ContentPadGlowBits(levelID, bits, codes, AP_PAD_DISPLAY_BITS_MAX, 1);
-	for (i = 0; i < n; ++i)
+	if (pad->cup)
 	{
-		unsigned flags = 0;
-		int known = ap_net_scout_known(codes[i], NULL, NULL, &flags);
-		// A2-23: a skipped location is not latched, so it stays hintable. One
-		// whose item is still unknown waits for the connect-time scouts.
-		if (AP_HintFilter_Progression(ctr_cfg.pad_hints_progression_only, known, flags) != AP_HINT_KEEP) continue;
-		if (AP_LocationInLogic(codes[i])) codes[eligible++] = codes[i];
+		// A leg can earn pickups while the same track's standalone pad is shut.
+		for (i = 0; i < AP_CONTENT_CUP_LEGS; ++i)
+			n += AP_ApproachAppendPickups(codes + n, ap_content_plan_sanity(pad->legs[i].track_id));
 	}
-	if (eligible > 0) ap_net_pad_approach_hint(levelID, codes, eligible);
+	else if (!pad->crystal &&
+	         (AP_ContentModeOpen(pad, AP_CONTENT_MODE_TROPHY) ||
+	          AP_ContentModeOpen(pad, AP_CONTENT_MODE_CTR)))
+	{
+		// A pickup can be globally in logic through a cup or boss race even
+		// while the standalone pad offers only its Relic Race.
+		for (i = 0; i < 3; ++i)
+			n += ap_content_plan_sanity_pad(levelID, i, codes + n, AP_APPROACH_HINT_CODES_MAX - n);
+	}
+	AP_ApproachSendHints(levelID, codes, n);
+}
+
+// Called from the open garage's title draw. Oxide uses the same encounter
+// selector as race entry. The four ordinary garages may hold a boss cup.
+void AP_BossGarageApproachHints(int hubID)
+{
+	int64_t codes[AP_APPROACH_HINT_CODES_MAX];
+	const ctr_content_bosses *bosses;
+	int garage, boss, n = 0;
+	if (hubID < 0 || hubID > 4 || !AP_ApproachHintsReady() || !ap_content_plan_active()) return;
+	bosses = ap_content_plan_bosses();
+	if (!bosses->present) return;
+	garage = hubID ? hubID - 1 : 4;
+	boss = hubID ? garage : 4 + AP_OxideOffersFinalChallenge();
+	codes[n++] = AP_BOSS_WON_LOCATION_CODE(boss);
+	// As in AP_NotifyGoal, an optional first challenge also pays on a final win.
+	if (boss == 5 && bosses->oxide_goal == 2 && bosses->oxide_1_optional)
+		codes[n++] = AP_BOSS_WON_LOCATION_CODE(4);
+	if (garage < 4 && bosses->cup[garage])
+	{
+		const ctr_content_pad *cup = ap_content_plan_pad(AP_CONTENT_GARAGE_CUP_PAD + garage);
+		int i;
+		if (!cup) return;
+		for (i = 0; i < AP_CONTENT_CUP_LEGS; ++i)
+		{
+			const ctr_content_leg *leg = &cup->legs[i];
+			codes[n++] = leg->lap;
+			codes[n++] = leg->wumpa;
+			n += AP_ApproachAppendPickups(codes + n, ap_content_plan_sanity(leg->track_id));
+		}
+	}
+	else
+	{
+		codes[n++] = bosses->lap[boss];
+		codes[n++] = bosses->wumpa[boss];
+		n += AP_ApproachAppendPickups(codes + n, ap_content_plan_sanity_boss(boss));
+	}
+	AP_ApproachSendHints(AP_CONTENT_GARAGE_CUP_PAD + garage, codes, n);
+}
+
+// A4-59: what the pad's stage 2 asks for, under its name, from the first
+// approach on (ap_pad_stage2_line.h). Same counting as the stage 2 gate and the
+// same wording as the tracker's activity rows; nothing new from slot_data.
+int AP_PadStage2Line(int levelID, char *out, int cap)
+{
+	const ctr_content_pad *pad;
+	int owned, state;
+	if (out && cap > 0)
+		out[0] = 0;
+	if (!out || cap <= 0 || !ctr_cfg_active() || !ap_content_plan_active())
+		return AP_S2LINE_NONE;
+	pad = ap_content_plan_pad(levelID);
+	if (!pad)
+		return AP_S2LINE_NONE;
+	owned = AP_ContentStage2Owned(pad);
+	state = ap_pad_stage2_line_state(pad, AP_PadState(ctr_cfg_warp_phys(levelID), levelID), owned,
+	                                 ap_pad_stage2_left(pad, AP_ContentCodeChecked));
+	ap_pad_stage2_line_text(pad, state, owned, out, (size_t)cap);
+	return state;
 }
 
 int AP_PadUncollectedGlowBits(int destLevelID, int *outBits, int cap)
@@ -502,6 +606,7 @@ int AP_PadState(int physLevelID, int destLevelID)
         if(pad->cup) {
             int bits[6+AP_CONTENT_CUP_TRACK_CHECKS];
             return (AP_PadUncollectedGlowBits(physLevelID,bits,6+AP_CONTENT_CUP_TRACK_CHECKS) ||
+                    AP_ContentPadSharedChecks(pad, 0, NULL) ||
                     AP_SanityPadPending(physLevelID,0) || AP_SanityPadPending(physLevelID,1) || AP_SanityPadPending(physLevelID,2)) ? 2 : 5;
         }
 		// Track modes (#133 PR 3), the states of ap_pad_state.h.
@@ -522,7 +627,10 @@ static int AP_PadLogicLook(int physLevelID, int look)
 {
 	int bits[AP_PAD_DISPLAY_BITS_MAX];
 	int64_t codes[AP_PAD_DISPLAY_BITS_MAX];
-	int n, i, family, in = 0, unknown = 0;
+	ap_pad_shared_check shared[AP_PAD_SHARED_CHECKS_MAX];
+	int n, i, family, sharedCount, in = 0, unknown = 0;
+	unsigned modes = 0;
+	const ctr_content_pad *pad;
 
 	if (look != AP_PAD_LOOK_OPEN && look != AP_PAD_LOOK_STAGE2_OPEN)
 		return look;
@@ -550,7 +658,20 @@ static int AP_PadLogicLook(int physLevelID, int look)
 			else if (st == AP_PAD_LOGIC_UNKNOWN) unknown++;
 		}
 	}
-	return AP_PadLookByLogic(look, n, in, unknown);
+	if (in || unknown)
+		return look;
+	pad = ap_content_plan_pad(physLevelID);
+	for (i = 0; pad && i < pad->mode_count; ++i)
+		if (AP_ContentModeOpen(pad, pad->modes[i]))
+			modes |= 1u << pad->modes[i];
+	sharedCount = AP_ContentPadSharedChecks(pad, modes, shared);
+	for (i = 0; i < sharedCount; ++i)
+	{
+		int st = AP_LocationLogicState(shared[i].code);
+		if (st == AP_PAD_LOGIC_IN) in++;
+		else if (st == AP_PAD_LOGIC_UNKNOWN) unknown++;
+	}
+	return AP_PadLookByLogic(look, n + sharedCount, in, unknown);
 }
 
 int AP_PadLook(int physLevelID, int destLevelID)
@@ -565,25 +686,82 @@ int AP_PadLook(int physLevelID, int destLevelID)
 	return AP_PadLogicLook(physLevelID, AP_PadLookFromState(state, racerMissing));
 }
 
-// A Hit Character or Itemsanity use, or the `wumpa: global` check, a race on this
-// plan pad can still serve (one generator row 6). They belong to no pad, so a
-// closing pad would strand them, and logic counts every first race as a route:
-// they keep the first race open, as on an ordinary pad. Asked for the engine
-// track the pad's race loads.
-int AP_ContentPadPlainLeft(const ctr_content_pad *pad)
+static int AP_SharedWeaponChecks(int hitDest, int player, int itemsanity, ap_pad_shared_check *out)
+{
+	long itemCodes[AP_ITEMSANITY_WEAPON_COUNT * 2];
+	unsigned hits = AP_HitEncounterPendingMask(hitDest, player);
+	int count = itemsanity ? AP_ItemsanityPendingUseChecks(out ? itemCodes : NULL) : 0;
+	if (out)
+		for (int i = 0; i < count; ++i)
+			out[i] = (ap_pad_shared_check){itemCodes[i], AP_PAD_SHARED_ITEMSANITY};
+	if (hits)
+	{
+		const ctr_hit_encounters *hit = ap_seedcfg_hit_encounters();
+		for (int i = 0; i < CTR_CFG_HIT_CHARACTER_COUNT; ++i)
+			if (hits & (1u << i))
+			{
+				if (out)
+					out[count] = (ap_pad_shared_check){hit->locations[i], AP_PAD_SHARED_HIT};
+				++count;
+			}
+	}
+	return count;
+}
+
+// One leg for the Checks page, or any of the legs for the pad and its activity.
+// Every eligible leg uses the cup's same field and shared location codes.
+int AP_ContentCupLegSharedChecks(const ctr_content_pad *pad, int leg, ap_pad_shared_check *out)
+{
+	if (!pad || !pad->cup || pad->physical >= AP_CONTENT_GARAGE_CUP_PAD || leg >= AP_CONTENT_CUP_LEGS)
+		return 0;
+	int first = leg < 0 ? 0 : leg;
+	int end = leg < 0 ? AP_CONTENT_CUP_LEGS : leg + 1;
+	for (int i = first; i < end; ++i)
+		if (pad->legs[i].shared_weapon_route)
+			return AP_SharedWeaponChecks(AP_ContentCupPadHitDestination(pad), AP_HitEffectivePlayer(pad->physical),
+			                             ap_content_plan_checks()->itemsanity_cup_routes, out);
+	return 0;
+}
+
+// Shared checks that still have a route in the supplied race modes, or in
+// any leg of a cup. This follows the accepted plan, including crate-free tracks.
+int AP_ContentPadSharedChecks(const ctr_content_pad *pad, unsigned modes, ap_pad_shared_check *out)
 {
 	const ctr_content_checks *fam = ap_content_plan_checks();
-	int host;
-	if (!pad || !pad->occupied || pad->crystal || pad->cup)
+	const ctr_content_package *package;
+	int count = 0;
+	if (!pad || !pad->occupied || pad->crystal)
 		return 0;
-	if (AP_SanityPadPending(pad->physical,0) || AP_SanityPadPending(pad->physical,1) || AP_SanityPadPending(pad->physical,2))
-		return 1;
-	if (fam->wumpa == 1 && pad->wumpa_modes && fam->wumpa_global > 0 && !AP_ContentCodeChecked(fam->wumpa_global))
-		return 1;
-	host = ap_content_pad_host(pad);
-	return (AP_HitEncounterEnabled() &&
-	        AP_HitEncounterOpportunity(host, AP_HitEffectivePlayer(pad->physical)) >= 0) ||
-	       AP_ItemsanityPadOpportunity(host);
+	if (pad->cup)
+		return AP_ContentCupLegSharedChecks(pad, -1, out);
+	modes &= ap_content_pad_plain_modes(pad);
+	if (!modes)
+		return 0;
+	if (fam->wumpa == 1 && (pad->wumpa_modes & modes) &&
+	    fam->wumpa_global > 0 && !AP_ContentCodeChecked(fam->wumpa_global))
+	{
+		if (out)
+			out[count] = (ap_pad_shared_check){fam->wumpa_global, AP_PAD_SHARED_WUMPA};
+		++count;
+	}
+	package = ap_content_plan_package(pad->package_index);
+	// WF1b: a filled LEV with a free filled crate still routes them.
+	if (package && package->weapon_crates == 0 && !pad->fill_weapon_route)
+		return count;
+	return count + AP_SharedWeaponChecks(ap_content_pad_host(pad), AP_HitEffectivePlayer(pad->physical),
+	                                     1, out ? out + count : NULL);
+}
+
+int AP_ContentPadPickupsLeft(const ctr_content_pad *pad)
+{
+	return pad && (AP_SanityPadPending(pad->physical, 0) ||
+	               AP_SanityPadPending(pad->physical, 1) ||
+	               AP_SanityPadPending(pad->physical, 2));
+}
+
+int AP_ContentPadPlainLeft(const ctr_content_pad *pad)
+{
+	return AP_ContentPadPickupsLeft(pad) || AP_ContentPadSharedChecks(pad, AP_CONTENT_PLAIN_MODES, NULL);
 }
 
 int AP_PadReplayable(int physLevelID, int destLevelID)

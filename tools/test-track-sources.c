@@ -1,4 +1,4 @@
-// Track source lookup (A4-2): the table in include/platform/native_track_sources.inc
+// Track source lookup (A4-2): the tables included by platform/native_track_sources.h
 // and the sentences the Seed tab and the preflight show for a missing track.
 // cc -Wall -Wextra -Werror -I include -o /tmp/test-track-sources tools/test-track-sources.c
 //
@@ -100,6 +100,9 @@ int main(void)
 	/* Coco Team Racing track 3 has a normalized LEV (A3-36). */
 	expect(TrackSources_Find(COCO_LEV, NULL, &s) && s.slot == 47 && !strcmp(s.patchFile, "CocoTeamRacing.xdelta") &&
 	       strstr(s.page, "coco-team-racing"), "the normalized Coco Team Racing LEV");
+	/* A4-95: the row carries the track's name; the hashes that identify it did not move. */
+	expect(!strcmp(s.title, "Tizi Madness") && !strcmp(s.vrm, "74c00036dd24a34134c76236ae89dba1f3caa4b67bb30ca5717988b8987bf6ce") &&
+	       !strcmp(s.patchSha256, "17e43e108b7f732cb8302636f6984a3b0df59df6af517fffab0e860d00209b54"), "Coco track 3 is Tizi Madness, same pins");
 
 	/* 5. The Seed tab instruction. */
 	memset(&r, 0, sizeof r);
@@ -141,6 +144,7 @@ int main(void)
 		if (a->kind == TRACK_SOURCE_SAPHI && (a->saphiTrack <= 0 || a->levDownload <= 0 || a->vrmDownload <= 0)) bad++;
 		for (j = i + 1; j < TRACK_SOURCE_COUNT; j++)
 			if (!strcmp(a->lev, g_trackSources[j].lev) && g_trackSources[j].kind == a->kind &&
+			    (a->kind == TRACK_SOURCE_PATCH || !strcmp(a->vrm, g_trackSources[j].vrm)) &&
 			    !strcmp(a->patchSha256, g_trackSources[j].patchSha256) && a->slot == g_trackSources[j].slot) dup++;
 		TrackSources_Hint(a->lev, a->vrm, r.source_hint, sizeof r.source_hint);
 		if ((int)strlen(r.source_hint) > longest) longest = (int)strlen(r.source_hint);
@@ -154,7 +158,7 @@ int main(void)
 	}
 	expect(TRACK_SOURCE_COUNT > 250, "the table is loaded");
 	expect(bad == 0, "every row has 64 lower-case hex hashes, a slot, an https page or none, and Saphi ids; every instruction fits 4 pages");
-	expect(dup == 0, "no repeated (LEV, patch, slot) row");
+	expect(dup == 0, "no repeated Saphi pair or (LEV, patch, slot) row");
 	expect(longest < AP_SEED_HINT_MAX - 40, "the longest sentence leaves room for the instruction around it");
 	printf("%d rows, longest sentence %d chars, longest instruction %d lines in the 176 px panel\n", TRACK_SOURCE_COUNT, longest, maxlines);
 

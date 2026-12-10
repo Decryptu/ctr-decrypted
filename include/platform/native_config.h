@@ -3,6 +3,10 @@
 
 #include <stdbool.h>
 
+#ifdef CTR_AP
+enum { AP_ITEM_FEED_OFF, AP_ITEM_FEED_ALL, AP_ITEM_FEED_IMPORTANT };
+#endif
+
 // User-facing options persisted to "config.ini" (next to the executable) and
 // edited through the in-game options menu (see game/230/MM_ConfigMenu.c). Ported
 // from thecodingbob/ctr-native (branch modularize-improve-config), trimmed to the
@@ -12,7 +16,7 @@
 typedef struct
 {
 	bool skipIntro;             // Video & QoL: skip boot intros, go straight to the main menu
-	bool increaseDrawDistance;  // Video & QoL: render level geometry farther
+	bool increaseDrawDistance;  // Video & QoL: render level geometry and LOD 4x farther (native_draw_distance.h)
 	bool disableSplitScreenLod; // Video & QoL: hi-res character models in 3-4P split screen
 	bool fullscreen;            // Video & QoL: borderless fullscreen window (default windowed)
 	int  aspectRatio;           // Video & QoL: 0 = 4:3 (vanilla), 1 = 16:9, 2 = 16:10, 3 = 21:9
@@ -160,13 +164,15 @@ typedef struct
 	                            // slot_data. Consumed by AP_SkipCutscenes
 	                            // (ap/ap_podium_skip.c) from CS_Camera.c.
 	bool mapFlash;              // Archipelago: hub-map "Raceable" flicker (default on)
+	bool trackerPartialColour;  // Archipelago: show mixed tracker nodes in orange
 	bool itemBoxColours;        // Archipelago: "Item Box Colours" (default on). Off
 	                            // shows every AP item box pink for this player even
 	                            // when the seed colours them; it can never turn
 	                            // colours on when the seed has them off
 	                            // (AP_BoxColour_Enabled, ap/ap_box_colour_logic.h).
 	bool itemBoxNumbers;        // Archipelago: local overhead AP box numbers (default on).
-	bool itemFeed;              // Archipelago: the AP item feed in the hub and in races
+	bool sanityNumbers;         // Local weapon/Wumpa check ordinals (default off).
+	int itemFeed;               // Archipelago: AP_ITEM_FEED_* in the hub and in races
 	                            // (default on). Replaces ap-config.txt "hub_feed="
 	                            // when config.ini exists, like mapFlash (AP_HubFeedOn).
 	int  aiDifficulty;          // Archipelago: AI-difficulty preset, stored as the raw
@@ -191,6 +197,20 @@ typedef struct
 	                            // -1 = follow the seed's race_type_selector
 	                            // (default), 0 = productive, 1 = always. Read
 	                            // at every pad entry (AP_RaceTypeSelectorSetting).
+	int  bossMusic;             // Archipelago: Boss Music (A4-61). 0 = BOSS THEME
+	                            // (default, unchanged behaviour), 1 = TRACK: boss
+	                            // races and boss cup legs play the venue's own
+	                            // music (a custom venue's .sca included) instead
+	                            // of the boss theme. Local presentation
+	                            // preference, not slot_data. Consumed by
+	                            // Music_AsyncParseBanks (game/HOWL/HOWL_Music.c)
+	                            // through ap/ap_boss_music_logic.h.
+	int  lookJoe;               // Archipelago: Joe Look (character looks, JL2).
+	                            // 0 = ORIGINAL (default), else the native item
+	                            // index of the chosen look (215 = Komodo Moe).
+	                            // Drives only while this seed has delivered that
+	                            // look (ap/ap_look_logic.h). A newly arrived look
+	                            // item sets it. Local, not slot_data.
 	// Archipelago room, edited in the in-game connection manager (see
 	// game/230/MM_ConfigMenu.c) and persisted to config.ini [Connection]. uri is
 	// "ws://host:port". Slot names are at most 16 chars in AP but the buffers are
@@ -238,6 +258,13 @@ typedef struct
 	// does not gate recording.
 	bool navRecord;
 	bool navUseRecorded;
+	// navRepeatLaps (A5-7) only matters with navUseRecorded on. Off: one recorded
+	// lap per contributor, so a track with one contributor has one recorded
+	// opponent. On: once every contributor has a lane, the remaining lanes are
+	// filled with other laps from the same contributors (never the same lap
+	// twice), seeded by the race seed. Reads files only.
+	bool navRepeatLaps;
+	bool navOnlyMine; // Only recordings whose driver name matches ours.
 	char navDriverName[32];
 	// Discord Rich Presence (issue #366). discordStatus is the local "Discord
 	// Status" option (Archipelago page, default off): on, the game shows what
@@ -262,6 +289,8 @@ typedef struct
 #ifdef CTR_AI_LAP_RECORDER
 	bool navRecord;
 	bool navUseRecorded;
+	bool navRepeatLaps;
+	bool navOnlyMine;
 	char navDriverName[32];
 #endif
 #endif

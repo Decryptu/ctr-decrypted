@@ -1,11 +1,13 @@
 name: VerifySweepC08
-description: 'Verifier sweep: profile-candidate-08. Exercises accessibility=full, warppad_unlock_requirements=randomized,
-  oxide_goal=101_percent, oxide_final_challenge_unlock=sapphire_relics, pad_placement=shuffle, cup_count=5, crystal_challenge_count=4.'
+
+description: Start with two Keys, eight Trophies and two Purple CTR Tokens on shuffled pads at full two-stage density. The verifier must include those precollected items when checking reachability.
+
 game: Crash Team Racing
 requires:
   version: 0.6.8
   game:
     Crash Team Racing: 0.3.0
+
 Crash Team Racing:
   progression_balancing: normal
   accessibility: full
@@ -13,34 +15,21 @@ Crash Team Racing:
   oxide_final_challenge_unlock: sapphire_relics
   oxide_final_challenge_relic_count: 18
   shuffle_gems: 'true'
+  cup_count: 5
+  cup_tracks: 'off'
   shuffle_keys: 'true'
   trap_fill_percentage: 0
+  crystal_challenge_count: 4
+  pad_placement: shuffle
   warppad_unlock_requirements: randomized
   two_stage_density: full
+  podium_rungs: [held_1st, held_3rd, finish_any, finish_on_podium]
   one_lap_cups: 'false'
   death_link: 'off'
   deathlink_amnesty: 1
-  start_inventory:
-    Key: 2
-    Trophy: 8
-    Purple CTR Token: 2
-  pad_placement: shuffle
-  cup_count: 5
-  cup_tracks: 'off'
-  crystal_challenge_count: 4
-  crystal_arenas:
-  - Rocky Road
-  - Rampage Ruins
-  - Skull Rock
-  - Nitro Court
-  podium_rungs:
-  - finish_on_podium
-  - finish_any
-  - held_1st
-  - held_3rd
   item_pool:
     base:
-      relics:
-        sapphire: 18
-        gold: 18
-        platinum: 18
+      relics: {sapphire: 18, gold: 18, platinum: 18}
+
+  start_inventory:
+    {Key: 2, Trophy: 8, Purple CTR Token: 2}

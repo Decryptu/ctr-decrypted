@@ -47,25 +47,35 @@ int VehFrameInst_GetStartFrame(int animIndex, int numFrames)
 	}
 }
 
+#ifdef CTR_AP
+struct Model *AP_LooksTimingModel(struct Model *m);
+#endif
+
 u32 VehFrameInst_GetNumAnimFrames(struct Instance *inst, int animIndex)
 {
 	struct ModelHeader *mh;
 	struct ModelAnim *anim;
+	struct Model *model = inst->model;
 
-	if (inst->model == NULL)
+#ifdef CTR_AP
+	// Character looks (JL2): a static look model times its animations by the
+	// racer's own model, so recovery and landing timings do not change.
+	model = AP_LooksTimingModel(model);
+#endif
+	if (model == NULL)
 	{
 		return 0;
 	}
-	if (inst->model->numHeaders <= 0)
+	if (model->numHeaders <= 0)
 	{
 		return 0;
 	}
-	if (PSX_GET(inst->model->headers) == NULL)
+	if (PSX_GET(model->headers) == NULL)
 	{
 		return 0;
 	}
 
-	mh = PSX_GET(inst->model->headers);
+	mh = PSX_GET(model->headers);
 
 	if (animIndex >= (int)mh->numAnimations)
 	{

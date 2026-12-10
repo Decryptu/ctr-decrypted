@@ -15,6 +15,9 @@
 #include "platform/native_custom_offline.h"
 #include "platform/native_custom_state_identity.h"
 #endif
+#ifdef CTR_CUSTOM_TRACKS
+#include "platform/native_custom_tracks.h" // UI_Map_CustomAfterRestore
+#endif
 
 // A checkpoint is a copy of the game's mutable memory: the resident globals,
 // the overlays' data, the mempack, the scratchpad and the native subsystems'
@@ -34,6 +37,10 @@
 
 #define NATIVE_CHECKPOINT_MAGIC      NATIVE_CHECKPOINT_FOURCC('C', 'T', 'R', 'C')
 #define NATIVE_CHECKPOINT_VERSION    7u
+// Mempack indices use 0..3. This bit marks checkpoints that need the fill race
+// they were taken in to be running: its crate models are process-side imports
+// a checkpoint does not hold. The header check already requires this build.
+#define NATIVE_CHECKPOINT_FILL_INDEX_FLAG 4
 #define NATIVE_CHECKPOINT_BUILD_SIZE 64
 
 enum NativeCheckpointRegionKind
@@ -52,7 +59,10 @@ enum NativeCheckpointRegionKind
 	NATIVE_CHECKPOINT_REGION_SCRP = NATIVE_CHECKPOINT_FOURCC('S', 'C', 'R', 'P'),  // PS1 scratchpad RAM
 	NATIVE_CHECKPOINT_REGION_NATS = NATIVE_CHECKPOINT_FOURCC('N', 'A', 'T', 'S'),  // native subsystem state bundle
 #ifdef CTR_CUSTOM_PACKAGES
-	NATIVE_CHECKPOINT_REGION_CUST = NATIVE_CHECKPOINT_FOURCC('C', 'U', 'S', 'T'), // loaded custom package identity
+	NATIVE_CHECKPOINT_REGION_CUST = NATIVE_CHECKPOINT_FOURCC('C', 'U', 'S', 'T'),  // loaded custom package identity
+#endif
+#ifdef CTR_AP
+	NATIVE_CHECKPOINT_REGION_BMIN = NATIVE_CHECKPOINT_FOURCC('B', 'M', 'I', 'N'),  // boss mine expiry
 #endif
 };
 
@@ -62,9 +72,12 @@ static const u32 sNativeCheckpointRegionKinds[] = {
     NATIVE_CHECKPOINT_REGION_GAR3,  NATIVE_CHECKPOINT_REGION_CRD3, NATIVE_CHECKPOINT_REGION_MPAK,  NATIVE_CHECKPOINT_REGION_SCRP,
     NATIVE_CHECKPOINT_REGION_NATS,
 #ifdef CTR_CUSTOM_PACKAGES
-    NATIVE_CHECKPOINT_REGION_CUST,
+	    NATIVE_CHECKPOINT_REGION_CUST,
 #endif
-};
+#ifdef CTR_AP
+	    NATIVE_CHECKPOINT_REGION_BMIN,
+#endif
+	};
 
 #define NATIVE_CHECKPOINT_REGION_COUNT ((u32)(sizeof(sNativeCheckpointRegionKinds) / sizeof(sNativeCheckpointRegionKinds[0])))
 
@@ -154,6 +167,10 @@ static int NativeCheckpoint_GetRegionSize(u32 kind)
 	case NATIVE_CHECKPOINT_REGION_CUST:
 		return (int)sizeof(struct CustomStateIdentity);
 #endif
+#ifdef CTR_AP
+	case NATIVE_CHECKPOINT_REGION_BMIN:
+		return (int)sizeof(s_bossMineState);
+#endif
 	}
 
 	return 0;
@@ -188,6 +205,10 @@ static void *NativeCheckpoint_GetRegionPtr(u32 kind)
 		return Platform_GetMempackBacking();
 	case NATIVE_CHECKPOINT_REGION_SCRP:
 		return CTR_SCRATCHPAD_BASE;
+#ifdef CTR_AP
+	case NATIVE_CHECKPOINT_REGION_BMIN:
+		return &s_bossMineState;
+#endif
 	}
 
 	return NULL;
@@ -299,6 +320,11 @@ int NativeCheckpoint_Capture(void *dst, int dstSize)
 
 	header.psxRandSeed = PSX_BIOS_GetRandSeed();
 	header.activeMempackIndex = NativeCheckpoint_GetActiveMempackIndex();
+#if defined(CTR_AP) && defined(CTR_CUSTOM_TRACKS)
+	// Time and weapon fills both own process-side model imports.
+	if (AP_TrackFillRaceActive(sdata->gGT) || AP_TrackFillWeaponRaceActive(sdata->gGT))
+		header.activeMempackIndex |= NATIVE_CHECKPOINT_FILL_INDEX_FLAG;
+#endif
 	header.fps60Enabled = gNative60FpsEnabled;
 
 	memset(dst, 0, header.size);
@@ -385,19 +411,19 @@ static int NativeCheckpoint_CustomIdentityAllows(const struct NativeCheckpointHe
 	return 0;
 }
 
-// The refusal, on screen for a few seconds of race HUD (UI_RenderFrame_Racing).
-void NativeCheckpoint_DrawCustomRefusal(void)
+void NativeCheckpoint_DrawCustomRefusal(u32 *ot, int visible)
 {
 	if (s_nativeCheckpointCustomRefusalFrames <= 0)
 	{
 		return;
 	}
 	s_nativeCheckpointCustomRefusalFrames--;
-	DecalFont_DrawLine(s_nativeCheckpointCustomRefusal, 0x100, 0x60, FONT_SMALL, (JUSTIFY_CENTER | ORANGE));
+	if (visible)
+		DecalFont_DrawLineOT(s_nativeCheckpointCustomRefusal, 0x100, 0x60, FONT_SMALL, JUSTIFY_CENTER | ORANGE, ot);
 }
 #endif
 
-int NativeCheckpoint_Restore(const void *src, int srcSize)
+int NativeCheckpoint_Restore(const void *src, int srcSize, int allowFillCheckpoint)
 {
 	const struct NativeCheckpointHeader *header = (const struct NativeCheckpointHeader *)src;
 	const u8 *bytes = (const u8 *)src;
@@ -407,7 +433,19 @@ int NativeCheckpoint_Restore(const void *src, int srcSize)
 	{
 		return 0;
 	}
+#if defined(CTR_AP) && defined(CTR_CUSTOM_TRACKS)
+	if ((header->activeMempackIndex & NATIVE_CHECKPOINT_FILL_INDEX_FLAG) &&
+	    (!allowFillCheckpoint ||
+	     !(AP_TrackFillRaceActive(sdata->gGT) || AP_TrackFillWeaponRaceActive(sdata->gGT))))
+	{
+		Platform_Log("[CTR State] restore refused: a fill race requires its original client session\n");
+		return 0;
+	}
+#else
+	(void)allowFillCheckpoint;
+#endif
 #ifdef CTR_CUSTOM_PACKAGES
+	s_nativeCheckpointCustomRefusalFrames = 0;
 	if (!NativeCheckpoint_CustomIdentityAllows(header, bytes))
 	{
 		return 0;
@@ -417,6 +455,11 @@ int NativeCheckpoint_Restore(const void *src, int srcSize)
 	// NOTE(aalhendi): Restore defaults for uncaptured data, such as the credits
 	// position prefix. The regions restored below include the complete D233 image.
 	OVR233_ResetRuntimeState();
+#ifdef CTR_AP
+	// A checkpoint is taken between shots. Clear the live shooter before
+	// restoring the saved progress and mine records.
+	RB_MinePool_ResetBossProgress();
+#endif
 
 	for (u32 i = 0; i < header->regionCount; i++)
 	{
@@ -436,7 +479,7 @@ int NativeCheckpoint_Restore(const void *src, int srcSize)
 	PSX_BIOS_SetRandSeed(header->psxRandSeed);
 	gNative60FpsEnabled = header->fps60Enabled;
 	Platform_ConfigureMempackArena();
-	Platform_RepairResidentPointers(header->activeMempackIndex);
+	Platform_RepairResidentPointers(header->activeMempackIndex & ~NATIVE_CHECKPOINT_FILL_INDEX_FLAG);
 
 	// Process-owned data derived from what was just restored:
 	// the language string table points into the restored LNG file...
@@ -461,6 +504,15 @@ int NativeCheckpoint_Restore(const void *src, int srcSize)
 	{
 		return 0;
 	}
+
+#ifdef CTR_CUSTOM_TRACKS
+	// The restored VRAM may hold another minimap: decide its mode again.
+	UI_Map_CustomAfterRestore(sdata->gGT);
+#ifdef CTR_AP
+	AP_TrackFillAfterCheckpointRestore(sdata->gGT);
+	AP_BoxesAfterCheckpointRestore(sdata->gGT);
+#endif
+#endif
 
 	return 1;
 }

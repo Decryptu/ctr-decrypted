@@ -26,6 +26,7 @@ internal void NativeRenderer_DestroyGhostReplayOverlay(void);
 
 #include <assert.h>
 #include <string.h>
+#include "../ap/ap_sanity_colour.h"
 
 #ifdef _WIN32
 #include "platform/native_win32.h"
@@ -986,6 +987,15 @@ internal void NativeRenderer_ClearPresentationBars(void)
 
 void NativeRenderer_ResetDevice(void)
 {
+	// OpenGL presentation uses drawable pixels. The saved windowed rectangle
+	// is in SDL window coordinates and can still be the normal size when
+	// startup restores a maximized window.
+	int width, height;
+	if (SDL_GetWindowSizeInPixels(g_window, &width, &height) && width > 0 && height > 0)
+	{
+		g_windowWidth = width;
+		g_windowHeight = height;
+	}
 	NativeRenderer_UpdatePresentationViewport();
 	// A fullscreen toggle or resize can recreate the swap chain on some drivers.
 	// Resolve g_config.vsync again on the next Platform_BeginScene instead of
@@ -1110,6 +1120,7 @@ GLint u_depthPullLoc;
 #define GPU_ARRAY_FUNC "	float _idx2(vec2 array, int idx) { return array[idx]; }\n"
 
 #define GPU_FRAGMENT_SAMPLE_SHADER(bit)                                                                                                               \
+	AP_SANITY_RECOLOUR_GLSL \
 	GPU_FETCH_VRAM_FUNC                                                                                                                               \
 	GPU_ARRAY_FUNC                                                                                                                                    \
 	GPU_SAMPLE_TEXTURE_##bit##BIT_FUNC                                                                                                                \
@@ -1175,7 +1186,8 @@ GLint u_depthPullLoc;
 	    "		if (v_uvLimits.z + v_uvLimits.w > 0.0) tc = clamp(tc, v_uvLimits.xy, v_uvLimits.zw);\n"                                                    \
 	    "		vec4 color = (bilinearFilter > 0) ? bilinearTextureSample(tc) : nearestTextureSample(tc);\n"                                               \
 	    "		if (v_superPadCyan > 0.5) color.rgb = superPadCyan(color.rgb);\n"                                                                          \
-	    "		fragColor = dither(color * v_color);\n"                                                                                                    \
+	    "		color *= v_color; color.rgb = sanityRecolour(color.rgb, v_sanityTag);\n"                                                                  \
+	    "		fragColor = dither(color);\n"                                                                                                              \
 	    "		fragColor.a = (psxDrawMaskSet != 0 || (psxTextureOutputStp != 0 && sampledStp >= 0.5)) ? 1.0 : 0.0;\n"                                     \
 	    "	}\n"
 
@@ -1192,19 +1204,22 @@ global_variable const char *gpu_shader_common = "	varying vec4 v_texcoord;\n"
                                                 "	flat varying vec4 v_page_clut;\n"
                                                 "	flat varying vec4 v_uvLimits;\n"
                                                 "	flat varying float v_superPadCyan;\n"
+                                                "	flat varying float v_sanityTag;\n"
                                                 "	noperspective varying vec2 v_ditherCoord;\n"
                                                 "	varying float v_z;\n";
 
 const char *gte_shader_4 = GPU_FRAGMENT_SAMPLE_SHADER(4);
 const char *gte_shader_8 = GPU_FRAGMENT_SAMPLE_SHADER(8);
 const char *gte_shader_16 = GPU_FRAGMENT_SAMPLE_SHADER(16);
-const char *gte_shader_32_rgba = "	uniform sampler2D s_texture;\n"
+const char *gte_shader_32_rgba = AP_SANITY_RECOLOUR_GLSL
+                                 "	uniform sampler2D s_texture;\n"
                                  "	uniform int psxDrawMaskSet;\n"
                                  "	uniform vec2 texelSize;\n"
                                  "	void main() {\n"
                                  "		vec2 tc = v_texcoord.xy * texelSize + texelSize * 0.5;\n"
                                  "		vec4 color = texture2D(s_texture, tc);\n"
-                                 "		fragColor = dither(color * v_color);\n"
+                                 "\t\tcolor *= v_color; color.rgb = sanityRecolour(color.rgb, v_sanityTag);\n"
+                                 "\t\tfragColor = dither(color);\n"
                                  "		fragColor.a = float(psxDrawMaskSet);\n"
                                  "	}\n";
 
@@ -1231,7 +1246,7 @@ const char *gte_shader_32_rgba = "	uniform sampler2D s_texture;\n"
 	"	attribute vec2 a_page_clut;\n"                                                                               \
 	"	attribute vec4 a_texcoord; // uv, color multiplier, dither\n"                                                \
 	"	attribute vec4 a_color;\n"                                                                                   \
-	"	attribute vec4 a_extra; // texcoord.xy ofs, unused.xy\n"                                                     \
+	"	attribute vec4 a_extra; // texcoord.xy ofs, sanity tag, unused\n"                                                     \
 	"	attribute vec4 a_uv_limits; // polygon min u, min v, max u, max v\n"                                         \
 	"	uniform mat4 Projection;\n"                                                                                  \
 	"	uniform float depthPull;\n"                                                                                  \
@@ -1240,6 +1255,7 @@ const char *gte_shader_32_rgba = "	uniform sampler2D s_texture;\n"
 	"		v_uvLimits = a_uv_limits;\n"                                                                                \
 	"		v_ditherCoord = a_position.xy;\n"                                                                           \
 	"		v_texcoord = a_texcoord;\n"                                                                                 \
+	"		v_sanityTag = a_extra.z;\n"                                                                                \
 	"		v_texcoord.xy += a_extra.xy * 0.5;\n"                                                                       \
 	"		v_color = a_color;\n"                                                                                       \
 	"		v_color.xyz *= a_texcoord.z;\n"                                                                             \
@@ -1457,7 +1473,7 @@ void NativeRenderer_UploadVramBank(TextureID bank, int x, int y, int w, int h, c
 
 TextureID NativeRenderer_CreateRGBATexture(int width, int height, u8 *data)
 {
-	TextureID newTexture;
+	TextureID newTexture = 0;
 	glGenTextures(1, &newTexture);
 
 	glBindTexture(GL_TEXTURE_2D, newTexture);
@@ -1475,6 +1491,21 @@ TextureID NativeRenderer_CreateRGBATexture(int width, int height, u8 *data)
 	glBindTexture(GL_TEXTURE_2D, 0);
 
 	return newTexture;
+}
+
+TextureID NativeRenderer_CreateRGBATextureChecked(int width, int height, u8 *data)
+{
+	// Drain earlier OpenGL errors, with a bound for a failing context.
+	int staleErrors = 0;
+	while (glGetError() != GL_NO_ERROR)
+		if (++staleErrors == 8)
+			return 0;
+	TextureID texture = NativeRenderer_CreateRGBATexture(width, height, data);
+	if (glGetError() == GL_NO_ERROR)
+		return texture;
+	if (texture)
+		glDeleteTextures(1, &texture);
+	return 0;
 }
 
 internal void NativeRenderer_CompilePSXShader(GTEShader *sh, const char *source)
@@ -2137,10 +2168,22 @@ int NativeRenderer_DisplayRectToWindow(int x, int y, int w, int h, int *outX, in
 		return 0;
 	}
 
-	const int windowLeft = s_presentViewport.x + (left * s_presentViewport.w) / displayW;
-	const int windowTop = s_presentViewport.y + (top * s_presentViewport.h) / displayH;
-	const int windowRight = s_presentViewport.x + (right * s_presentViewport.w + displayW - 1) / displayW;
-	const int windowBottom = s_presentViewport.y + (bottom * s_presentViewport.h + displayH - 1) / displayH;
+	int windowWidth, windowHeight;
+	if (!SDL_GetWindowSize(g_window, &windowWidth, &windowHeight) || windowWidth <= 0 || windowHeight <= 0)
+	{
+		return 0;
+	}
+
+	// Convert each axis separately and divide once at the end, so an edge
+	// that lands on an exact window coordinate stays there when rounded.
+	const double width = (double)displayW * g_windowWidth;
+	const double height = (double)displayH * g_windowHeight;
+	const double originX = (double)s_presentViewport.x * displayW;
+	const double originY = (double)s_presentViewport.y * displayH;
+	const int windowLeft = (int)SDL_floor((originX + (double)left * s_presentViewport.w) * windowWidth / width);
+	const int windowTop = (int)SDL_floor((originY + (double)top * s_presentViewport.h) * windowHeight / height);
+	const int windowRight = (int)SDL_ceil((originX + (double)right * s_presentViewport.w) * windowWidth / width);
+	const int windowBottom = (int)SDL_ceil((originY + (double)bottom * s_presentViewport.h) * windowHeight / height);
 
 	if (outX != NULL)
 	{

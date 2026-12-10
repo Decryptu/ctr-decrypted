@@ -39,6 +39,12 @@ enum APSoloSessionState
 };
 
 #define AP_SOLO_TEXT 128
+#define AP_SOLO_MAX_PLAYERS 4
+
+struct APSoloPlayer {
+	char name[64];
+	int id, checksDone, checksTotal, goal;
+};
 
 struct APSoloRoomInfo
 {
@@ -51,6 +57,8 @@ struct APSoloRoomInfo
 	int checksTotal;
 	int versionMatches;         /* room world version equals this client */
 	char worldVersion[24];
+	int playerCount, done;
+	struct APSoloPlayer players[AP_SOLO_MAX_PLAYERS];
 };
 
 struct APSoloStartInfo
@@ -60,6 +68,7 @@ struct APSoloStartInfo
 	char error[AP_SOLO_TEXT];   /* non-empty: refused, shown greyed */
 	int isPreset;
 	char presetId[32];
+	char summary[AP_SOLO_TEXT]; /* presets.json, through the list response */
 	char name[AP_SOLO_TEXT];    /* imported YAML's own player name */
 };
 
@@ -108,11 +117,15 @@ enum APSoloTrackPick
 
 struct APSoloTrackInfo
 {
-	char id[72];               /* package/<track key>/<revision> */
-	char title[AP_SOLO_TEXT];
+	char id[112];              /* package/<track key>/<revision>, "@<build>" when two builds share it (PS2) */
+	char title[AP_SOLO_TEXT];  /* with " - Saphi", " - <patch> patch" ... when two builds share the id */
+	char build[33];            /* build tag: 16 hex of the LEV and 16 of the VRM SHA-256, or "" */
+	char file[176];            /* its descriptor file in solo/tracks or solo/needs-laps, or "" */
 	char revision[32];
 	char author[AP_SOLO_TEXT];
+	char creditLev[65], creditVrm[65], creditSource[65];
 	char modes[32];            /* "Trophy, CTR, Relic" */
+	char modeReason[AP_SOLO_TEXT];
 	int timeTrial;              /* installed package can run standalone Time Trial */
 	int pick;                  /* enum APSoloTrackPick */
 	int needsLaps;             /* 1: an imported track waiting for its laps */
@@ -121,6 +134,9 @@ struct APSoloTrackInfo
 
 /* 1 when solo-runtime/ and its interpreter are present in the client folder. */
 int AP_Solo_RuntimePresent(void);
+/* NULL when Python, the solo script and ctr.apworld are all in the client
+   folder, else one plain sentence saying what is missing and what to do. */
+const char *AP_Solo_RuntimeProblem(void);
 
 /* Jobs. Start returns 0 when another job runs or the runtime is missing. */
 int AP_Solo_ListStart(void);
@@ -131,11 +147,20 @@ int AP_Solo_ImportYamlStart(const char *path);
 /* Installed custom tracks from the shared package store or a legacy room
    folder. Picks survive a new list for the tracks still listed. */
 int AP_Solo_TracksStart(const char *yamlPath);
+int AP_Solo_SaveRoomYamlStart(const char *yamlPath, const char *slotName, const char *presetId, int useOptions);
+const char *AP_Solo_JobResultYaml(void);
+int AP_Solo_ExportReadyYamlStart(void);
+void AP_Solo_ExportReadyYamlResult(char *out, size_t size);
+struct CustomTrackLibraryEntry;
+int AP_Solo_ExportTrackYaml(const struct CustomTrackLibraryEntry *entry, int save,
+                           char *out, size_t size);
 /* yamlPath: preset or saved/inbox YAML. Options from the options screen are
    passed for every YAML opened on the options screen (useOptions 1).
    The picked custom tracks are passed
    for both; a YAML keeps its own settings and gets the tracks added. */
 int AP_Solo_GenerateStart(const char *yamlPath, const char *slotName, const char *presetId, int useOptions);
+int AP_Solo_PlayersStart(int saveYaml, const char *const *yamls, const char *const *names, int count, int useOptions);
+int AP_Solo_RecipientSave(int playerId); /* zero-based, -1 for an unbound or hosted player */
 int AP_Solo_JobState(void);
 const char *AP_Solo_JobPhase(void);
 const char *AP_Solo_JobErrorText(void);   /* player-facing */
@@ -147,6 +172,7 @@ void AP_Solo_JobClear(void);
 /* The last list result. Starts: presets, then saved YAMLs, then inbox. */
 int AP_Solo_RoomCount(void);
 int AP_Solo_RoomGet(int index, struct APSoloRoomInfo *out);
+int AP_Solo_CachedRoomLabel(const char *roomId, const char *player, char *out, int capacity);
 int AP_Solo_StartCount(void);
 int AP_Solo_StartGet(int index, struct APSoloStartInfo *out);
 const char *AP_Solo_InboxPath(void);
@@ -189,6 +215,9 @@ int AP_Solo_RecordTrackDescriptor(const char *contentId, const char *revision, c
    An entry for the same track key and version in solo/tracks stays when it
    pins the same files (its laps were picked before); conflicting pins fail. */
 int AP_Solo_RecordTrackNeedsLaps(const char *contentId, const char *revision, const char *json);
+/* Explicit import selects the verified copy for that key and revision in
+   future Play Solo rooms. Previously installed packages keep their pins. */
+int AP_Solo_RecordImportedTrack(const char *contentId, const char *revision, const char *json, int needsLaps);
 /* The importer replaced an old copy of a track (A3-20): drop the descriptor
    files its track key used, keeping the laps the player picked on the key of
    the copy that took its place (under its own revision). 1 when nothing is left to retire. */
@@ -223,6 +252,7 @@ int AP_Solo_PickTake(char *out, int size);
 const char *AP_Solo_Password(void);
 int AP_Solo_SetPassword(const char *password);
 int AP_Solo_SessionStart(const char *roomId);
+int AP_Solo_SessionStartPlayer(const char *roomId, const char *player);
 int AP_Solo_SessionState(void);
 const char *AP_Solo_SessionError(void);
 const char *AP_Solo_SessionRoom(void);

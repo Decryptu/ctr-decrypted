@@ -20,10 +20,12 @@
    and writes its best times and ghost in custom-records/
    (native_custom_records.h), never the memory card. */
 #include <platform/native_custom_track_library.h>
+#include <platform/native_custom_track_visibility.h>
 #include <platform/native_custom_offline.h>
 #include <platform/native_custom_music.h>
 #include <platform/native_assets.h>
 #include <platform/native_custom_revision.h>
+#include <platform/native_track_credit.h>
 #include <platform/native_input.h> // Platform_InputRawGamepadButtons
 
 #include <platform/native_custom_identity.h>
@@ -73,6 +75,7 @@ static int s_arcadeSearching, s_arcadeSearchPadPrev;
 static char s_arcadeQuery[CTR_LIBRARY_QUERY_MAX + 1], s_arcadeQueryBackup[CTR_LIBRARY_QUERY_MAX + 1];
 static int s_arcadePrepareBusy;
 static int s_arcadeConfirm;
+static int s_arcadePrepareMode;
 static int s_arcadeMotion, s_arcadeMotionDirection;
 static struct CustomOfflineRequest *s_arcadeRequest;
 static char s_arcadeMessage[512];
@@ -96,6 +99,20 @@ static int MM_CustomTrackSelect_Enabled(void)
     return MM_CustomTrackSelect_Mode() != 0;
 }
 
+static const struct CustomTrackLibraryEntry *MM_CustomTrackSelect_RelicRevision(const struct CustomTrackLibraryEntry *entry)
+{
+#if defined(CTR_AP) && defined(CTR_CUSTOM_TRACKS)
+    if (!entry || MM_CustomTrackSelect_Mode() != CTR_OFFLINE_MODE_ARCADE) return NULL;
+    if (CustomTrackLibrary_Admission(entry, 1) == CTR_ADMISSION_READY &&
+        ap_content_track_fill_available(entry->local.levSha256, entry->local.vrmSha256, entry->local.laps))
+        return entry;
+    return NULL;
+#else
+    (void)entry;
+    return NULL;
+#endif
+}
+
 /* Whether a listed revision is Ready for this page's mode, and if not, a
    sentence for the detail panel (three 13-character lines at most). */
 static int MM_CustomTrackSelect_Eligible(const struct CustomTrackLibraryEntry *entry, char *why, size_t whySize)
@@ -109,6 +126,8 @@ static int MM_CustomTrackSelect_Eligible(const struct CustomTrackLibraryEntry *e
     {
         if (admission == CTR_ADMISSION_DISCOVERED)
             snprintf(why, whySize, "%s", entry->disabledReason[0] ? entry->disabledReason : "Not installed");
+        else if (MM_CustomTrackSelect_RelicRevision(entry))
+            snprintf(why, whySize, "%s. Use Relic Race.", entry->local.arcadeReason);
         else if (!timeTrial && entry->local.timeTrial && MM_CUSTOM_TIME_TRIAL)
             snprintf(why, whySize, "%s. Use Time Trial.", entry->local.arcadeReason);
         else
@@ -220,11 +239,17 @@ static void MM_CustomTrackSelect_Start(int laps)
 {
     struct GameTracker *gGT = sdata->gGT;
     const int host = MM_CUSTOM_ARCADE_HOST_LEVEL;
-    const int mode = MM_CustomTrackSelect_Mode();
+    const int mode = s_arcadePrepareMode;
+    int ready = 1;
     s_arcadeConfirm = 0;
     D230.trackSelect.lapBoxOpen = 0;
     if (gGT->gameMode2 & CHEAT_ONELAP) laps = 1;
-    if (AP_CustomOfflineLaunchAllowed() &&
+#if defined(CTR_AP) && defined(CTR_CUSTOM_TRACKS)
+    /* Relic and Arcade races place the track's fill boxes (ap_track_fill.c). */
+    if (mode == CTR_OFFLINE_MODE_RELIC || mode == CTR_OFFLINE_MODE_ARCADE)
+        ready = AP_TrackFillStageOffline(s_arcadeRequest, mode);
+#endif
+    if (AP_CustomOfflineLaunchAllowed() && ready &&
         CustomOffline_BeginRuntime(&s_arcadeRequest, host, 0, mode))
     {
         /* Preserve the players, difficulty and characters chosen in Arcade. */
@@ -247,7 +272,8 @@ static void MM_CustomTrackSelect_Start(int laps)
         D230.trackSelect.transition.state = EXITING_MENU;
         s_customTimeTrialPending = mode == CTR_OFFLINE_MODE_TIME_TRIAL;
         fprintf(stderr, "[CustomSelector] custom track %d (bytes via group %d) mode=%s players=%d difficulty=%d laps=%d\n",
-            CTR_CUSTOM_LEVEL_ID, host, mode == CTR_OFFLINE_MODE_TIME_TRIAL ? "time trial" : "arcade",
+            CTR_CUSTOM_LEVEL_ID, host, mode == CTR_OFFLINE_MODE_RELIC ? "relic race" :
+            mode == CTR_OFFLINE_MODE_TIME_TRIAL ? "time trial" : "arcade",
             gGT->numPlyrNextGame, gGT->arcadeDifficulty, gGT->numLaps);
         OtherFX_Play(1, 1);
     }
@@ -260,6 +286,17 @@ static void MM_CustomTrackSelect_Start(int laps)
 
 /* Called after the retail transition state advances, before retail indexing.
    Returning 1 owns this frame; Vanilla returns to the unchanged retail proc. */
+/* A new selected revision restarts both scrolling text boxes. */
+static void MM_CustomTrackSelect_MarqueePin(const char *pin)
+{
+    static char previous[65];
+    if (!pin) pin = "";
+    if (!strcmp(previous, pin)) return;
+    snprintf(previous, sizeof previous, "%s", pin);
+    DecalFont_ResetLineBox(TEXT_SLOT_ARCADE);
+    DecalFont_ResetLineBox(TEXT_SLOT_ARCADE_DETAIL);
+}
+
 static int MM_CustomTrackSelect_Tick(void)
 {
     struct GameTracker *gGT = sdata->gGT;
@@ -273,10 +310,8 @@ static int MM_CustomTrackSelect_Tick(void)
     MM_ModsPicture_Tick();
     if (s_arcadeGeneration != s_contentStoreGeneration && !s_arcadePrepareBusy && !s_arcadeConfirm)
     {
-        /* Copy entries, not the manager's query/Current Seed filter. One row
-           per track: the newest revision that can run in this mode, else the
-           newest revision. A revision with no track id keeps its own row, so
-           one that failed its checks still shows with its reason. */
+        /* Preserve each playable Relic edition so the player picks its pins.
+           Other revisions share one row per track, preferring a runnable one. */
         struct CustomTrackLibraryEntry *eligible = calloc(s_contentLibrary.count ? s_contentLibrary.count : 1, sizeof *eligible);
         size_t count = 0;
         if (eligible)
@@ -285,9 +320,15 @@ static int MM_CustomTrackSelect_Tick(void)
             {
                 const struct CustomTrackLibraryEntry *item=&s_contentLibrary.entries[i];
                 if (MM_Mods_IsOff(item)) continue;
-                size_t at=0;
-                for (;at<count;at++)
-                    if (item->local.uuid[0] && !strcmp(item->local.uuid,eligible[at].local.uuid)) break;
+                if (CustomTrack_IsHiddenLev(item->local.levSha256)) continue;
+                size_t at = count;
+                if (!MM_CustomTrackSelect_RelicRevision(item))
+                {
+                    for (at = 0; at < count; at++)
+                        if (item->local.uuid[0] && !strcmp(item->local.uuid, eligible[at].local.uuid) &&
+                            !MM_CustomTrackSelect_RelicRevision(&eligible[at]))
+                            break;
+                }
                 if (at==count) eligible[count++]=*item;
                 else
                 {
@@ -318,13 +359,14 @@ static int MM_CustomTrackSelect_Tick(void)
         if (result != 0)
         {
             s_arcadePrepareBusy = 0;
-            if (result == 1 && !CustomOffline_CheckStructure(s_arcadeRequest, MM_CustomTrackSelect_Mode(),
+            if (result == 1 && !CustomOffline_CheckStructure(s_arcadeRequest, s_arcadePrepareMode,
                                                              s_arcadeMessage, sizeof s_arcadeMessage))
                 CustomOffline_Free(&s_arcadeRequest);
             else if (result == 1)
             {
                 s_arcadeMessage[0] = 0;
-                if (MM_CustomTrackSelect_Mode() == CTR_OFFLINE_MODE_TIME_TRIAL) MM_CustomTrackSelect_Start(0);
+                /* A Relic Race runs its reviewed laps, as a Time Trial its own. */
+                if (s_arcadePrepareMode != CTR_OFFLINE_MODE_ARCADE) MM_CustomTrackSelect_Start(0);
                 else s_arcadeConfirm = D230.trackSelect.lapBoxOpen = 1;
             }
         }
@@ -332,6 +374,8 @@ static int MM_CustomTrackSelect_Tick(void)
     }
     if (!s_arcadePrepareBusy && !s_arcadeConfirm && (tapped & (BTN_LEFT | BTN_RIGHT)))
     {
+        DecalFont_ResetLineBox(TEXT_SLOT_ARCADE);
+        DecalFont_ResetLineBox(TEXT_SLOT_ARCADE_DETAIL);
         s_arcadePage = (s_arcadePage + ((tapped & BTN_LEFT) ? pages - 1 : 1)) % pages;
         s_arcadeMessage[0] = 0;
         MM_TrackSelect_Video_State(1);
@@ -378,6 +422,11 @@ static int MM_CustomTrackSelect_Tick(void)
     {
         if (rows && (tapped & (BTN_UP | BTN_DOWN)))
         {
+            if (rows > 1)
+            {
+                DecalFont_ResetLineBox(TEXT_SLOT_ARCADE);
+                DecalFont_ResetLineBox(TEXT_SLOT_ARCADE_DETAIL);
+            }
             row = (row + ((tapped & BTN_UP) ? rows - 1 : 1)) % rows;
             s_arcadeMotion = rows > 1 ? 3 : 0;
             s_arcadeMotionDirection = (tapped & BTN_UP) ? -1 : 1;
@@ -397,22 +446,26 @@ static int MM_CustomTrackSelect_Tick(void)
             s_arcadeMessage[0] = 0;
         }
         entry = rows ? CustomTrackLibrary_Row(&s_arcadeLibrary, first + row) : NULL;
+        const struct CustomTrackLibraryEntry *relic =
+            (tapped & BTN_SQUARE) && !MM_CustomLibrary_Busy() ? MM_CustomTrackSelect_RelicRevision(entry) : NULL;
         if (tapped & (BTN_TRIANGLE | BTN_START))
         {
             D230.trackSelect.transition.startAfterExit = 0;
             D230.trackSelect.transition.state = EXITING_MENU;
             OtherFX_Play(2, 1);
         }
-        else if (entry && (tapped & (BTN_CROSS_one | BTN_CIRCLE)))
+        else if (entry && (relic || (tapped & (BTN_CROSS_one | BTN_CIRCLE))))
         {
             char why[260];
-            if (!MM_CustomTrackSelect_Eligible(entry, why, sizeof why))
+            if (!relic && !MM_CustomTrackSelect_Eligible(entry, why, sizeof why))
                 snprintf(s_arcadeMessage, sizeof s_arcadeMessage, "%s", why);
             else if (!AP_CustomOfflineLaunchAllowed())
                 snprintf(s_arcadeMessage, sizeof s_arcadeMessage, "A room race is still loaded. Try again from the hub.");
             else
             {
-                s_arcadePrepareBusy = CustomOffline_StartPrepare(NativeAssets_GetAssetDir(), entry->manifestSha256);
+                s_arcadePrepareMode = relic ? CTR_OFFLINE_MODE_RELIC : MM_CustomTrackSelect_Mode();
+                const struct CustomTrackLibraryEntry *chosen = relic ? relic : entry;
+                s_arcadePrepareBusy = CustomOffline_StartPrepare(NativeAssets_GetAssetDir(), chosen->manifestSha256);
                 snprintf(s_arcadeMessage, sizeof s_arcadeMessage, "%s", s_arcadePrepareBusy ?
                     "Checking selected track..." : "Could not prepare this revision.");
             }
@@ -420,6 +473,7 @@ static int MM_CustomTrackSelect_Tick(void)
     }
     s_arcadeRows[s_arcadePage - 1] = row;
     entry = rows ? CustomTrackLibrary_Row(&s_arcadeLibrary, first + row) : NULL;
+    MM_CustomTrackSelect_MarqueePin(entry ? entry->manifestSha256 : NULL);
     if (entry) memcpy(s_arcadeLibrary.rememberedPin, entry->manifestSha256, sizeof s_arcadeLibrary.rememberedPin);
     RECTMENU_ClearInput();
 
@@ -440,8 +494,9 @@ static int MM_CustomTrackSelect_Tick(void)
             t[0].currY + (MATH_Sin(angle) * 200 >> 12) + 96,
             256, 25
         };
-        MM_CustomText_DrawFont(item->title, box.x + 8, box.y + 5, 240, 1, FONT_BIG,
-                               MM_CustomTrackSelect_Eligible(item, NULL, 0) ? ORANGE : ORANGE_DARKENED, ot);
+        DecalFont_DrawLineBox(item->title, box.x + 8, box.y + 5, 240, FONT_BIG,
+            MM_CustomTrackSelect_Eligible(item, NULL, 0) ? ORANGE : ORANGE_DARKENED,
+            i == row && !s_arcadeMotion ? TEXT_MARQUEE : TEXT_ELLIPSIS, TEXT_SLOT_ARCADE, ot);
         if (i == row && !s_arcadeMotion)
         {
             RECT highlight = {box.x + 6, box.y + 4, box.w - 12, box.h - 8};
@@ -464,6 +519,8 @@ static int MM_CustomTrackSelect_Tick(void)
            the screen's right edge, hold "R2 Search L2 Rescan". */
         if (s_arcadeSearching || s_arcadeQuery[0])
             snprintf(line, sizeof line, "Search: %s%s", s_arcadeQuery, s_arcadeSearching ? "_" : "");
+        else if (MM_CustomTrackSelect_RelicRevision(entry))
+            snprintf(line, sizeof line, "%s", NativeMenu_Labels("[: Relic Race  R2 Search"));
         else
             snprintf(line, sizeof line, "R2 Search L2 Rescan");
         MM_CustomText_Draw(line, 386, 202, 248, 1, JUSTIFY_CENTER | GRAY, ot);

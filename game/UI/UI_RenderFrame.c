@@ -1,7 +1,4 @@
 #include <common.h>
-#ifdef CTR_CUSTOM_PACKAGES
-#include <platform/native_checkpoint.h>
-#endif
 
 #if defined(CTR_NATIVE)
 static void UI_RenderFrame_DrawReplayControls(const char *status)
@@ -845,6 +842,15 @@ void UI_RenderFrame_Racing()
 				mapPosY += 10;
 			}
 
+#if defined(CTR_NATIVE) && defined(CTR_CUSTOM_TRACKS)
+			// A4-64: a custom level whose minimap texture failed the load-time
+			// check draws its checkpoint outline, or nothing, instead.
+			if (UI_Map_CustomMode() != CTR_POLICY_MINIMAP_TEXTURE)
+			{
+				UI_Map_CustomDraw(levPtrMap, &gGT->backBuffer->primMem, gGT->pushBuffer_UI.ptrOT);
+			}
+			else
+#endif
 			// Draw the map
 			UI_Map_DrawMap(
 			    // top half and bottom half
@@ -970,6 +976,7 @@ void UI_RenderFrame_Racing()
 
 #if defined(CTR_NATIVE)
 	AP_Boxes_DrawNumbers();
+	AP_SanityDrawNumbers();
 #endif
 
 	// Box placement author mode (#182): one status line while the mode is on.
@@ -977,10 +984,6 @@ void UI_RenderFrame_Racing()
 	// compare for everyone else. Drawn after the feed so the authoring
 	// diagnostic stays legible on top of it.
 	AP_Author_DrawHud();
-#ifdef CTR_CUSTOM_PACKAGES
-	// A savestate refused because it belongs to another track (F8).
-	NativeCheckpoint_DrawCustomRefusal();
-#endif
 #else
 	// The authoring client without Archipelago: the same passes, minus the feed.
 #ifdef CTR_AI_LAP_RECORDER
@@ -988,9 +991,6 @@ void UI_RenderFrame_Racing()
 #endif
 #ifdef CTR_BOX_AUTHORING
 	AP_Author_DrawHud();
-#endif
-#ifdef CTR_CUSTOM_PACKAGES
-	NativeCheckpoint_DrawCustomRefusal();
 #endif
 #endif
 }

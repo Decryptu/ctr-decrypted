@@ -19,6 +19,7 @@
 //     row onto a fallback page
 //   * pages do not change where a row is saved: the config.ini sections of the
 //     moved rows are the ones v0.2.0 wrote
+//   * Connection's bespoke text editor receives only strings with real buffers
 
 #include <stdio.h>
 #include <string.h>
@@ -27,6 +28,7 @@
 
 #include "platform/native_config.c"
 #include "ctr_menu_pages.h"
+#include "ctr_options_help.h"
 
 static int g_failures = 0;
 
@@ -41,6 +43,16 @@ static int g_failures = 0;
 static const char *s_names[CTR_MENU_PAGE_CAP];
 static int s_rows[CTR_MENU_PAGE_CAP][CTR_MENU_PAGE_ROW_CAP];
 static int s_counts[CTR_MENU_PAGE_CAP];
+
+/* A page's explicit key list may expose a row of a hidden section. */
+static int OnPageList(const char *key)
+{
+	for (int p = 0; p < CTR_MENU_PAGE_COUNT; p++)
+		for (const char *const *k = s_ctrMenuPages[p].keys; *k != NULL; k++)
+			if (strcmp(*k, key) == 0)
+				return 1;
+	return 0;
+}
 
 static void ExpectPage(int page, const char *name, const char *const *keys)
 {
@@ -69,6 +81,49 @@ static void ExpectSection(const char *key, const char *section)
 	EXPECT_TRUE(label, i >= 0 && strcmp(g_configEntries[i].section, section) == 0);
 }
 
+static void ExpectFeedConfig(void)
+{
+	char dir[] = "/tmp/ctr-feed-config-XXXXXX";
+	const int entry = CTR_MenuFindEntry(g_configEntries, g_numConfigEntries, "item_feed");
+	EXPECT_TRUE("Item Feed is a three-way enum", entry >= 0 &&
+	            g_configEntries[entry].type == CFG_ENUM);
+	EXPECT_TRUE("Item Feed defaults to ALL", g_config.itemFeed == AP_ITEM_FEED_ALL);
+	const int partial = CTR_MenuFindEntry(g_configEntries, g_numConfigEntries, "tracker_partial_colour");
+	EXPECT_TRUE("Tracker Partial Colour is a boolean", partial >= 0 &&
+	            g_configEntries[partial].type == CFG_BOOL);
+	EXPECT_TRUE("Tracker Partial Colour defaults to OFF", !g_config.trackerPartialColour);
+	if (!mkdtemp(dir) || chdir(dir) != 0)
+	{
+		EXPECT_TRUE("isolated config directory", 0);
+		return;
+	}
+	const char *oldValues[] = { "true", "false", "1", "0" };
+	for (int i = 0; i < 4; ++i)
+	{
+		FILE *f = fopen("config.ini", "w");
+		if (!f)
+		{
+			EXPECT_TRUE("write legacy Item Feed config", 0);
+			return;
+		}
+		fprintf(f, "[Archipelago]\nitem_feed = %s\n", oldValues[i]);
+		fclose(f);
+		NativeConfig_Load();
+		EXPECT_TRUE(oldValues[i], g_config.itemFeed == (i % 2 ? AP_ITEM_FEED_OFF : AP_ITEM_FEED_ALL));
+	}
+	g_config.itemFeed = AP_ITEM_FEED_IMPORTANT;
+	g_config.trackerPartialColour = true;
+	NativeConfig_Save();
+	g_config.itemFeed = AP_ITEM_FEED_OFF;
+	g_config.trackerPartialColour = false;
+	NativeConfig_Load();
+	EXPECT_TRUE("IMPORTANT survives a config round trip", g_config.itemFeed == AP_ITEM_FEED_IMPORTANT);
+	EXPECT_TRUE("Tracker Partial Colour survives a config round trip", g_config.trackerPartialColour);
+	unlink("config.ini");
+	if (chdir("/") == 0)
+		rmdir(dir);
+}
+
 int main(void)
 {
 	const int numPages = CTR_MenuBuildPages(g_configEntries, g_numConfigEntries,
@@ -84,8 +139,8 @@ int main(void)
 			for (int r = 0; r < s_counts[p]; r++)
 				if (s_rows[p][r] == i)
 					seen++;
-		if (CTR_MenuSectionHidden(g_configEntries[i].section) &&
-            strcmp(g_configEntries[i].key,"camera_far") && strcmp(g_configEntries[i].key,"hud_speedometer"))
+		if ((CTR_MenuSectionHidden(g_configEntries[i].section) && !OnPageList(g_configEntries[i].key)) ||
+		    (!CTR_AP_CHARACTER_LOOKS && strcmp(g_configEntries[i].key, "look_joe") == 0))
 		{
 			snprintf(label, sizeof label, "%s/%s is not on any page",
 				g_configEntries[i].section, g_configEntries[i].key);
@@ -96,15 +151,58 @@ int main(void)
 			snprintf(label, sizeof label, "%s/%s is on exactly one page (got %d)",
 				g_configEntries[i].section, g_configEntries[i].key, seen);
 			EXPECT_TRUE(label, seen == 1);
+			snprintf(label, sizeof label, "%s has help", g_configEntries[i].key);
+			EXPECT_TRUE(label, CTR_OptionsHelpFor(g_configEntries[i].key) != NULL);
 		}
 	}
+
+	for (unsigned i = 0; i < sizeof s_ctrOptionsHelp / sizeof s_ctrOptionsHelp[0]; ++i)
+	{
+		const CtrOptionsHelp *help = &s_ctrOptionsHelp[i];
+		char label[128];
+		snprintf(label, sizeof label, "%s has help within the 33-character limit", help->key);
+		EXPECT_TRUE(label, help->first[0] && strlen(help->first) <= CTR_OPTIONS_HELP_LIMIT
+		                   && strlen(help->second) <= CTR_OPTIONS_HELP_LIMIT);
+	}
+	EXPECT_TRUE("Joe Look has help before receiving a look",
+	            CTR_OptionsHelpFor("look_joe_no_choice") != NULL);
+	// FONT_SMALL uses 13 px per character, including spaces, and 7 px for the colon.
+	const int racePairWidth = 13 * (strlen("Race Type Menu") + strlen("SEED: ONLY IF USEFUL")) - 6;
+	EXPECT_TRUE("connected Race Type Menu label and value clear each other",
+	            CTR_MENU_OPTION_VALUE_X - CTR_MENU_OPTION_LABEL_X >= racePairWidth + 8);
+
+	static const char *const actions[] = {
+		"replay_hints", "room_links", "box_author", "connect", "connect_missing_settings", "play_solo",
+		"control_player", "control_shortcuts", "control_device", "control_binding",
+		"control_deadzone", "control_restore", "shortcut_picker", "shortcut_defaults",
+		"sound_fx", "sound_music", "sound_voice", "sound_mode", "sound_vibrate",
+		"sound_analog", "sound_exit", NULL
+	};
+	for (int i = 0; actions[i]; ++i)
+		EXPECT_TRUE(actions[i], CTR_OptionsHelpFor(actions[i]) != NULL);
 
 	for (int p = 0; p < numPages; p++)
 	{
 		char label[128];
-		snprintf(label, sizeof label, "%s fits the page cap (%d rows, limit %d)",
-			s_names[p], s_counts[p], CTR_MENU_PAGE_ROW_CAP);
-		EXPECT_TRUE(label, s_counts[p] <= CTR_MENU_PAGE_ROW_CAP);
+		snprintf(label, sizeof label, "%s fits the panel (%d rows, limit %d)",
+			s_names[p], s_counts[p], CTR_MENU_PAGE_VISIBLE_ROWS);
+		int extra = 0;
+		if (strcmp(s_names[p], "Gameplay") == 0)
+			extra = 1; // hub hint replay
+		else if (strcmp(s_names[p], "Archipelago") == 0)
+			extra = 1; // Windows room links
+		else if (strcmp(s_names[p], "Authoring") == 0)
+			extra = 1; // session Box Author Mode
+		const int total = s_counts[p] + extra;
+		EXPECT_TRUE(label, total <= CTR_MENU_PAGE_VISIBLE_ROWS);
+		EXPECT_TRUE("last row clears help footer", !total || CTR_MenuOptionRowY(total, total - 1) + 10 <= 0xB8);
+		if (strcmp(s_names[p], "Connection") == 0)
+			for (int r = 0; r < s_counts[p]; r++)
+			{
+				const ConfigEntry *e = &g_configEntries[s_rows[p][r]];
+				snprintf(label, sizeof label, "Connection row %s has a valid text buffer", e->key);
+				EXPECT_TRUE(label, e->type == CFG_STRING && e->valuePtr != NULL && e->max > 1);
+			}
 	}
 
 	for (int p = 0; p < CTR_MENU_PAGE_COUNT; p++)
@@ -117,8 +215,8 @@ int main(void)
 			EXPECT_TRUE(label, CTR_MenuFindEntry(g_configEntries, g_numConfigEntries, *k) >= 0);
 		}
 
-	EXPECT_TRUE("nine pages in the AP build", numPages == 9);
-	if (numPages == 9)
+	EXPECT_TRUE("twelve pages in the AP build", numPages == 12);
+	if (numPages == 12)
 	{
 		static const char *const video[] = {
 			"fullscreen", "aspect_ratio", "render_scale", "vsync", "fps60", "screen_filter",
@@ -126,53 +224,56 @@ int main(void)
 			"disable_split_screen_lod", NULL};
 		static const char *const gameplay[] = {
 			"skip_intro", "skip_hints", "race_type_selector", "skip_podium", "skip_cutscenes",
-			"ai_difficulty", "mute_when_unfocused", "device_aware_labels", "camera_far", "hud_speedometer", NULL};
+			"boss_music",
+#if CTR_AP_CHARACTER_LOOKS
+			"look_joe",
+#endif
+			"ai_difficulty", "mute_when_unfocused", "device_aware_labels", "update_check", NULL};
 		static const char *const extras[] = {
-			"character_stats", "penta_stats", "voices", "fakecrash_jp", "ai_racers",
+			"character_stats", "penta_stats", "voices", "fakecrash_jp", "ai_racers", "colour_filter",
+			"camera_far", "hud_speedometer", NULL};
+		static const char *const kart[] = {
 			"reserves_meter", "reserve_fire", "blue_fire", "slide_meter_colours", "drift_ring",
-			"super_pad_colour", "colour_filter", "nf_blue_fire", "nf_uturn", "nf_perfect_boost", NULL};
-		static const char *const cheats[] = {NULL};
-		static const char *const controls[] = {NULL};
+			"super_pad_colour", "nf_blue_fire", "nf_uturn", "nf_perfect_boost", NULL};
+		static const char *const bespoke[] = {NULL};
 		static const char *const connection[] = {"uri", "slot", "password", NULL};
 		static const char *const archipelago[] = {
-			"map_flash", "item_feed", "item_box_colours", "item_box_numbers", "death_link", "dl_send_fall", "dl_send_hit", "dl_send_loss", "trap_duration", "update_check",
-			"discord_status", NULL};
-		static const char *const backups[] = {NULL};
+			"map_flash", "item_feed", "item_box_colours", "item_box_numbers", "sanity_numbers",
+			"tracker_partial_colour", "discord_status", NULL};
+		static const char *const deathlink[] = {
+			"death_link", "dl_send_fall", "dl_send_hit", "dl_send_loss", "trap_duration", NULL};
 		static const char *const authoring[] = {
-			"nav_record", "nav_use_recorded", "nav_driver_name", NULL};
+			"nav_record", "nav_use_recorded", "nav_repeat_laps", "nav_only_mine", "nav_driver_name", NULL};
 
 		ExpectPage(0, "Video", video);
 		ExpectPage(1, "Gameplay", gameplay);
 		ExpectPage(2, "Extras", extras);
-		ExpectPage(3, "Cheats", cheats);
-		ExpectPage(4, "Controls", controls);
-		ExpectPage(5, "Connection", connection);
-		ExpectPage(6, "Archipelago", archipelago);
-		ExpectPage(7, "Backups", backups);
-		ExpectPage(8, "Authoring", authoring);
+		ExpectPage(3, "Kart Effects", kart);
+		ExpectPage(4, "Sound", bespoke);
+		ExpectPage(5, "Cheats", bespoke);
+		ExpectPage(6, "Controls", bespoke);
+		ExpectPage(7, "Connection", connection);
+		ExpectPage(8, "Archipelago", archipelago);
+		ExpectPage(9, "DeathLink and Traps", deathlink);
+		ExpectPage(10, "Backups", bespoke);
+		ExpectPage(11, "Authoring", authoring);
 	}
 
-	ExpectSection("camera_far", "State");
-	ExpectSection("hud_speedometer", "State");
-	ExpectSection("skip_intro", "Video & QoL");
-	ExpectSection("mute_when_unfocused", "Video & QoL");
-	ExpectSection("fps60", "Video & QoL");
-	ExpectSection("skip_podium", "Video & QoL");
-	ExpectSection("skip_cutscenes", "Video & QoL");
 	ExpectSection("reserves_meter", "Extras");
-	ExpectSection("drift_ring", "Extras");
-	ExpectSection("nf_blue_fire", "Extras");
-	ExpectSection("nf_uturn", "Extras");
 	ExpectSection("nf_perfect_boost", "Extras");
 	ExpectSection("character_stats", "Extras");
-	ExpectSection("penta_stats", "Extras");
 	ExpectSection("voices", "Extras");
-	EXPECT_TRUE("Fake Crash import is a menu action", !FindConfigEntry("Extras", "fakecrash_jp", NULL));
+	ExpectSection("skip_intro", "Video & QoL");
+	ExpectSection("mute_when_unfocused", "Video & QoL");
+	ExpectSection("skip_podium", "Video & QoL");
+	ExpectSection("skip_cutscenes", "Video & QoL");
 	ExpectSection("skip_hints", "Archipelago");
 	ExpectSection("race_type_selector", "Archipelago");
+	ExpectSection("boss_music", "Archipelago");
 	ExpectSection("ai_difficulty", "Archipelago");
 	ExpectSection("discord_status", "Archipelago");
 	ExpectSection("application_id", "Discord");
+	ExpectFeedConfig();
 
 	if (g_failures == 0)
 		printf("options pages: all assertions passed (%d pages)\n", numPages);

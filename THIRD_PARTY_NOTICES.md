@@ -336,19 +336,28 @@ License (icon design): CC BY-NC 4.0.
 
 Paths: `assets/tracks/cortex-vortex/CVortex Arcade All.lev`,
 `assets/tracks/cortex-vortex/CVortex Arcade All.vrm`,
+`assets/tracks/cortex-vortex/CVortex Relic.lev`,
+`assets/tracks/cortex-vortex/CVortex Relic.vrm`,
 `assets/tracks/cortex-vortex/CVortex Arcade All.sca` (the track's music)
 
-Cortex Vortex was created by **Lockheart**. These exact author-supplied files
-are bundled for use as the N. Oxide Final Challenge venue, as a randomized
-track and for its own music, with the author's permission. They are
-redistributed unchanged and are not relicensed by this project.
+Cortex Vortex was created by **Lockheart**, with music by **arbee**. These exact
+files are bundled for use as the N. Oxide Final Challenge venue, as a randomized
+track and for its own music, with the author's permission. The track files are the author's
+Project Saphi releases 1.1.5 (`CVortex Arcade All`, every mode except the
+Relic Race) and 1.1.6 (`CVortex Relic`, the Relic Race); the music is the
+author-supplied file. They are redistributed unchanged and are not relicensed
+by this project.
 
 License: author permission for redistribution inside CTR AP for the described
 Final Challenge and randomized-track uses. No broader license is claimed.
 
-LEV SHA-256: `4e3a2daf56c67be3ac645d3bb5375e516c828a0bca24c35ac69b3366c466fe13`
+1.1.5 LEV SHA-256: `cabeba054ad1416a67ab2af2dcaad46e8ded71213319035750377b244fd9aa1a`
 
-VRM SHA-256: `4131444b9d1d53971befcfd11349efceaf887c20b795c8890fdcb2c36bdff07d`
+1.1.5 VRM SHA-256: `a81cb4aa483d884b4d6b616bb12e0e8778439c1f4075d79b3807682a19dbe914`
+
+1.1.6 LEV SHA-256: `08afeda329194b737014f29324d0930bafbd0b940d02e72b29b37b0e9cded911`
+
+1.1.6 VRM SHA-256: `9e15a816e547b8a3b3d913a1767d58b1866e9b9d643f11cd3411381da6255500`
 
 SCA SHA-256: `ddde81cf1be8042400c717edeeded0d8727e3bb8ba24f0100201708372ef8b1c`
 
@@ -443,6 +452,21 @@ Python parts ship as unmodified source files (plus precompiled bytecode).
 - pathspec 1.0.4, Mozilla Public License 2.0. The files are unmodified; the
   source is the shipped `.py` files and https://github.com/cpburnz/python-pathspec.
 
+## Always Jumping trap (AP build only)
+
+Paths: `ap/ap_traps.c`, `ap/ap_traps.h`, `ap/ap_trap_alpha3_logic.h`, and the
+hook in `game/Vehicle/VehPhysGeneral.c`
+
+The Always Jumping trap (the kart hops at every chance it has on the ground) is
+based on the CTR-AlwaysJumpingMod by **AlienGenie**
+(<https://github.com/Tumlee/CTR-AlwaysJumpingMod>). The idea and the method come
+from that mod: force the driver's jump buffer on before the game's ordinary jump
+gate runs. The implementation here is written for this project's own trap
+scheduler and rules; no source file of the mod is included.
+
+License: none claimed for the mod, whose repository carries no license file.
+This entry is a credit for the idea and the method, not a license grant.
+
 ## SDL3
 
 Path: `externals/SDL`
@@ -493,6 +517,9 @@ CTR Native vendors `maspsx` at commit
 `42b862c988fe7a13fe4e7ac0ebec90ed6b9fb763` for its PSYQ ASPSX-compatible
 assembly transformation.
 
+Not shipped: a tool of the PlayStation build only; no part of it is in a
+released program.
+
 License: MIT
 
 The full license is retained in `externals/maspsx/LICENSE`.
@@ -508,6 +535,9 @@ Path: `externals/old-gcc`
 
 CTR Native vendors the Decompals build recipes at tag `0.17`, the corresponding
 GCC 2.8.1 source archive, and the tested Linux i386 PSX compiler release.
+
+Not shipped: a tool of the PlayStation build only; no part of it is in a
+released program.
 
 License: GNU GPL v2
 

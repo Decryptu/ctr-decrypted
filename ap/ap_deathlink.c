@@ -119,9 +119,8 @@ int AP_DeathLinkRowValue(int row)
 	return row;
 }
 
-// Effective receive mode. The forced values ARE the tier enum (1 = mask_reset,
-// 2 = any_hit, 3 = race_loss, 4 = weapon_hit), so all in-game DeathLink layers
-// stay selectable.
+// Effective receive mode. A saved legacy mode 2 still receives like mask reset
+// and keeps its original default send triggers.
 static int AP_DeathLinkEffMode(void)
 {
 	return AP_DeathLinkStateNow().recv;
@@ -357,8 +356,8 @@ static void AP_DeathLinkDeferOnce(const char *msg)
 }
 
 // Popup for the death being handled: two short feed lines (source, then cause; or
-// "ignored" and the reason). Each line is cut at 28 characters by
-// AP_FeedDeathLinkLine so it stays clear of the minimap.
+// "ignored" and the reason). The feed scrolls on static screens and fits
+// each line to the space before the minimap during a race.
 static void AP_DeathLinkPopup(int applied, const char *why)
 {
 	char src[17]; // up to 16 characters of the source slot name

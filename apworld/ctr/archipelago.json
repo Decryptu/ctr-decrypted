@@ -3,9 +3,9 @@
     "compatible_version": 7,
     "world_version": "0.3.0",
     "minimum_ap_version": "0.6.7",
-    "description": "Crash Team Racing (PSX, 1999) Adventure Mode as an Archipelago multiworld: warp pads, boss garages, relics, gems, CTR tokens and podium checks, with randomized gating, two-stage locks and destination shuffle. Plays through ctr-native-ap, a decompiled native PC build that is itself the AP client. No emulator, no ROM patching.",
-    "authors": ["Dowlle"],
-    "repo_url": "https://github.com/dowlle/ctr-archipelago-apworld",
+    "description": "Crash Team Racing (PSX, 1999) Adventure Mode as an Archipelago multiworld: warp pads, boss garages, relics, gems, CTR tokens and podium checks, with randomized gating, two-stage locks and destination shuffle. Plays through CTR Decrypted, a decompiled native PC build that is itself the AP client. No emulator, no ROM patching.",
+    "authors": ["Dowlle", "Decrypt"],
+    "repo_url": "https://github.com/Decryptu/ctr-decrypted",
     "license": "MIT",
     "flags": ["supports_deathlink"],
     "ai_disclosure": "copilot"

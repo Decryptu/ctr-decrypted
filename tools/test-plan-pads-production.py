@@ -60,20 +60,25 @@ assert "AP BOXES LEFT: %d" in draw
 # Item 4, the pad closes again and floats stage 2.
 closed = plan.index("AP_PadState(physLevelID, levelID) == 3")
 assert closed < plan.index("AH_WarpPad_WarpCapture(gGT)") and "!AP_PadReplayable(physLevelID, levelID)" in plan[closed:closed + 160]
-build = body(warp, "static void AH_WarpPad_BuildInstances(struct Thread *t)")
+build = body(warp, "static int AH_WarpPad_BuildInstances(struct Thread *t, int rebuilding)\n{")
 gate = warp[warp.index("if (apGateLayer == AP_PAD_GATE_STAGE2)"):]
 gate = gate[:gate.index("goto ContentPad_BuildGate;")]
 assert "AP_ContentMaskToReq(pad->stage2_mask, pad->stage2_count, &rule);" in gate
 assert "unlockItem_numNeeded = pad->stage2_count;" in gate and "AP_ContentStage2Owned(pad)" in gate
-assert "|| AP_PadReplayable(levelID, warppadObj->levelID)" in warp
+assert "|| AP_PadReplayable(levelID, levelID)" in build
 # A Done pad wears its grey X; a replayable one still takes the kart, an empty
 # pad does not. Finished Crystal Challenges can replay too.
-assert "AP_PadState(levelID, warppadObj->levelID) == 5)\n\t{\n\t\twarppadObj->digit1s = 0;" in warp
+assert "AP_PadState(levelID, levelID) == 5)" in build and "1 + doneBeam)" in build
 assert "!AP_PadReplayable(ctr_cfg_warp_phys(warppadObj->levelID), warppadObj->levelID)" in tick
 assert body(gates, "int AP_ContentTrackPadState(").count("AP_ContentPadPlainLeft(pad)") == 1
 # A closing pad strands no check that belongs to no pad.
 plain = body(pads, "int AP_ContentPadPlainLeft(")
-assert "fam->wumpa == 1 && pad->wumpa_modes" in plain and "AP_HitEncounterOpportunity(" in plain and "AP_ItemsanityPadOpportunity(host)" in plain
+assert "AP_ContentPadSharedChecks(pad, AP_CONTENT_PLAIN_MODES, NULL)" in plain
+shared = body(pads, "int AP_ContentPadSharedChecks(")
+assert "fam->wumpa == 1 && (pad->wumpa_modes & modes)" in shared
+assert "AP_ContentCupLegSharedChecks(pad, -1, out)" in shared
+weapons = body(pads, "static int AP_SharedWeaponChecks(")
+assert "AP_HitEncounterPendingMask(" in weapons and "AP_ItemsanityPendingUseChecks(" in weapons
 # A start after a cancelled menu on the same pad is a new entry.
 assert "apEntryRefusedDest = -1;\n\t\t\tdist = 0;" in tick
 
@@ -93,10 +98,11 @@ assert "pad->relic_locations[k]" in winset and "ap_content_mode_paired_trophy(pa
 assert "AP_ContentWinFacts" not in race and "AP_WinContentCapMet" not in winlogic
 row = body((root / "ap/ap_deathlink.c").read_text(encoding="utf-8"), "int AP_DeathLinkRowValue(int row)")
 assert "ap_content_plan_active()" in row and "AP_DeathLinkRowShown(row, ctr_cfg.death_link, AP_DeathLinkStateNow().recv)" in row
-assert "s_dlinkNames[Dlink_Index(AP_DeathLinkRowValue(*(int *)e->valuePtr))]" in menu
+assert 'AP_DeathLinkRowValue(-1) != -1' in menu
+assert 'snprintf(buf, bufSize, "SEED: %s", Config_SeedValue(e))' in menu
 
 # Item 1, the tracker reads the pad on a plan and nothing changes without one.
-nodes = body(tracker, "static void AP_TrackerBuildNodes(void)")
+nodes = body(tracker, "static void AP_TrackerBuildNodes(")
 assert "if (ap_content_plan_active()) {" in nodes and "n->destination = physical;" in nodes
 assert "if (plan) { AP_TrackerDrawContentNode(n,x,y); return; }" in tracker
 node = body(tracker, "static void AP_TrackerDrawContentNode(")

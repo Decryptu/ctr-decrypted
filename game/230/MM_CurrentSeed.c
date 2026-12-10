@@ -118,6 +118,7 @@ static void MM_CurrentSeed_Page(uint32_t *ot, struct GamepadBuffer *pad)
 		if (i == s_seedSelected)
 			CTR_Box_DrawClearBox(&box, &sdata->menuRowHighlight_Normal, TRANS_50_DECAL, ot, &sdata->gGT->backBuffer->primMem);
 	}
+	MM_Mods_DrawScrollBar(count, first, ot);
 
 	if (count)
 	{

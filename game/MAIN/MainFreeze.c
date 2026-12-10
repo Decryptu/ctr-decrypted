@@ -1,58 +1,98 @@
 #include <common.h>
 
 #ifdef CTR_AP
-#include "../../ap/ap_ai_difficulty.h"
+#include <ctr_options_help.h>
 #include "../../ap/ap_pauserow.h"
+#include "../../ap/ap_kartsetup.h"
 #include "../../ap/ap_chat.h"
 #include "../../ap/ap_net.h"
-#include <platform/native_menu.h>
-#include <platform/native_renderer.h>
+#endif
 
-// A4-14: a separate selector keeps title-only Options actions out of a live
-// adventure. Confirm saves the existing comfort setting; Back changes nothing.
-static struct MenuRow ap_difficultyRows[AI_DIFF_COUNT + 1];
-
-static void MainFreeze_AiDifficultyProc(struct RectMenu *menu)
-{
-	if (menu->funcState != 0)
-	{
-		MainFreeze_SafeAdvDestroy();
-		DecalFont_DrawLine("AI DIFFICULTY: NEXT RACE", 256, 40, FONT_SMALL, ORANGE | JUSTIFY_CENTER);
-		DecalFont_DrawLine(NativeMenu_Labels("* @ SELECT   ^ START BACK"), 256, 160, FONT_SMALL, WHITE | JUSTIFY_CENTER);
-		return;
-	}
-	if (menu->rowSelected >= 0 && menu->rowSelected < AI_DIFF_COUNT && AP_FastTravelAvailable())
-	{
-		g_config.aiDifficulty = s_aiDiffValues[menu->rowSelected];
-		NativeRenderer_CaptureWindowGeometry();
-		NativeConfig_Save();
-		AP_AiDifficultyCommit();
-	}
-	sdata->ptrDesiredMenu = MainFreeze_GetMenuPtr();
-}
-
-static struct RectMenu ap_difficultyMenu = {
-	.stringIndexTitle = 0xFFFF,
-	.posX_curr = 0x100,
-	.posY_curr = 0x6c,
-	.state = 0x8C83,
-	.rows = ap_difficultyRows,
-	.funcPtr = MainFreeze_AiDifficultyProc,
-	.drawStyle = 4,
+#ifdef CTR_AP
+// In-race Kart Setup: a KART SETUP row directly below RESUME
+// in the Adventure race and cup pause menus. Same swap as the hub's AP row set
+// below: data.rowsAdvRace / rowsAdvCup sit inside struct rData with retail
+// layout around them, so the menu points at an AP-owned copy instead of growing
+// the retail table, and the highlight is carried across by row so a connect or
+// disconnect mid-race never lands it on a different row.
+//
+// The AP tables start out holding the rows the swap builds, not zeros: a
+// checkpoint restored into a fresh process brings menu->rows back pointing at
+// them (platform/native_checkpoint.c relocates the pointer, not the table), and
+// the menu code walks a table up to its -1 terminator before anything rebuilds
+// it. tools/test-kart-setup-rows.py checks these against the builder.
+static struct MenuRow ap_ksRowsAdvRace[AP_KS_ROWS_MAX + 2] = { // RESUME, KART SETUP, RESTART, EXIT TO MAP, OPTIONS
+	{0x2, 4, 1, 0, 0},
+	{AP_LNG_KART_SETUP, 0, 2, 1, 1},
+	{0x1, 1, 3, 2, 2},
+	{0xD, 2, 4, 3, 3},
+	{0xE, 3, 0, 4, 4},
+	{-1, 0, 0, 0, 0},
+};
+static struct MenuRow ap_ksRowsAdvCup[AP_KS_ROWS_MAX + 2] = { // RESUME, KART SETUP, EXIT TO MAP, OPTIONS
+	{0x2, 3, 1, 0, 0},
+	{AP_LNG_KART_SETUP, 0, 2, 1, 1},
+	{0xD, 1, 3, 2, 2},
+	{0xE, 2, 0, 3, 3},
+	{-1, 0, 0, 0, 0},
+};
+static struct MenuRow ap_ksRowsArcadeRace[AP_KS_ROWS_MAX + 2] = { // RESUME, KART SETUP, RESTART, CHANGE CHARACTER, CHANGE LEVEL, QUIT, OPTIONS
+	{0x2, 6, 1, 0, 0},
+	{AP_LNG_KART_SETUP, 0, 2, 1, 1},
+	{0x1, 1, 3, 2, 2},
+	{0x5, 2, 4, 3, 3},
+	{0x6, 3, 5, 4, 4},
+	{0x3, 4, 6, 5, 5},
+	{0xE, 5, 0, 6, 6},
+	{-1, 0, 0, 0, 0},
+};
+static struct MenuRow ap_ksRowsArcadeCup[AP_KS_ROWS_MAX + 2] = { // RESUME, KART SETUP, QUIT, OPTIONS
+	{0x2, 3, 1, 0, 0},
+	{AP_LNG_KART_SETUP, 0, 2, 1, 1},
+	{0x3, 1, 3, 2, 2},
+	{0xE, 2, 0, 3, 3},
+	{-1, 0, 0, 0, 0},
 };
 
-static void MainFreeze_ShowAiDifficulty(void)
+static struct RectMenu *MainFreeze_APKartSetupRows(struct RectMenu *menu, struct MenuRow *retailRows,
+                                                   struct MenuRow *apRows)
 {
-	for (int i = 0; i < AI_DIFF_COUNT; i++)
+	short retail[AP_KS_RETAIL_MAX], strings[AP_KS_ROWS_MAX];
+	int retailCount = 0, count, r;
+	int onAp = menu->rows == apRows;
+
+	while (retailCount < AP_KS_RETAIL_MAX && retailRows[retailCount].stringIndex != -1)
 	{
-		ap_difficultyRows[i].stringIndex = AP_LNG_AI_PRESET + i;
-		ap_difficultyRows[i].rowOnPressUp = (char)AP_PauseRow_Up(i, AI_DIFF_COUNT);
-		ap_difficultyRows[i].rowOnPressDown = (char)AP_PauseRow_Down(i, AI_DIFF_COUNT);
-		ap_difficultyRows[i].rowOnPressLeft = ap_difficultyRows[i].rowOnPressRight = (char)i;
+		retail[retailCount] = retailRows[retailCount].stringIndex;
+		retailCount++;
 	}
-	ap_difficultyRows[AI_DIFF_COUNT].stringIndex = -1;
-	ap_difficultyMenu.rowSelected = (s16)AiDiff_NearestIndex(g_config.aiDifficulty);
-	sdata->ptrDesiredMenu = &ap_difficultyMenu;
+
+	if (!AP_KartSetupRowLive())
+	{
+		if (onAp)
+		{
+			menu->rowSelected = (s16)AP_KartSetupRows_ToRetail(menu->rowSelected, retailCount);
+			menu->rows = retailRows;
+		}
+		return menu;
+	}
+
+	count = AP_KartSetupRows_Build(retail, retailCount, 1, strings);
+	for (r = 0; r < count; r++)
+	{
+		apRows[r].stringIndex = strings[r];
+		apRows[r].rowOnPressUp = (char)AP_KartSetupRows_Up(r, count);
+		apRows[r].rowOnPressDown = (char)AP_KartSetupRows_Down(r, count);
+		apRows[r].rowOnPressLeft = (char)r;
+		apRows[r].rowOnPressRight = (char)r;
+	}
+	apRows[count].stringIndex = -1;
+	if (!onAp)
+		menu->rowSelected = (s16)AP_KartSetupRows_ToAp(menu->rowSelected, retailCount);
+	else if (menu->rowSelected < 0 || menu->rowSelected >= count)
+		menu->rowSelected = 0;
+	menu->rows = apRows;
+	return menu;
 }
 #endif
 
@@ -1123,16 +1163,6 @@ static b32 PROCESSINPUTS_MainFreeze_MenuPtrOptions(struct RectMenu *menu, GAMEPA
 			{
 				OtherFX_Play(1, 1);
 				exitMenu = true;
-
-				// Capture the audio screen's live volumes / stereo mode into
-				// config.ini (see platform/native_config.c). config.ini is
-				// authoritative over the adventure-profile card, so persisting on
-				// exit makes the choice survive a launch even with no adventure save.
-				g_config.volFx = howl_VolumeGet(0);
-				g_config.volMusic = howl_VolumeGet(1);
-				g_config.volVoice = howl_VolumeGet(2);
-				g_config.stereo = howl_ModeGet();
-				NativeConfig_Save();
 			}
 			break;
 		}
@@ -1216,7 +1246,13 @@ static void DISPLAYRECTMENU_MainFreeze_MenuPtrOptions(struct RectMenu *menu, GAM
 		}
 	}
 
-	DecalFont_DrawLine(sdata->lngStrings[LNG_OPTIONS_TITLE], 256, 26 + (menuRowsNegativePadding / 2), FONT_BIG, (JUSTIFY_CENTER | ORANGE));
+	char *title = sdata->lngStrings[LNG_OPTIONS_TITLE];
+#ifdef CTR_AP
+	const int optionsSound = MM_ConfigIsChild(menu);
+	if (optionsSound)
+		title = "Sound";
+#endif
+	DecalFont_DrawLine(title, 256, 26 + (menuRowsNegativePadding / 2), FONT_BIG, (JUSTIFY_CENTER | ORANGE));
 
 	volumeSliderWidth = 380 - (30 + volumeSliderTriangleLeftMargin);
 
@@ -1355,6 +1391,21 @@ static void DISPLAYRECTMENU_MainFreeze_MenuPtrOptions(struct RectMenu *menu, GAM
 
 	DecalFont_DrawLine(sdata->lngStrings[LNG_OPTIONS_EXIT], 76, 140 - (menuRowsNegativePadding / 2), FONT_SMALL, ORANGE);
 
+#ifdef CTR_AP
+	// Opened as the shared Options page's Sound entry: a help line for the row.
+	if (optionsSound)
+	{
+		static const char *const helpKeys[] = {"sound_fx", "sound_music", "sound_voice", "sound_mode"};
+		const int selected = menu->rowSelected;
+		const char *key = selected >= 0 && selected < 4                 ? helpKeys[selected]
+		                  : selected == 8                                ? "sound_exit"
+		                  : selected < 4 + gamepad->numGamepads          ? "sound_vibrate"
+		                                                                 : "sound_analog";
+		const CtrOptionsHelp *help = CTR_OptionsHelpFor(key);
+		DecalFont_DrawLine((char *)help->first, 256, 155 - (menuRowsNegativePadding / 2), FONT_SMALL, JUSTIFY_CENTER | WHITE);
+	}
+#endif
+
 	cursor.x = 74;
 	cursor.y = data.Options_HighlightBar[menu->rowSelected].posY + (menuRowsNegativePadding / 2) + 20;
 	cursor.w = 364;
@@ -1374,6 +1425,10 @@ static void DISPLAYRECTMENU_MainFreeze_MenuPtrOptions(struct RectMenu *menu, GAM
 	menuBG.y = (menuRowsNegativePadding / 2) + 20;
 	menuBG.w = 400;
 	menuBG.h = 135 - menuRowsNegativePadding;
+#ifdef CTR_AP
+	if (optionsSound)
+		menuBG.h += 16;
+#endif
 
 	RECTMENU_DrawInnerRect(&menuBG, 4, ot);
 }
@@ -1404,11 +1459,23 @@ void MainFreeze_MenuPtrOptions(struct RectMenu *menu)
 		if (exitMenu || (sdata->AnyPlayerTap & (BTN_TRIANGLE | BTN_START | BTN_SQUARE_one)))
 		{
 			OtherFX_Play(1, 1);
-			OptionsMenu_TestSound(0, 0);
-			RECTMENU_ClearInput();
-			sdata->ptrDesiredMenu = MainFreeze_GetMenuPtr();
+		OptionsMenu_TestSound(0, 0);
+		RECTMENU_ClearInput();
+		const int fromOptions = MM_ConfigReturnFromChild(menu);
+		if (exitMenu || fromOptions)
+		{
+			// Back from shared Options saves the live audio settings, as does
+			// the retail Exit row. config.ini takes precedence over the card.
+			g_config.volFx    = howl_VolumeGet(0);
+			g_config.volMusic = howl_VolumeGet(1);
+			g_config.volVoice = howl_VolumeGet(2);
+			g_config.stereo   = howl_ModeGet();
+			NativeConfig_Save();
 		}
+		if (!fromOptions)
+			sdata->ptrDesiredMenu = MainFreeze_GetMenuPtr();
 	}
+}
 }
 
 void MainFreeze_MenuPtrQuit(struct RectMenu *menu)
@@ -1591,6 +1658,15 @@ void MainFreeze_MenuPtrDefault(struct RectMenu *menu)
 	// stringID 14: "OPTIONS"
 	if (signedStringID == optionsID)
 	{
+#ifdef CTR_AP
+		// The AP hub shares the title's Options page (Sound is one of its entries).
+		if (menu == &data.menuAdvHub && ctr_cfg_active())
+		{
+			MainFreeze_SafeAdvDestroy();
+			MM_ConfigOpen(menu);
+			return;
+		}
+#endif
 		// Set Menu to Options
 		GAME_DESIRED_MENU = &data.menuRacingWheelConfig;
 
@@ -1637,14 +1713,16 @@ void MainFreeze_MenuPtrDefault(struct RectMenu *menu)
 	// A3-16: TRAVEL opens the hub selector, a menu of its own in the pause
 	// menu's place (the QUIT row's pattern). The trip itself starts only when
 	// a hub row is confirmed there.
+	// In-race Kart Setup (2026-11-18): the page opens inside this same pause,
+	// as the TRACKER row's does, so the race stays paused and Back lands here.
+	if (stringID == AP_LNG_KART_SETUP)
+	{
+		AP_KartSetupRequestOpen();
+		return;
+	}
 	if (stringID == AP_LNG_TRAVEL)
 	{
 		AP_FastTravelShowMenu();
-		return;
-	}
-	if (stringID == AP_LNG_AI_DIFFICULTY)
-	{
-		MainFreeze_ShowAiDifficulty();
 		return;
 	}
 #endif
@@ -1950,25 +2028,50 @@ void MainFreeze_MenuPtrDefault(struct RectMenu *menu)
 }
 
 #ifdef CTR_AP
-static void MainFreeze_SetRaceChatRow(struct RectMenu *menu, struct MenuRow *retail,
-                                     struct MenuRow *withChat, int count)
+// The ARCHIPELAGO CHAT row ends a race pause menu while connected. It goes on
+// top of whatever MainFreeze_APKartSetupRows chose: appended in place to the
+// AP table (which has a spare slot and is rebuilt every pass), or to a copy of
+// the retail table when there is no Kart Setup row.
+static struct RectMenu *MainFreeze_AddRaceChatRow(struct RectMenu *menu, struct MenuRow *retail, struct MenuRow *chatRows)
 {
-	if (ap_net_is_connected())
+	struct MenuRow *rows = menu->rows;
+	int count = 0;
+
+	while (rows[count].stringIndex != -1)
+		count++;
+
+	if (!ap_net_is_connected())
 	{
-		memcpy(withChat, retail, count * sizeof(*retail));
-		withChat[0].rowOnPressUp = (char)count;
-		withChat[count - 1].rowOnPressDown = (char)count;
-		withChat[count] = (struct MenuRow){AP_LNG_CHAT, count - 1, 0, count, count};
-		withChat[count + 1] = (struct MenuRow){.stringIndex = -1};
-		menu->rows = withChat;
+		if (rows == chatRows)
+		{
+			if (menu->rowSelected >= count - 1)
+				menu->rowSelected = 0;
+			menu->rows = retail;
+		}
+		return menu;
 	}
-	else
+
+	if (rows == chatRows && count > 0 && rows[count - 1].stringIndex == AP_LNG_CHAT)
+		return menu;
+	if (rows == retail)
 	{
-		if (menu->rowSelected >= count)
-			menu->rowSelected = 0;
-		menu->rows = retail;
+		memcpy(chatRows, retail, (count + 1) * sizeof(*retail));
+		rows = chatRows;
+		menu->rows = chatRows;
 	}
+	rows[0].rowOnPressUp = (char)count;
+	rows[count - 1].rowOnPressDown = (char)count;
+	rows[count] = (struct MenuRow){AP_LNG_CHAT, count - 1, 0, count, count};
+	rows[count + 1] = (struct MenuRow){.stringIndex = -1};
+	return menu;
 }
+
+#define MAINFREEZE_RACE_ROWS(menu, retail, ksRows)                                    \
+	do                                                                                \
+	{                                                                                 \
+		static struct MenuRow chatRows_[AP_KS_RETAIL_MAX + 2];                        \
+		return MainFreeze_AddRaceChatRow(MainFreeze_APKartSetupRows(menu, retail, ksRows), retail, chatRows_); \
+	} while (0)
 #endif
 
 struct RectMenu *MainFreeze_GetMenuPtr(void)
@@ -2017,15 +2120,23 @@ struct RectMenu *MainFreeze_GetMenuPtr(void)
 		{
 			static signed char retailKinds[AP_PAUSEROW_KINDS], apKinds[AP_PAUSEROW_KINDS];
 			static int apCount;
-			static struct MenuRow apRowsAdvHub[AP_PAUSEROW_KINDS + 1];
+			// Starts out holding a valid row set: a checkpoint restored into a
+			// fresh process brings menu->rows back pointing here.
+			static struct MenuRow apRowsAdvHub[AP_PAUSEROW_KINDS + 1] = {
+			    {LNG_RESUME, 2, 1, 0, 0},
+			    {LNG_OPTIONS, 0, 2, 1, 1},
+			    {LNG_QUIT, 1, 0, 2, 2},
+			    {-1, 0, 0, 0, 0},
+			};
 			signed char kinds[AP_PAUSEROW_KINDS];
+			int apHub = ctr_cfg_active();
 			int character = AP_CharSwap_PauseRowLive(), tracker = AP_TrackerAvailable();
 			int travel = AP_FastTravelAvailable();
-			int retailCount = AP_PauseRow_Build(0, 0, 0, 0, retailKinds);
-			int count = AP_PauseRow_Build(character, tracker, travel, ap_net_is_connected(), kinds);
+			int retailCount = AP_PauseRow_Build(0, 0, 0, 0, 0, retailKinds);
+			int count = AP_PauseRow_Build(apHub, character, tracker, travel, ap_net_is_connected(), kinds);
 			int onAp = data.menuAdvHub.rows == &apRowsAdvHub[0];
 
-			if (count != retailCount)
+			if (apHub || character)
 			{
 				int r;
 				s16 row = data.menuAdvHub.rowSelected;
@@ -2038,7 +2149,6 @@ struct RectMenu *MainFreeze_GetMenuPtr(void)
 					             : kinds[r] == AP_PAUSEROW_TRACKER   ? AP_LNG_TRACKER
 					             : kinds[r] == AP_PAUSEROW_CHAT      ? AP_LNG_CHAT
 					             : kinds[r] == AP_PAUSEROW_TRAVEL    ? AP_LNG_TRAVEL
-					             : kinds[r] == AP_PAUSEROW_DIFFICULTY ? AP_LNG_AI_DIFFICULTY
 					             : kinds[r] == AP_PAUSEROW_HINTS     ? (s16)hintString
 					             : kinds[r] == AP_PAUSEROW_QUIT      ? LNG_QUIT
 					                                                 : LNG_OPTIONS;
@@ -2058,7 +2168,7 @@ struct RectMenu *MainFreeze_GetMenuPtr(void)
 
 			if (onAp)
 			{
-				// Back to the retail row set: no seed, or no AP row to show.
+				// A hub without an active seed uses the retail row set.
 				data.menuAdvHub.rowSelected =
 				    (s16)AP_PauseRow_Carry(apKinds, apCount, data.menuAdvHub.rowSelected, retailKinds, retailCount);
 				data.menuAdvHub.rows = &data.rowsAdvHub[0];
@@ -2079,17 +2189,13 @@ struct RectMenu *MainFreeze_GetMenuPtr(void)
 		if ((gameMode & ADVENTURE_CUP) != 0)
 		{
 #ifdef CTR_AP
-			static struct MenuRow cupRows[sizeof data.rowsAdvCup / sizeof data.rowsAdvCup[0] + 1];
-			MainFreeze_SetRaceChatRow(&data.menuAdvCup, data.rowsAdvCup, cupRows,
-			                         sizeof data.rowsAdvCup / sizeof data.rowsAdvCup[0] - 1);
+			MAINFREEZE_RACE_ROWS(&data.menuAdvCup, &data.rowsAdvCup[0], ap_ksRowsAdvCup);
 #endif
 			return &data.menuAdvCup;
 		}
 
 #ifdef CTR_AP
-		static struct MenuRow raceRows[sizeof data.rowsAdvRace / sizeof data.rowsAdvRace[0] + 1];
-		MainFreeze_SetRaceChatRow(&data.menuAdvRace, data.rowsAdvRace, raceRows,
-		                         sizeof data.rowsAdvRace / sizeof data.rowsAdvRace[0] - 1);
+		MAINFREEZE_RACE_ROWS(&data.menuAdvRace, &data.rowsAdvRace[0], ap_ksRowsAdvRace);
 #endif
 		return &data.menuAdvRace;
 	}
@@ -2101,6 +2207,11 @@ struct RectMenu *MainFreeze_GetMenuPtr(void)
 
 	if ((gGT->gameMode2 & CUP_ANY_KIND) != 0)
 	{
+#ifdef CTR_AP
+		// A Relic Race without ADVENTURE_MODE still drives the room's stats
+		// (ap_race_stats_logic.h); real Arcade never carries the row.
+		MAINFREEZE_RACE_ROWS(&data.menuArcadeCup, &data.rowsArcadeCup[0], ap_ksRowsArcadeCup);
+#endif
 		return &data.menuArcadeCup;
 	}
 
@@ -2122,8 +2233,52 @@ struct RectMenu *MainFreeze_GetMenuPtr(void)
 	}
 #endif
 
+#ifdef CTR_AP
+	MAINFREEZE_RACE_ROWS(&data.menuArcadeRace, &data.rowsArcadeRace[0], ap_ksRowsArcadeRace);
+#endif
 	return &data.menuArcadeRace;
 }
+
+#ifdef CTR_AP
+// Whether the highlighted row of `m` is KART SETUP.
+static int MainFreeze_APKartSetupHighlighted(const struct RectMenu *m)
+{
+	int r;
+	if (m->rows == NULL || m->rowSelected < 0)
+		return 0;
+	// Bounded by the table's terminator: a restored row index may be junk
+	// until MainFreeze_APKartSetupRows clamps it.
+	for (r = 0; r <= m->rowSelected; r++)
+		if (m->rows[r].stringIndex == -1)
+			return 0;
+	return m->rows[m->rowSelected].stringIndex == AP_LNG_KART_SETUP;
+}
+
+// In-race Kart Setup: called every menu pass by AP_KartSetupMenuFrame so a
+// connection change while paused adds or removes the row on the menu that is
+// already on screen. Only ever touches a race pause menu, and only the one
+// this mode would pause into, so the hub, Quit, Options and every other menu
+// are left alone.
+//
+// Returns 1 when this pass removed the KART SETUP row while it was the
+// highlighted row (the highlight then sits on RESUME), 0 otherwise. The caller
+// swallows that frame's press: it was aimed at KART SETUP, and must not
+// confirm RESUME instead.
+int MainFreeze_APKartSetupSync(void)
+{
+	struct RectMenu *m = sdata->ptrActiveMenu;
+	int onKartSetup;
+	if (m == NULL || sdata->ptrDesiredMenu != NULL || m->funcPtr != MainFreeze_MenuPtrDefault)
+		return 0;
+	if (m != &data.menuAdvRace && m != &data.menuAdvCup && m != &data.menuArcadeRace && m != &data.menuArcadeCup)
+		return 0;
+	if ((sdata->gGT->gameMode1 & ADVENTURE_ARENA) != 0)
+		return 0;
+	onKartSetup = MainFreeze_APKartSetupHighlighted(m);
+	(void)MainFreeze_GetMenuPtr();
+	return onKartSetup && !MainFreeze_APKartSetupHighlighted(m);
+}
+#endif
 
 void MainFreeze_IfPressStart(void)
 {

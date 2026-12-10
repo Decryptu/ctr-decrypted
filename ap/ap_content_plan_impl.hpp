@@ -12,11 +12,19 @@
 #include "ap_content_plan.h"
 #include "ap_content_registry.hpp"
 #include "ap_named_blocks.h"
+#include "ap_content_object_rulings.hpp"
 #include "ap_box_spot_logic.h"
+#include "ap_placed_letters.h"
+#include "ap_box_seat_logic.h"
 #include "ap_arena_content.h"
 #include "ap_wumpa_shop.h"
+#include "../include/platform/native_tizi_madness.h"
+#include "../include/platform/native_cortex_asset_pins.h"
+#include "../include/platform/native_sha256.h"
 #include <array>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -24,10 +32,37 @@
 
 namespace content_plan {
 using J = nlohmann::json;
+static constexpr const char *kTrackFill = "track_fill_v1";
+struct FillIndexEntry {
+    const char *sha, *path, *fill_sha;
+    unsigned int laps;
+    const char *vrm;
+    bool relic, arcade;
+};
+static const FillIndexEntry *bundled_fill(const char *lev_sha, const char *vrm_sha, unsigned int laps) {
+    static constexpr FillIndexEntry index[] = {
+#include "ap_track_fill_index.inc"
+    };
+    if (!lev_sha || !vrm_sha) return nullptr;
+    for (const auto &row : index)
+        if (laps == row.laps && std::strcmp(lev_sha, row.sha) == 0 &&
+            std::strcmp(vrm_sha, row.vrm) == 0) return &row;
+    return nullptr;
+}
 struct State {
     bool parsed = false, bound = false;
+    uint64_t room_identity = 0;
     std::array<ctr_content_pad, 27> pads{};
     std::array<ctr_content_package, AP_CONTENT_MAX_PACKAGES> packages{};
+    std::array<std::vector<ctr_content_fill_crate>, AP_CONTENT_MAX_PACKAGES> fill_crates{};
+    std::array<std::vector<ctr_content_fill_weapon>, AP_CONTENT_MAX_PACKAGES> fill_weapons{};
+    // WF1b: the lowest rank among the filled weapon crates no AP box takes
+    // over, per track id of a LEV measured without crates (apworld
+    // content_global_checks.crate_rank). A track missing here needs rank 0.
+    std::map<std::string, int> fill_crate_rank;
+    // The same without any seat: a boss race on a custom garage venue stands
+    // no AP box (ap_boxes.c), so every filled crate is free there.
+    std::map<std::string, int> fill_crate_rank_unseated;
     // Each package's descriptor as the room sent it (#89: solo keeps it once
     // the files are verified, for its custom-track step).
     std::array<std::string, AP_CONTENT_MAX_PACKAGES> package_json{};
@@ -43,6 +78,7 @@ struct State {
     ctr_content_capability capability{};
     std::map<int64_t, int> boosts, starts;
     std::set<int64_t> checks;
+    std::map<int, std::vector<int64_t>> tracker_locations;
     std::map<std::string, ctr_content_sanity> sanity;
     std::map<int, std::array<std::set<int64_t>, 3>> sanity_pads;
     std::array<std::string, 6> sanity_boss_tracks;
@@ -54,11 +90,32 @@ struct State {
     std::set<int64_t> stat_checks;
     // Hand-placed box spots (A3-14): `item_boxes.spot_sets` by track id, and
     // each spot box's number and position by location code (`spot`).
-    struct SpotSet { int pool = 0; std::vector<int> picked; std::string lev_sha256; bool used = false; };
+    // `capped` (WF1): fallback seats on filled weapon crates pick at most 15.
+    struct SpotSet {
+        int pool = 0;
+        std::vector<int> picked;
+        std::string lev_sha256, file_sha256;
+        bool used = false, capped = false;
+    };
     std::map<std::string, SpotSet> spot_sets;
-    struct CrateExclusions { std::string lev; std::vector<int> ordinals; std::vector<std::array<short, 3>> positions; bool used = false; };
+    std::map<std::string, std::vector<int>> seat_spot_sets;
+    struct CrateExclusions {
+        std::string lev;
+        std::vector<int> ordinals;
+        std::vector<std::array<short, 3>> positions;
+        bool carried = false, used = false;
+    };
     std::map<std::string, CrateExclusions> crate_exclusions;
-    struct BoxSpot { int number = 0; bool seen = false; short x = 0, y = 0, z = 0, rot_y = 0; };
+    std::map<std::string, J> track_ruling_sources;
+    int track_ruling_version = 0;
+    bool track_pickup_limits = false;
+    bool pre_sunset_finish_ruling = false;
+    struct BoxSpot {
+        int number = 0;
+        bool seen = false, toasty_ledge = false, boost_with_mask = false;
+        const J *reviewed = nullptr;
+        short x = 0, y = 0, z = 0, rot_y = 0;
+    };
     std::map<int64_t, BoxSpot> box_spots;
     // Boss garages (#133 PR 6): the `bosses` record and the venues its
     // encounters race (engine LevelIDs; the Final Challenge on Cortex Vortex
@@ -167,11 +224,234 @@ static bool lower_uuid(const std::string &s) {
     }
     return true;
 }
-static void package_record(const J &pkg, ctr_content_package &target) {
+// One LEV then VRM pin pair: same roles, formats, versions and size limits for
+// `files` and `relic_files`. Collects the pair's hashes for the evidence check.
+static void pin_pair(const J &files, std::set<std::string> &hashes, uint32_t &lev_bytes, uint32_t &vrm_bytes, const char *shape_error) {
+    need(files.is_array() && files.size() == 2, shape_error);
+    static const char *roles[2] = {"lev", "vrm"};
+    static const int limits[2] = {16 * 1024 * 1024, 4 * 1024 * 1024};
+    for (int i = 0; i < 2; ++i) {
+        const J &file = files[i];
+        fields(file, {"role", "sha256", "bytes", "format", "format_version"});
+        need(file["role"] == roles[i] && file["format"] == std::string("ctr-") + roles[i] &&
+             file["format_version"].is_number_integer() && file["format_version"] == 1, "package file pin role, format or version mismatch");
+        need(file["sha256"].is_string() && lower_hex(file["sha256"].get<std::string>(), 64), "package file hash is not 64 lowercase hex characters");
+        hashes.insert(file["sha256"].get<std::string>());
+        const int size = number(file["bytes"], 1, limits[i]);
+        (i ? vrm_bytes : lev_bytes) = (uint32_t)size;
+    }
+}
+static void fill_position(const J &pos, int16_t (&xyz)[3]) {
+    need(pos.is_array() && pos.size() == 3, "track fill requires three position axes");
+    for (int axis = 0; axis < 3; ++axis)
+        xyz[axis] = (int16_t)number(pos[axis], -32768, 32767);
+}
+
+// The apworld's TRACK_KEY: lowercase words joined by single hyphens, at most 64.
+static bool authored_fill_source(const std::string &value) {
+    if (value.empty() || value.size() > 64 || value.front() == '-' || value.back() == '-') return false;
+    for (size_t i = 0; i < value.size(); ++i) {
+        const char c = value[i];
+        if (c == '-') {
+            if (value[i - 1] == '-') return false;
+        } else if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void fill_record(const J &fill, const J &lev, const J &vrm, int laps, const int (&targets)[3],
+                        std::vector<ctr_content_fill_crate> &out, std::vector<ctr_content_fill_weapon> &weapons_out,
+                        ctr_content_package &package) {
+    const bool authored = fill.is_object() && fill.contains("donors") && fill.at("donors") == J::array();
+    const bool pinned_vrm = fill.contains("vrm_sha256");
+    J shape = fill;
+    if (authored)
+        need(shape.erase("source") == 1, "unsupported or incomplete record fields");
+    if (pinned_vrm) shape.erase("vrm_sha256");
+    fields(shape, {"schema", "lev_sha256", "generator", "donors", "families",
+                   "counts", "relic_targets", "fill_sha256"});
+    number(fill.at("schema"), 1, 1);
+    need(fill.at("lev_sha256") == lev, "track fill LEV hash differs from the package pin");
+    if (pinned_vrm) {
+        const auto &pin = fill.at("vrm_sha256");
+        need(pin.is_string() && lower_hex(pin.get<std::string>(), 64) && pin == vrm,
+             "track fill VRM hash differs from the package pin");
+    }
+    const auto &generator = fill.at("generator");
+    fields(generator, {"name", "version"});
+    need(generator.at("name") == "ctr-track-fill", "unsupported track fill generator");
+    number(generator.at("version"), 1, 1);
+    const auto &donors = fill.at("donors");
+    if (authored) {
+        const auto &source = fill.at("source");
+        fields(source, {"kind", "provenance"});
+        const auto &provenance = source.at("provenance");
+        need(source.at("kind") == "authored" && provenance.is_string() &&
+             authored_fill_source(provenance.get_ref<const std::string &>()), "invalid authored track fill source");
+    } else {
+        need(donors.is_array() && !donors.empty() && donors.size() <= 2, "track fill donor count");
+    }
+    std::set<std::string> seen{lev.get<std::string>()};
+    bool has_ruled_donor = false;
+    for (const auto &donor : donors) {
+        fields(donor, {"lev_sha256", "road_sha256", "kind", "overlap"});
+        const auto &sha = donor.at("lev_sha256");
+        const auto &road = donor.at("road_sha256");
+        need(sha.is_string() && lower_hex(sha.get<std::string>(), 64) &&
+             road.is_string() && lower_hex(road.get<std::string>(), 64) &&
+             seen.insert(sha.get<std::string>()).second, "invalid track fill donor identity");
+        const int overlap = number(donor.at("overlap"), 1, 100000);
+        const auto &kind = donor.at("kind");
+        if (kind == "ruled" && overlap < 95000)
+            has_ruled_donor = true;
+        else
+            need((kind == "similar>=0.95" && overlap >= 95000) ||
+                 (kind == "identical" && overlap == 100000),
+                 "invalid track fill donor kind or overlap");
+    }
+
+    const auto &families = fill.at("families");
+    const auto &counts = fill.at("counts");
+    fields(families, {"time_crates", "letters", "fruit_crates", "loose_fruit", "weapon_crates", "grid"});
+    fields(counts, {"time_crates", "letters", "fruit_crates", "loose_fruit", "weapon_crates", "grid"});
+    const auto &letters = families.at("letters");
+    need(letters.is_object(), "track fill letter set");
+    package.fill_letter_count = letters.empty() ? 0 : 3;
+    number(counts.at("letters"), package.fill_letter_count, package.fill_letter_count);
+    if (!letters.empty()) {
+        need(pinned_vrm, "filled letters require a pinned LEV and VRM pair");
+        fields(letters, {"C", "T", "R"});
+        const char *glyphs[] = {"C", "T", "R"};
+        std::set<std::array<int16_t, 3>> positions;
+        for (int i = 0; i < 3; ++i) {
+            const auto &letter = letters.at(glyphs[i]);
+            fields(letter, {"pos", "rot_y"});
+            auto &anchor = package.fill_letters[i];
+            int16_t pos[3];
+            fill_position(letter.at("pos"), pos);
+            std::copy(pos, pos + 3, anchor);
+            anchor[3] = (int16_t)number(letter.at("rot_y"), -32768, 32767);
+            need(positions.insert({anchor[0], anchor[1], anchor[2]}).second,
+                 "track fill letters repeat a position");
+        }
+    }
+    need(families.at("loose_fruit") == J::array(), "unsupported track fill loose fruit");
+    number(counts.at("loose_fruit"), 0, 0);
+    const auto &fruit = families.at("fruit_crates");
+    need(fruit.is_array() && fruit.size() <= AP_CONTENT_MAX_FILL_FRUIT, "track fill Wumpa crate count");
+    package.fill_fruit_count = (int)fruit.size();
+    number(counts.at("fruit_crates"), package.fill_fruit_count, package.fill_fruit_count);
+    std::set<std::array<int16_t, 3>> fruit_positions;
+    for (int i = 0; i < package.fill_fruit_count; ++i) {
+        const auto &crate = fruit.at(i);
+        auto &item = package.fill_fruit[i];
+        fields(crate, {"pos", "rot"});
+        fill_position(crate.at("pos"), item.pos);
+        fill_position(crate.at("rot"), item.rot);
+        need(fruit_positions.insert({item.pos[0], item.pos[1], item.pos[2]}).second,
+             "track fill Wumpa crates repeat a position");
+    }
+    const auto &grid = families.at("grid");
+    need(grid.is_null() || (grid.is_array() && grid.size() == 8), "track fill grid shape");
+    const int grid_size = grid.is_null() ? 0 : 8;
+    number(counts.at("grid"), grid_size, grid_size);
+    if (grid.is_array()) {
+        for (const auto &spawn : grid) {
+            fields(spawn, {"pos", "rot_y"});
+            int16_t xyz[3];
+            fill_position(spawn.at("pos"), xyz);
+            number(spawn.at("rot_y"), -32768, 32767);
+        }
+    }
+    // WF1: weapon crates copied at their exact position and angle, each with
+    // its rank; native finds a spawned crate by position, so none repeat.
+    const auto &weapons = families.at("weapon_crates");
+    need(weapons.is_array() && weapons.size() <= AP_CONTENT_MAX_FILL_WEAPONS, "track fill weapon crate count");
+    number(counts.at("weapon_crates"), (int)weapons.size(), (int)weapons.size());
+    std::set<std::array<int16_t, 3>> weapon_positions;
+    weapons_out.reserve(weapons.size());
+    for (const auto &crate : weapons) {
+        fields(crate, {"pos", "rot", "rank", "rank_source"});
+        ctr_content_fill_weapon item{};
+        fill_position(crate.at("pos"), item.pos);
+        fill_position(crate.at("rot"), item.rot);
+        item.rank = (uint8_t)number(crate.at("rank"), 0, 2);
+        const auto &source = crate.at("rank_source");
+        need((source == "donor_ruling" || source == "start_ground" || source == "default_usf") &&
+             (source != "start_ground" || item.rank == 0) && (source != "default_usf" || item.rank == 2),
+             "invalid track fill weapon crate rank");
+        need(!authored || source != "donor_ruling",
+             "an authored track fill requires weapon crates ranked on the target alone");
+        need(weapon_positions.insert({item.pos[0], item.pos[1], item.pos[2]}).second,
+             "track fill weapon crates repeat a position");
+        weapons_out.push_back(item);
+    }
+    const auto &crates = families.at("time_crates");
+    need(crates.is_array() && crates.size() <= AP_CONTENT_MAX_FILL_CRATES &&
+         (!crates.empty() || !weapons.empty() || !letters.empty() || !fruit.empty()),
+         "track fill time crate count");
+    need(!has_ruled_donor || (donors.size() == 1 && crates.empty() && letters.empty() && fruit.empty() && grid.is_null()),
+         "a ruled weak donor requires a weapon-only fill");
+    need(!authored || (crates.empty() && letters.empty() && grid.is_null()),
+         "an authored track fill requires weapon crates ranked on the target alone or Wumpa crate placements");
+    const int count = (int)crates.size();
+    number(counts.at("time_crates"), count, count);
+    out.reserve(count);
+    for (const auto &crate : crates) {
+        ctr_content_fill_crate item{};
+        if (crate.contains("rot")) {
+            fields(crate, {"pos", "type", "rot"});
+            fill_position(crate.at("rot"), item.rot);
+        } else {
+            fields(crate, {"pos", "type"});
+        }
+        fill_position(crate.at("pos"), item.pos);
+        item.type = (uint8_t)number(crate.at("type"), 1, 3);
+        out.push_back(item);
+    }
+    const auto &times = fill.at("relic_targets");
+    if (crates.empty()) {
+        need(times.is_null(), "track fill relic targets need time crates");
+    } else {
+        fields(times, {"sapphire", "gold", "platinum", "source", "laps"});
+        need(times.at("source") == "saphi" || times.at("source") == "author", "invalid track fill relic target source");
+        need(number(times.at("laps"), 1, 7) == laps, "track fill relic target laps differ from the package");
+        const char *tiers[] = {"sapphire", "gold", "platinum"};
+        for (int i = 0; i < 3; ++i)
+            number(times.at(tiers[i]), targets[i], targets[i]);
+    }
+
+    const auto &pin = fill.at("fill_sha256");
+    need(pin.is_string() && lower_hex(pin.get<std::string>(), 64), "invalid track fill SHA-256");
+    J data = fill;
+    data.erase("fill_sha256");
+    const std::string canonical = data.dump();
+    NativeSha256Ctx ctx;
+    unsigned char digest[NATIVE_SHA256_DIGEST_BYTES];
+    char hex[NATIVE_SHA256_HEX_BYTES];
+    NativeSha256_Init(&ctx);
+    NativeSha256_Update(&ctx, canonical.data(), canonical.size());
+    NativeSha256_Final(&ctx, digest);
+    NativeSha256_ToHex(digest, hex);
+    need(NativeSha256_HexEquals(pin.get_ref<const std::string &>().c_str(), hex), "track fill SHA-256 mismatch");
+}
+
+static void package_record(const J &pkg, ctr_content_package &target,
+                           std::vector<ctr_content_fill_crate> &crates,
+                           std::vector<ctr_content_fill_weapon> &weapons) {
     need(pkg.is_object(), "package record is not an object");
     J base = pkg;
     const bool targets = base.contains("relic_targets");
     if (targets) base.erase("relic_targets");
+    const bool relic_files = base.contains("relic_files");
+    if (relic_files) base.erase("relic_files");
+    const bool has_fill = base.erase("fill") != 0;
+    if (base.contains("relic_revision")) {
+        need(relic_files, "relic_revision is only allowed together with relic_files");
+        base.erase("relic_revision");
+    }
     // `locator` (xdelta importer) is optional and informational: which patch
     // and BIGFILE slot an imported track comes from.
     target.locator_index = -1;
@@ -272,20 +552,47 @@ static void package_record(const J &pkg, ctr_content_package &target) {
         need(target.relic_targets[0] > target.relic_targets[1] && target.relic_targets[1] > target.relic_targets[2],
              "relic targets must get strictly faster from sapphire to platinum");
     }
-    const J &files = pkg["files"];
-    need(files.is_array() && files.size() == 2, "package must pin exactly the LEV then the VRM");
-    static const char *roles[2] = {"lev", "vrm"};
-    static const int limits[2] = {16 * 1024 * 1024, 4 * 1024 * 1024};
     std::set<std::string> hashes;
-    for (int i = 0; i < 2; ++i) {
-        const J &file = files[i];
-        fields(file, {"role", "sha256", "bytes", "format", "format_version"});
-        need(file["role"] == roles[i] && file["format"] == std::string("ctr-") + roles[i] &&
-             file["format_version"].is_number_integer() && file["format_version"] == 1, "package file pin role, format or version mismatch");
-        need(file["sha256"].is_string() && lower_hex(file["sha256"].get<std::string>(), 64), "package file hash is not 64 lowercase hex characters");
-        hashes.insert(file["sha256"].get<std::string>());
-        const int size = number(file["bytes"], 1, limits[i]);
-        (i ? target.vrm_bytes : target.lev_bytes) = (uint32_t)size;
+    pin_pair(pkg["files"], hashes, target.lev_bytes, target.vrm_bytes, "package must pin exactly the LEV then the VRM");
+    const J &files = pkg["files"];
+    if (has_fill) {
+        fill_record(pkg.at("fill"), files[0].at("sha256"), files[1].at("sha256"),
+                    target.laps, target.relic_targets, crates, weapons, target);
+        need(crates.empty() || (relic && (target.capabilities & AP_CONTENT_CAP_TIME_TRIAL) && !relic_files),
+             "track fill requires Relic Race on the main LEV and VRM pair");
+        // The package keeps the measured count; weapon crates fill only a
+        // LEV measured without any (WF1).
+        need(weapons.empty() || (target.weapon_crates == 0 && !relic_files),
+             "weapon crates fill only a LEV measured without weapon crates");
+        need(!target.fill_letter_count || (!relic_files && (target.capabilities & AP_CONTENT_CAP_ARCADE) &&
+                                          !(target.capabilities & AP_CONTENT_CAP_CTR_TOKENS)),
+             "letters fill only an arcade LEV without CTR letters");
+        need(!target.fill_fruit_count || (target.fruit_crates == 0 && !relic_files),
+             "Wumpa crates fill only a LEV measured without Wumpa crates");
+        target.fill_crate_count = (int)crates.size();
+        target.fill_crates = crates.data();
+        target.fill_weapon_count = (int)weapons.size();
+        target.fill_weapons = weapons.data();
+    }
+    // `relic_files` (merged mode builds): a second LEV then VRM pair served
+    // only for a Relic Race, when one build carries the crate modes and a
+    // sibling build carries the time-trial lap graph. Identity stays on `files`.
+    target.has_relic_files = relic_files;
+    target.relic_revision[0] = 0;
+    if (relic_files) {
+        need(relic, "relic_files requires the relic capability");
+        need(targets, "relic_files requires relic_targets");
+        const J &rf = pkg["relic_files"];
+        std::set<std::string> relic_hashes;
+        pin_pair(rf, relic_hashes, target.relic_lev_bytes, target.relic_vrm_bytes, "relic_files must pin exactly the LEV then the VRM");
+        need(!(rf[0]["sha256"] == files[0]["sha256"] && rf[1]["sha256"] == files[1]["sha256"]),
+             "relic_files is the same pair as files");
+        hashes.insert(relic_hashes.begin(), relic_hashes.end());
+        copy(target.relic_lev_sha256, rf[0]["sha256"]); copy(target.relic_vrm_sha256, rf[1]["sha256"]);
+        if (pkg.contains("relic_revision")) {
+            need(pkg["relic_revision"].is_string() && revision_text(pkg["relic_revision"].get<std::string>()), "package revision has unsupported characters");
+            copy(target.relic_revision, pkg["relic_revision"]);
+        }
     }
     const J &evidence = pkg["evidence"];
     need(evidence.is_array() && evidence.size() <= 16, "package evidence array bounds");
@@ -330,6 +637,7 @@ static const std::map<std::string, NamedBlock> &named_block_table(const J &regis
     need(!table.empty(), "compiled named-block table is malformed");
     return table;
 }
+
 // The five surface items (35010021..25) and the three relic items, Sapphire,
 // Gold and Platinum (one generator row 2).
 static const int64_t kSurfaceFirst = 35010021, kSurfaceLast = 35010025;
@@ -340,7 +648,6 @@ static const int64_t kRelicItems[3] = {35010001, 35010002, 35010003};
 static const char *const rung_keys[5] = {"held_1st", "held_3rd", "held_5th", "finish_podium", "finish_any"};
 static const char *const rung_suffixes[5] = {"Held 1st", "Held 3rd", "Held 5th", "Finish on Podium", "Finish (Any Position)"};
 static const char *const letter_keys[3] = {"letter_c", "letter_t", "letter_r"};
-static const char *const letter_suffixes[3] = {"Letter C", "Letter T", "Letter R"};
 // `podium_rungs` is any nonempty set of rungs, with no parent switches.
 static bool rung_set_ok(int mask) {
     return mask != 0;
@@ -427,7 +734,35 @@ static bool racer_excluded(const State &out, int character) {
 // both modes 0 to 2 and not both off, Blue Fire only with boost, difficulty and
 // knowledge 0 to 2.
 static void capability_settings(const J &t, State &out) {
-    fields(t, {"boost_mode", "boost_blue_fire", "stats_mode", "logic_difficulty", "shortcut_knowledge"});
+    J shape = t;
+    shape.erase("finish_floors");
+    shape.erase("finish_free");
+    fields(shape, {"boost_mode", "boost_blue_fire", "stats_mode", "logic_difficulty", "shortcut_knowledge"});
+    if (t.contains("finish_floors")) {
+        // Reviewed finish floors (Royal Raceway 1.0.0): a sorted, unique, nonempty list of track ids.
+        const auto &ids = t["finish_floors"];
+        need(ids.is_array() && !ids.empty() && ids.size() <= AP_CONTENT_MAX_PACKAGES, "finish_floors needs track ids");
+        std::string previous;
+        for (const auto &id : ids) {
+            need(id.is_string() && (previous.empty() || id.get<std::string>() > previous), "finish_floors needs sorted unique track ids");
+            previous = id.get<std::string>();
+        }
+        need(number(t["boost_mode"], 0, 2) != 0, "finish_floors needs Progressive Boost");
+    }
+    if (t.contains("finish_free")) {
+        // Reviewed free finishes (Green Hill Raceway 2.0.0): a sorted, unique, nonempty list of track ids.
+        const auto &ids = t["finish_free"];
+        need(ids.is_array() && !ids.empty() && ids.size() <= AP_CONTENT_MAX_PACKAGES, "finish_free needs track ids");
+        std::string previous;
+        for (const auto &id : ids) {
+            need(id.is_string() && (previous.empty() || id.get<std::string>() > previous), "finish_free needs sorted unique track ids");
+            previous = id.get<std::string>();
+        }
+        need(number(t["boost_mode"], 0, 2) != 0, "finish_free needs Progressive Boost");
+        if (t.contains("finish_floors"))
+            for (const auto &id : ids) for (const auto &other : t["finish_floors"])
+                need(id != other, "finish_free and finish_floors name the same track");
+    }
     auto &c = out.capability;
     c.present = 1;
     c.boost_mode = number(t["boost_mode"], 0, 2);
@@ -465,8 +800,17 @@ static std::map<int64_t, int> capability_rows(const ctr_content_capability &c) {
 // numbers are eligible only the apworld knows, so the client checks the shape
 // (ap_box_spot_logic.h) and that each named track exists with a box identity.
 static void item_box_settings(const J &t, State &out) {
-    need(t.is_object() && t.contains("shortcut_knowledge") && t.size() == 1u + t.count("spot_sets") + t.count("crate_exclusions") + t.count("box_count"),
+    need(t.is_object() && t.contains("shortcut_knowledge") &&
+         t.size() == 1u + t.count("spot_sets") + t.count("seat_spots") +
+                     t.count("crate_exclusions") + t.count("box_count") + t.count("pickup_rules"),
          "unsupported or incomplete record fields");
+    if (t.contains("pickup_rules")) {
+        const auto &ids = t["pickup_rules"];
+        need(ids.is_array() && !ids.empty() && ids.size() <= AP_CONTENT_MAX_PACKAGES, "pickup_rules needs track ids");
+        std::set<std::string> seen;
+        for (const auto &id : ids) need(id.is_string() && seen.insert(id.get<std::string>()).second,
+                                        "pickup_rules needs unique track ids");
+    }
     out.item_boxes.present = 1;
     out.item_boxes.box_count = t.contains("box_count") ? number(t["box_count"], 1, 50) : 15;
     need(!t.contains("box_count") || out.item_boxes.box_count != 15, "default box_count must be omitted");
@@ -487,12 +831,35 @@ static void item_box_settings(const J &t, State &out) {
                 int n = number(crate["ordinal"], 1, 65536);
                 need(n > previous, "excluded crate ordinals must be strictly increasing");
                 previous = n;
-                need(crate["pos"].is_array() && crate["pos"].size() == 3, "excluded crate needs three coordinates");
-                std::array<short, 3> pos;
-                for (int axis = 0; axis < 3; ++axis) pos[axis] = (short)number(crate["pos"][axis], -32768, 32767);
+                const bool carried = crate["pos"].is_null();
+                need(ex.ordinals.empty() || ex.carried == carried, "mixed exact and carried crate exclusions");
+                ex.carried = carried;
+                std::array<short, 3> pos{};
+                if (!carried) {
+                    need(crate["pos"].is_array() && crate["pos"].size() == 3, "excluded crate needs three coordinates");
+                    for (int axis = 0; axis < 3; ++axis) pos[axis] = (short)number(crate["pos"][axis], -32768, 32767);
+                }
                 ex.ordinals.push_back(n); ex.positions.push_back(pos);
             }
             need(out.crate_exclusions.emplace(set["track_id"].get<std::string>(), ex).second, "duplicate excluded track");
+        }
+    }
+    if (t.contains("seat_spots")) {
+        const auto &sets = t["seat_spots"];
+        need(sets.is_array() && !sets.empty() && sets.size() <= AP_CONTENT_MAX_PACKAGES,
+             "seat spots must be a nonempty list");
+        for (const auto &set : sets) {
+            fields(set, {"track_id", "picked"});
+            need(set["track_id"].is_string() && set["picked"].is_array() && !set["picked"].empty()
+                 && set["picked"].size() <= AP_NAMED_ITEM_BOX_SLOTS, "a seat spot set needs a track and picked numbers");
+            std::vector<int> picked;
+            for (const auto &value : set["picked"]) {
+                const int n = number(value, 1, AP_NAMED_ITEM_BOX_SLOTS);
+                need(picked.empty() || n > picked.back(), "seat spot numbers must be strictly increasing");
+                picked.push_back(n);
+            }
+            need(out.seat_spot_sets.emplace(set["track_id"].get<std::string>(), std::move(picked)).second,
+                 "duplicate fallback seat spot set");
         }
     }
     if (!t.contains("spot_sets")) return;
@@ -506,10 +873,17 @@ static void item_box_settings(const J &t, State &out) {
              "a box spot set names its track and spot file digest");
         State::SpotSet spots;
         spots.pool = number(set["pool"], 0, AP_BOX_SPOT_MAX_NUMBER);
+        spots.file_sha256 = set["file_sha256"].get<std::string>();
         need(set["picked"].is_array(), "box spot picks must be a list");
         for (const auto &n : set["picked"]) spots.picked.push_back(number(n, 1, AP_BOX_SPOT_MAX_NUMBER));
-        need(AP_BoxSpot_PickShapeCount(spots.pool, spots.picked.data(), (int)spots.picked.size(), out.item_boxes.box_count) != 0,
-             "box spot picks disagree with box_count or the pool");
+        const bool full = AP_BoxSpot_PickShapeCount(spots.pool, spots.picked.data(), (int)spots.picked.size(),
+                                                    out.item_boxes.box_count) != 0;
+        // WF1: spots that stand on filled weapon crates are fallback seats,
+        // at most 15; checked against the fill once the positions are read.
+        spots.capped = !full && out.item_boxes.box_count > AP_BOX_SPOT_PICK && spots.pool > AP_BOX_SPOT_PICK &&
+                       AP_BoxSpot_PickShapeCount(spots.pool, spots.picked.data(), (int)spots.picked.size(),
+                                                 AP_BOX_SPOT_PICK) != 0;
+        need(full || spots.capped, "box spot picks disagree with box_count or the pool");
         if (set.contains("lev_sha256")) {
             need(set["lev_sha256"].is_string() && lower_hex(set["lev_sha256"].get<std::string>(), 64), "a box spot LEV pin is a SHA-256");
             spots.lev_sha256 = set["lev_sha256"].get<std::string>();
@@ -519,6 +893,28 @@ static void item_box_settings(const J &t, State &out) {
 }
 // The seats a custom track's boxes take: min(crates, 15), spread over the
 // crate table (ap_box_seat_logic.h computes which).
+static void require_reviewed_fallback_exclusions(const J &catalog, const char *lev, const ctr_content_pad &pad)
+{
+    if (!catalog.contains(lev)) return;
+    std::vector<const J *> weapons;
+    bool has_new_exclusions = false;
+    for (const auto &rule : catalog.at(lev)) {
+        if (rule.value("family", std::string("weapon_crate")) != "weapon_crate") continue;
+        const int since = rule.value("sanity_since", 1);
+        if (since > 2) continue;
+        weapons.push_back(&rule);
+        has_new_exclusions = has_new_exclusions || since == 2;
+    }
+    if (!has_new_exclusions) return;
+    need((size_t)pad.box_excluded_count == weapons.size(), "missing reviewed fallback exclusions");
+    for (size_t i = 0; i < weapons.size(); ++i) {
+        const J &rule = *weapons[i];
+        need(rule.at("ordinal") == pad.box_excluded[i], "mismatched reviewed fallback exclusion ordinal");
+        for (int axis = 0; axis < 3; ++axis)
+            need(rule.at("pos")[axis] == pad.box_excluded_pos[i][axis], "mismatched reviewed fallback exclusion position");
+    }
+}
+
 static int box_seats(int crates) {
     return crates <= 0 ? 0 : crates < AP_NAMED_ITEM_BOX_SLOTS ? crates : AP_NAMED_ITEM_BOX_SLOTS;
 }
@@ -600,7 +996,7 @@ static void boss_settings(const J &b, ctr_content_bosses &out) {
     // the wire, always false (apworld content_bosses.check_record).
     need(!out.repeats, "bosses.repeats must be false: boss encounters never repeat");
     out.final_unlock = number(b["oxide_final_unlock"], 0, 4);
-    out.final_count = number(b["oxide_final_count"], 1, out.final_unlock == 4 ? 54 : 18);
+    out.final_count = number(b["oxide_final_count"], 0, out.final_unlock == 4 ? 54 : 18); // A4-79: 0 asks no relic
     need(out.oxide_goal != 3 || (out.final_unlock == 0 && out.final_count == 18),
          "bosses.oxide_final_unlock and oxide_final_count keep their defaults when Oxide is disabled");
     for (int g = 0; g < 4; ++g) out.opponent[g] = kBossOpponents[g];
@@ -794,7 +1190,230 @@ static Table table(const J &rows, size_t maximum) {
     }
     return result;
 }
+// New rooms separate physical pickup awards from repeatable fill routes.
+// Absence preserves the original room's expected locations and logic.
+static bool has_feature(const J &p, const char *feature) {
+    const auto &features = p.at("required_features");
+    return std::find(features.begin(), features.end(), J(feature)) != features.end();
+}
+static bool repeatable_pickups(const J &p) {
+    return has_feature(p, "repeatable_pickups_v1");
+}
+static constexpr char kCarriedRulings[] = "carried_track_rulings_v1";
+static constexpr int kTrackRulingVersion = 8;
+// These exact patch copies share the registry key, but keep their own pickups.
+static constexpr const char *kCocoPatchPins[] = {
+    "af764b90d10fa952aac4502c89c5f0466dd4afdbaee7c3a65279624dfeb18aa2", // St. Patrick 55
+    "65ab90d0024aae57ac09f23932f7bf46e5b6b4640a4fb5d16a214a36063a15a8", // 30th Anniversary 169
+};
+static constexpr char kCountryPickupPin[] = "9fa73436daaf91434ede1d6fb036a8e6dff225c55533cc0be5723d229b5e53bd";
+static constexpr char kToastyPickupPin[] = "2b18c6305d3cfe591e979eabe42e7815fe475479d49f59d5b7b50b06f701ac5d";
+static constexpr char kToastyLegacyRacePin[] = "8403e3f99ff4927accd15d6bb413181883316d2f1902b9e14bf2ab4eb3b1f0fa";
+static constexpr char kToastyTT1Spots[] = "7ec8ccf602c6d6dce8f6fd7fec6d051f3b4ff4867f31276dc66f8ca9b3081785";
+static constexpr char kToastyTT2Spots[] = "73c10c189029687da94c6869ad7321c2f2e2213a996545fc5ac82a3e5a8f5a4c";
+static constexpr char kToastySharedSpots[] = "b6ef05683ac0a8ecb90c5d9112e220953b1db57e30e16e5084228b61833a8014";
+
+static bool toasty_ledge(int number) {
+    return (number >= 32 && number <= 35) || (number >= 38 && number <= 46);
+}
+
+// Each spot is physically present on both files used by a merged-mode check.
+// The two reviewed LEVs below omit nine pickups that overlap track objects.
+static std::set<int> toasty_spot_pool(const std::string &race_pin, const char *relic_pin,
+                                      bool shared_catalog, bool ledges) {
+    static const std::set<std::string> original_pins{kToastyPickupPin, kToastyLegacyRacePin};
+    static const std::set<std::string> extra_full_pins{
+        "c62b6b949ab505a1f579ebe0124b1d0d291edfa2b9b6a2367c156cc637cdf4cc",
+        "db74f5ae84d1b57cef68fde1af498b799e8c0bc04262a7fefdfe47c4f5ea181e",
+        "fcda4022f54a8c70686848f18d6d20f62ab1ba9abb72c783ea92beb21d399502"};
+    static const std::set<std::string> partial_pins{
+        "2afae9c7380253cbe60a649174883a87bbbe07172ef358df21bf733b74e1b5b1",
+        "3dbc4fdc3444495d785b952cf66e1e08e874e522a4e81fb8aafbed9f75ad29a3"};
+    static const std::set<int> overlapping{2, 5, 6, 7, 24, 25, 30, 37, 47};
+    const auto reviewed = [&](const std::string &pin) {
+        return original_pins.count(pin) || (shared_catalog && (extra_full_pins.count(pin) || partial_pins.count(pin)));
+    };
+    need(reviewed(race_pin), "Toasty Terrace box catalog does not cover this track");
+    // TT1/TT2 rooms predate intersection of the race and relic catalogs.
+    if (shared_catalog && relic_pin && !reviewed(relic_pin)) return {};
+    const bool partial = partial_pins.count(race_pin) || (shared_catalog && relic_pin && partial_pins.count(relic_pin));
+    std::set<int> pool;
+    for (int n = 1; n <= 49; ++n) {
+        if (n != 4 && (ledges || !toasty_ledge(n)) && (!partial || !overlapping.count(n)))
+            pool.insert(n);
+    }
+    return pool;
+}
+static constexpr char kRoyalPickupPin[] = "fca9e96a57c850e68e0226382645b4d6df5b4e7ebeb61459269ec2427ffab96b";
+static constexpr char kGreenHillPickupPin[] = "50250966e9b31d13b140aaafa9433ffce19269898a0850edd0a1e8cf1207c760";
+
+static const J &content_registry() {
+    static const J registry = J::parse(kContentRegistryJSON);
+    return registry;
+}
+
+static bool is_pickup_ruling_pin(const std::string &pin) {
+    return pin == kCountryPickupPin || pin == kToastyPickupPin || pin == kRoyalPickupPin || pin == kGreenHillPickupPin;
+}
+
+static const J *inherited_ruling_history(const State &out, const J &pkg, const std::string &lev) {
+    const auto history = out.track_ruling_sources.find(text(pkg.at("id")));
+    if (history == out.track_ruling_sources.end() || history->second.empty()) return nullptr;
+    for (const auto &review : history->second)
+        if (review.at("lev_sha256") == lev && review.at("revision") == pkg.at("revision")) return nullptr;
+    return &history->second;
+}
+
+template<class HasRuling>
+static std::string ruling_pin(const State &out, const J &pkg, const std::string &lev, HasRuling has_ruling) {
+    const auto *history = inherited_ruling_history(out, pkg, lev);
+    if (!history) return lev;
+    for (const auto &review : *history) {
+        const auto &pin = review.at("lev_sha256").get_ref<const std::string &>();
+        if (has_ruling(pin)) return pin;
+    }
+    return {};
+}
+
+template<class HasRuling>
+static std::pair<std::string, std::string> scoped_ruling(const State &out, const J &pkg, const std::string &lev,
+                                                        HasRuling has_ruling) {
+    const auto *history = inherited_ruling_history(out, pkg, lev);
+    if (!history) return {text(pkg.at("revision")), lev};
+    for (const auto &review : *history) {
+        const auto ref = std::make_pair(text(review.at("revision")), text(review.at("lev_sha256")));
+        if (has_ruling(ref.first, ref.second)) return ref;
+    }
+    return {};
+}
+
+static const J *reviewed_pickup_counts(const State &out, const J &pkg, const std::string &lev) {
+    if (!out.track_pickup_limits || !inherited_ruling_history(out, pkg, lev))
+        return nullptr;
+    const auto &registry = content_registry();
+    const auto &sanity = registry.at("sanity");
+    const auto &counts = registry.at("pickup_ruling_counts");
+    const auto source = ruling_pin(out, pkg, lev, [&](const std::string &pin) {
+        return sanity.contains(pin) || counts.contains(pin);
+    });
+    if (sanity.contains(source)) return &sanity.at(source).at("counts");
+    return counts.contains(source) ? &counts.at(source) : nullptr;
+}
+
+static void read_track_ruling_sources(const J &sources, const Table &packages, State &out) {
+    if (sources.contains("pickup_limits")) {
+        fields(sources, {"version", "packages", "pickup_limits"});
+        need(sources["pickup_limits"] == J(true), "pickup limits must be true when present");
+        out.track_pickup_limits = true;
+    } else {
+        fields(sources, {"version", "packages"});
+    }
+    out.track_ruling_version = number(sources.at("version"), 1, kTrackRulingVersion);
+    const auto &rows = sources.at("packages");
+    need(rows.is_array() && !rows.empty() && rows.size() == packages.size(), "missing track ruling source packages");
+    const auto &reviews = content_registry().at("track_ruling_revisions");
+    std::string previous_id;
+    for (const auto &row : rows) {
+        fields(row, {"package_id", "reviews"});
+        const std::string id = text(row.at("package_id"));
+        need(previous_id < id && packages.count(id), "unknown or unordered source package");
+        previous_id = id;
+        const J &pkg = *packages.at(id);
+        const std::string content = text(pkg.at("content_id"));
+        const auto &refs = row.at("reviews");
+        need(refs.is_array() && refs.size() <= 128, "invalid ruling review history");
+        J known = J::array();
+        const bool isolated = out.track_ruling_version >= 4 && content == "coco-park-2025" &&
+            std::any_of(pkg.at("files").begin(), pkg.at("files").end(), [](const J &file) {
+                return file.at("role") == "lev" && (file.at("sha256") == kCocoPatchPins[0] ||
+                                                    file.at("sha256") == kCocoPatchPins[1]);
+            });
+        if (!isolated && reviews.contains(content))
+            for (const auto &review : reviews.at(content))
+                if (review.size() == 2 || review.at(2).get<int>() <= out.track_ruling_version)
+                    known.push_back({{"revision", review[1]}, {"lev_sha256", review[0]}});
+        need(refs == known, "incomplete or invalid ruling review history");
+        out.track_ruling_sources.emplace(id, refs);
+    }
+}
+static constexpr char kTiziMaskFeature[] = "tizi_mask_v1";
+static std::set<std::string> tizi_mask_tracks(const J &p) {
+    std::set<std::string> packages, tracks;
+    for (const auto &pkg : p.at("packages")) {
+        std::string lev, vrm;
+        for (const auto &file : pkg.at("files")) {
+            if (file.at("role") == "lev") lev = text(file.at("sha256"));
+            else if (file.at("role") == "vrm") vrm = text(file.at("sha256"));
+        }
+        if (CustomTrack_IsTiziMadness(lev.c_str(), vrm.c_str())) packages.insert(text(pkg.at("id")));
+    }
+    if (!packages.empty())
+        for (const auto &track : p.at("tracks"))
+            if (packages.count(track.value("package_id", ""))) tracks.insert(text(track.at("id")));
+    return tracks;
+}
+static bool repeatable_pickup_route(const J &route) {
+    return route.at("encounter_id") != "encounter/garage:4/0";
+}
+// A6-48 (ruling of 2026-11-20): with `final_only_venue_v1` a venue whose only
+// allowed route is N. Oxide's Final Challenge gets no lap, Reach 10 Wumpa or
+// pickup checks of its own. A pickup's First Challenge route does not count
+// (A6-16c), a lap's does. A check with another route keeps its final route.
+// Absence preserves the original room's checks.
+static constexpr char kFinalOnlyVenueFeature[] = "final_only_venue_v1";
+static constexpr char kFinalEncounter[] = "encounter/garage:4/1";
+static bool final_only_venue(const J &p) {
+    return has_feature(p, kFinalOnlyVenueFeature);
+}
+// A route that may keep a pickup check: not the one-shot First Challenge in a
+// repeatable-pickup room, and not the Final Challenge in a final-only-venue room.
+static bool allowed_pickup_route(const J &p, const J &route) {
+    return (!repeatable_pickups(p) || repeatable_pickup_route(route)) &&
+           !(final_only_venue(p) && route.at("encounter_id") == kFinalEncounter);
+}
+static std::set<std::string> repeatable_pickup_tracks(const J &p) {
+    const Table entries = table(p.at("entries"), 160);
+    std::set<std::string> result;
+    auto add = [&](const J &entry) {
+        if (entry.contains("legs")) {
+            for (const auto &leg : entry.at("legs")) result.insert(text(leg.at("track_id")));
+        } else result.insert(text(entry.at("track_id")));
+    };
+    for (const auto &pad : p.at("pads")) {
+        if (pad.at("entry_id").is_null()) continue;
+        const J &entry = *entries.at(text(pad.at("entry_id")));
+        if (entry.at("kind") == "cup") add(entry);
+        else if (entry.at("kind") == "track")
+            for (const auto &mode : entry.at("modes"))
+                if (mode == "trophy" || mode == "ctr") add(entry);
+    }
+    const bool skip_first = repeatable_pickups(p), skip_final = final_only_venue(p);
+    for (const auto &enc : p.at("encounters"))
+        if (!(skip_first && enc.at("id") == "encounter/garage:4/0") && !(skip_final && enc.at("id") == kFinalEncounter))
+            add(*entries.at(text(enc.at("entry_id"))));
+    return result;
+}
+
 #include "ap_content_sanity_impl.hpp"
+// The optional lap fields of a Cortex Vortex track record, read and set aside so
+// the rest of the record compares as before. `standalone_laps` (A4-13, ruled
+// 2026-11-09) is exactly 2: the pad's Trophy Race and CTR Challenge laps.
+// `relic_laps` (A4-70, ruled 2026-11-12) is exactly 3: the Relic Race laps when
+// they differ from the pad's, and only ever beside `standalone_laps`. Either is
+// -1 when absent. A cup leg or a venue raced nowhere else accepts both, inert.
+static void cortex_lap_fields(J &held, int &standalone, int &relic) {
+    standalone = relic = -1;
+    if (held.contains("standalone_laps")) {
+        standalone = number(held["standalone_laps"], 2, 2);
+        held.erase("standalone_laps");
+    }
+    if (held.contains("relic_laps")) {
+        need(standalone > 0, "relic_laps without standalone_laps");
+        relic = number(held["relic_laps"], 3, 3);
+        held.erase("relic_laps");
+    }
+}
+
 static void validate(const J &p, State &out) {
     size_t nodes = 0, bytes = 0;
     budget(p, 0, nodes, bytes);
@@ -822,11 +1441,17 @@ static void validate(const J &p, State &out) {
     // One generator row 4: items fixed to their own check. Declares
     // `fixed_items_v1`. The ledger's locked fields are recomputed from it.
     const bool has_fixed = p.is_object() && p.contains("fixed_items");
+    const bool has_ruling_sources = p.is_object() && p.contains("track_ruling_sources");
+    const bool has_compatibility = p.is_object() && p.contains("room_compatibility");
     need(p.is_object() && p.size() == 11u + (has_families ? 1u : 0u) + (has_packs ? 1u : 0u) + (has_racers ? 1u : 0u) +
                                          (has_capability ? 1u : 0u) + (has_global ? 1u : 0u) + (has_boxes ? 1u : 0u) +
                                          (has_bosses ? 1u : 0u) + (has_pad_requirements ? 1u : 0u) + (has_fixed ? 1u : 0u) +
-                                         (has_structure ? 1u : 0u) + (has_shop ? 1u : 0u) + (has_pad_client ? 1u : 0u) + (has_sanity ? 1u : 0u),
+                                         (has_structure ? 1u : 0u) + (has_shop ? 1u : 0u) + (has_pad_client ? 1u : 0u) +
+                                         (has_sanity ? 1u : 0u) + (has_compatibility ? 1u : 0u) + (has_ruling_sources ? 1u : 0u),
          "unsupported or incomplete record fields");
+    if (has_compatibility)
+        need(p["room_compatibility"].is_number_integer() && p["room_compatibility"] == 1,
+             "unsupported room compatibility format");
     if (has_structure) need(p["adventure_structure"] == "ctr_first", "adventure_structure must be ctr_first when present");
     out.ctr_first = has_structure;
     out.pad_client = ctr_content_pad_client{};
@@ -909,17 +1534,31 @@ static void validate(const J &p, State &out) {
     if (has_bosses) boss_settings(p["bosses"], out.bosses);
     need(p.at("encounters").is_array() && p.at("encounters").empty() == !has_bosses,
          "encounters without the bosses record, or the reverse");
-    static const J registry = J::parse(kContentRegistryJSON);
+    const J &registry = content_registry();
+    const bool carry_rulings = has_feature(p, kCarriedRulings);
     const auto &named_table = named_block_table(registry);
-    // Names a generic-slot (B+) room title must not take: every retail track
-    // and every named block, whether or not it is in this seed.
+    // Generic room titles reserve stable retail names and names used in this
+    // room. A title registered to an unused block after generation is fine.
     std::set<std::string> reserved_titles;
     for (const auto &row : registry["retail"]) reserved_titles.insert(fold(row["name"].get<std::string>()));
-    for (const auto &row : named_table) reserved_titles.insert(fold(row.second.name));
     reserved_titles.insert(fold(registry["cortex_vortex"]["name"].get<std::string>()));
     const auto packages = table(p.at("packages"), AP_CONTENT_MAX_PACKAGES);
+    need(carry_rulings == has_ruling_sources, "inconsistent carried track ruling feature");
+    if (has_ruling_sources) read_track_ruling_sources(p.at("track_ruling_sources"), packages, out);
     // Cups (#133 PR 5) add tracks raced only as legs.
     const auto tracks = table(p.at("tracks"), AP_CONTENT_MAX_TRACKS);
+    for (const auto &row : tracks) {
+        const J &track = *row.second;
+        if (track.contains("named_block") && track.contains("room_title"))
+            reserved_titles.insert(fold(text(track["room_title"], false)));
+    }
+    std::map<std::string, std::string> generic_titles;
+    const auto check_generic_title = [&](const std::string &title, const std::string &track_id) {
+        const std::string key = fold(title);
+        need(!reserved_titles.count(key), "generic-slot room title takes a retail or named track's name");
+        const auto found = generic_titles.emplace(key, track_id).first;
+        need(found->second == track_id, "two custom tracks share a room title");
+    };
     const auto entries = table(p.at("entries"), 33); // 27 pads and six boss encounters
     const auto pads = table(p.at("pads"), 32);
     const auto requirements = table(p.at("requirements"), 70); // 5 hub, 27 manual or stage-1, 27 stage-2, 6 boss
@@ -1033,6 +1672,7 @@ static void validate(const J &p, State &out) {
     if(has_boxes&&p["item_boxes"].is_object()&&p["item_boxes"].contains("spot_sets"))features.push_back("box_spots_v1"); // A3-14
     if(has_boxes&&p["item_boxes"].is_object()&&p["item_boxes"].contains("crate_exclusions"))features.push_back("crate_exclusions_v1");
     if(has_boxes&&p["item_boxes"].is_object()&&p["item_boxes"].contains("box_count"))features.push_back("box_count_v1");
+    if(has_boxes&&p["item_boxes"].is_object()&&p["item_boxes"].contains("seat_spots"))features.push_back("seat_spots_v2");
     if(cups)features.push_back("cup_entries_v1");      // #133 PR 5
     if(has_bosses)features.push_back("boss_encounters_v1"); // #133 PR 6
     if(gem_cups)features.push_back("gem_cups_v1");          // one generator row 2
@@ -1048,12 +1688,40 @@ static void validate(const J &p, State &out) {
         need(p["sanity"].is_object() && p["sanity"].contains("itemboxsanity") && p["sanity"].contains("wumpasanity"), "sanity settings missing");
         if(number(p["sanity"]["itemboxsanity"],0,50))features.push_back("itemboxsanity_v1");
         if(number(p["sanity"]["wumpasanity"],0,3))features.push_back("wumpasanity_v1");
+        if(p["sanity"].contains("exclusion_version"))features.push_back("sanity_exclusions_v2");
     }
     if(has_shop)features.push_back("wumpa_shop_v1");
     if(has_shop && p["wumpa_shop"].contains("logic_scale"))features.push_back("wumpa_shop_key_tiers_v1");
     if(wumpa_goal)features.push_back("wumpa_goal_v1");
     if(has_pad_client)features.push_back("pad_client_v1"); // one generator row 6
     if(plan_laps)features.push_back("lap_checks_v1");             // #344
+    if (std::any_of(p["tracks"].begin(), p["tracks"].end(), [](const J &track) { return track.contains("letters"); }))
+        features.push_back("origin_letters_v1");
+    if (std::any_of(p["tracks"].begin(), p["tracks"].end(), [](const J &track) { return track.contains("placed_letters"); }))
+        features.push_back("placed_track_letters_v1");
+    const bool safe_pickups = repeatable_pickups(p);
+    if(safe_pickups) {
+        need(has_bosses && out.bosses.oxide_goal != 3 && (has_sanity || fam.wumpa == 2),
+             "repeatable pickup feature without Oxide pickup families");
+        features.push_back("repeatable_pickups_v1");
+    }
+    if (std::any_of(p["checks"].begin(), p["checks"].end(),
+                    [](const J &check) { return check.contains("boost_with_mask"); }))
+        features.push_back("toasty_mask_boost_v1");
+    if (has_feature(p, kTiziMaskFeature)) {
+        need(p.contains("global_checks") && p.at("global_checks").at("itemsanity") == true &&
+             !tizi_mask_tracks(p).empty(), "Tizi Mask feature without a raced Tizi track and Itemsanity");
+        features.push_back(kTiziMaskFeature);
+    }
+    const bool final_only = final_only_venue(p);
+    if (final_only) {
+        need(has_bosses && out.bosses.oxide_goal != 3, "final-only venue feature without N. Oxide's races");
+        features.push_back(kFinalOnlyVenueFeature);
+    }
+    if (carry_rulings) features.push_back(kCarriedRulings);
+    if (std::any_of(p.at("packages").begin(), p.at("packages").end(),
+                    [](const J &pkg) { return pkg.contains("fill"); }))
+        features.push_back(kTrackFill);
     need(p.at("required_features") == features,
          "unsupported or inconsistent required content-plan features");
     for (int i = 0; i <= 4; ++i) {
@@ -1073,10 +1741,24 @@ static void validate(const J &p, State &out) {
         const int idx = out.package_count++;
         package_index.emplace(id, idx);
         auto &target = out.packages[idx];
-        package_record(pkg, target);
-        out.package_json[idx] = pkg.dump();
+        package_record(pkg, target, out.fill_crates[idx], out.fill_weapons[idx]);
+        if (pkg.contains("fill")) {
+            // Solo's library remembers a YAML descriptor. A frozen room's
+            // derived capability and fill must never turn into YAML inputs.
+            J descriptor = pkg;
+            descriptor.erase("fill");
+            if (target.fill_crate_count) {
+                descriptor.erase("relic_targets");
+                descriptor["capabilities"]["relic"] = false;
+            }
+            out.package_json[idx] = descriptor.dump();
+        } else {
+            out.package_json[idx] = pkg.dump();
+        }
         need(keys.insert(target.content_id).second && uuids.insert(target.uuid).second &&
-             pairs.insert(std::string(target.lev_sha256) + target.vrm_sha256).second,
+             pairs.insert(std::string(target.lev_sha256) + target.vrm_sha256).second &&
+             (!target.has_relic_files ||
+              pairs.insert(std::string(target.relic_lev_sha256) + target.relic_vrm_sha256).second),
              "a track appears twice in the package list");
     }
     std::set<std::string> used_entries, used_tracks, used_packages;
@@ -1095,11 +1777,11 @@ static void validate(const J &p, State &out) {
     // Every Trophy Race and CTR Challenge (#133 PR 4d), an Itemsanity and Hit
     // route each. Since #133 PR 5b native seats the Hit Character draw on
     // every such race, custom-served included, so a guest routes from all.
-    struct RaceRoute { int physical; std::string entry, pad; unsigned modes; };
+    struct RaceRoute { int physical; std::string entry, pad; unsigned modes; std::string track; int package_index; };
     std::vector<RaceRoute> race_routes;
     // Every leg of every cup (#133 PR 5b): a Hit route each, the cup's frozen
     // field seated in every leg. A leg on a crateless custom track is none.
-    struct CupHitRoute { int physical; std::string entry, pad, leg; };
+    struct CupHitRoute { int physical; std::string entry, pad, leg; std::string track; int package_index; ctr_content_leg *dest; };
     std::vector<CupHitRoute> cup_hit_routes;
     std::map<int, ctr_content_pad *> manual_pad; // occupied pad per manual or stage 1 record
     std::map<int, ctr_content_pad *> stage2_pad; // pad whose later modes use each stage-2 record
@@ -1156,10 +1838,8 @@ static void validate(const J &p, State &out) {
             // the track's authored laps, shortened by one_lap_cups as before.
             // Accept it bounds-checked, then set it aside.
             J held = track;
-            if (held.contains("standalone_laps")) {
-                number(held["standalone_laps"], 2, 2);
-                held.erase("standalone_laps");
-            }
+            int ignored_standalone, ignored_relic;
+            cortex_lap_fields(held, ignored_standalone, ignored_relic);
             fields(held, {"id", "origin", "package_id", "display_name", "laps", "modes", "capabilities", "field_size"});
             const J &row = registry["cortex_vortex"];
             need(track_id == row["id"].get<std::string>() && track["package_id"] == row["package_id"] &&
@@ -1170,7 +1850,13 @@ static void validate(const J &p, State &out) {
             J base = track;
             const bool named = base.is_object() && base.contains("named_block");
             const bool titled = base.is_object() && base.contains("room_title");
-            if (named) base.erase("named_block");
+            if (named) {
+                base.erase("named_block");
+                // A shared track keeps its standalone CTR Challenge code.
+                // The pad parser validates it. The cup only races the trophy leg.
+                base.erase("letters");
+                base.erase("placed_letters");
+            }
             if (titled) base.erase("room_title");
             fields(base, {"id", "origin", "package_id", "custom_slot", "display_name", "laps", "modes", "capabilities", "field_size"});
             const auto package_id = text(track["package_id"]);
@@ -1187,21 +1873,21 @@ static void validate(const J &p, State &out) {
                 lt.title = text(track["room_title"], false);
                 need(ap_room_title_ok(lt.title.c_str(), lt.title.size()), "invalid room title");
             }
-            const auto owned = named_table.find(record.content_id);
+            const auto owned = named_table.find(canonical_track_key(record.content_id));
             if (named) {
                 leg.named_block = number(track["named_block"], 0, AP_NAMED_BLOCK_LIMIT - 1);
                 need(owned != named_table.end() && leg.named_block == owned->second.block &&
                      titled && lt.title == owned->second.name, "named block does not match this build's registry");
                 leg.victory = ap_named_location_code(leg.named_block, AP_NAMED_OFF_CUP_LEG_VICTORY);
             } else {
-                need(owned == named_table.end(), "a track with a named block must use it");
-                need(!reserved_titles.count(fold(lt.title)), "generic-slot room title takes a retail or named track's name");
+                check_generic_title(lt.title, track_id);
                 leg.victory = registry["custom_cup_leg_locations"][leg.custom_slot - 1].get<int64_t>();
             }
         }
         lt.full_laps = number(track["laps"], 1, 7);
         if (trophy_tracks.count(track_id)) leg.victory = 0;
         copy(leg.track_id, J(track_id));
+        copy(leg.room_title, J(lt.title));
         return leg_tracks.emplace(track_id, lt).first->second;
     };
     int shortened = -1; // the plan-wide shortened-cup switch, -1 before a leg tells
@@ -1223,6 +1909,7 @@ static void validate(const J &p, State &out) {
     // race of a track's Reach 10 Wumpa check, and per cup leg of its rungs.
     struct RaceUse { std::string track, title, entry, pad, mode, leg, encounter; int64_t code; };
     std::vector<RaceUse> wumpa_uses;
+    const auto repeatable_tracks = safe_pickups || final_only ? repeatable_pickup_tracks(p) : std::set<std::string>{};
     struct RungUse { std::string track, entry, pad, leg; };
     std::vector<RungUse> rung_uses;
     // A plan track's per-track Reach 10 Wumpa code and room title, 0 without
@@ -1248,6 +1935,7 @@ static void validate(const J &p, State &out) {
         return lap_code(-1, 0, track.contains("named_block") ? number(track["named_block"], 0, AP_NAMED_BLOCK_LIMIT - 1) : -1,
                         number(track["custom_slot"], 1, AP_CONTENT_MAX_PACKAGES));
     };
+    std::map<std::string, int> tracker_nodes;
     for (int pi = 0; pi < 32; ++pi) {
         const bool garage = pi >= 27;
         const int physical = garage ? pi - 27 : registry["pads"][pi]["physical"].get<int>();
@@ -1257,6 +1945,7 @@ static void validate(const J &p, State &out) {
         const bool garage_used = garage && out.bosses.present && (physical < 4 || out.bosses.oxide_goal != 3);
         const int keys = garage ? (garage_used ? (physical < 4 ? physical : 4) : 0) : registry["pads"][pi]["keys"].get<int>();
         const auto id = std::string(garage ? "garage:" : "pad:") + std::to_string(physical);
+        tracker_nodes.emplace(id, garage ? AP_CONTENT_GARAGE_CUP_PAD + physical : physical);
         need(pads.count(id), "missing canonical physical pad: " + id);
         const J &pad = *pads.at(id);
         fields(pad, {"id", "hub_id", "kind", "entry_id", "entrance_req", "mode_gates", "racer_lock"});
@@ -1340,8 +2029,14 @@ static void validate(const J &p, State &out) {
                         wumpa_uses.push_back(RaceUse{dest.legs[n].track_id, title, entry_id, id, "cup", leg_id, "", dest.legs[n].wumpa});
                     if (fam.podium) rung_uses.push_back(RungUse{dest.legs[n].track_id, entry_id, id, leg_id});
                 }
-                if (dest.legs[n].package_index < 0 || out.packages[dest.legs[n].package_index].weapon_crates != 0)
-                    cup_hit_routes.push_back(CupHitRoute{physical, entry_id, id, leg_id});
+                // WF1b: a crateless LEV whose fill adds crates is decided once
+                // every pad's AP box seats are known (fill_free_rank below).
+                if (dest.legs[n].package_index < 0 || out.packages[dest.legs[n].package_index].weapon_crates != 0 ||
+                    out.packages[dest.legs[n].package_index].fill_weapon_count) {
+                    dest.legs[n].shared_weapon_route = 1;
+                    cup_hit_routes.push_back(CupHitRoute{physical, entry_id, id, leg_id, dest.legs[n].track_id,
+                                                         dest.legs[n].package_index, &dest.legs[n]});
+                }
             }
             dest.occupied = dest.cup = 1;
             dest.cup_index = gem ? -1 : index;
@@ -1449,6 +2144,7 @@ static void validate(const J &p, State &out) {
         int64_t codes[AP_CONTENT_MODE_COUNT][3] = {};
         unsigned supported = 0;
         int standalone_laps = -1; // `standalone_laps` of a Cortex Vortex record (A4-13), -1 when absent
+        int relic_laps = -1;      // `relic_laps` of a Cortex Vortex record (A4-70), -1 when absent
         if (track.at("origin") == "retail") {
             fields(track, {"id", "origin", "retail_id", "display_name", "laps", "modes", "capabilities", "field_size"});
             const int rid = number(track["retail_id"], 0, 17);
@@ -1467,10 +2163,7 @@ static void validate(const J &p, State &out) {
             // that many laps. A plan from before the ruling carries no key and
             // races the authored three, as it did.
             J held = track;
-            if (held.contains("standalone_laps")) {
-                standalone_laps = number(held["standalone_laps"], 2, 2);
-                held.erase("standalone_laps");
-            }
+            cortex_lap_fields(held, standalone_laps, relic_laps);
             fields(held, {"id", "origin", "package_id", "display_name", "laps", "modes", "capabilities", "field_size"});
             const J &row = registry["cortex_vortex"];
             need(!cortex_seen && track_id == row["id"].get<std::string>() && track["package_id"] == row["package_id"] &&
@@ -1491,6 +2184,21 @@ static void validate(const J &p, State &out) {
             const bool titled = base.is_object() && base.contains("room_title");
             if (named) base.erase("named_block");
             if (titled) base.erase("room_title");
+            const bool placed = base.contains("placed_letters");
+            if (placed) {
+                need(base.at("placed_letters").is_boolean() && base.at("placed_letters") == true,
+                     "invalid placed letter flag");
+                base.erase("placed_letters");
+            }
+            if (base.contains("letters")) {
+                const auto glyphs = text(base.at("letters"));
+                need(named && glyphs.size() == 3 &&
+                     std::all_of(glyphs.begin(), glyphs.end(), [](char glyph) { return ap_origin_glyph_index(glyph) >= 0; }) &&
+                     std::set<char>(glyphs.begin(), glyphs.end()).size() == 3,
+                     "invalid origin letter code");
+                std::copy(glyphs.begin(), glyphs.end(), dest.letter_glyphs);
+                base.erase("letters");
+            }
             fields(base, {"id", "origin", "package_id", "custom_slot", "display_name", "laps", "modes", "capabilities", "field_size"});
             const auto package_id = text(track["package_id"]);
             need(track["origin"] == "custom" && packages.count(package_id), "unsupported custom origin or package");
@@ -1502,8 +2210,18 @@ static void validate(const J &p, State &out) {
             // Trophy needs arcade, CTR arcade and the letters, Relic time
             // crates with targets on a timed lap graph.
             const unsigned caps = record.capabilities;
+            if (placed) {
+                const char *key = canonical_track_key(record.content_id);
+                need(named && (mode_bits & (1u << AP_CONTENT_MODE_CTR)) && (caps & AP_CONTENT_CAP_ARCADE) &&
+                     (record.fill_letter_count ? !dest.letter_glyphs[0] :
+                      ((!dest.letter_glyphs[0] || track.at("letters") == "CNK") &&
+                       AP_PlacedLetters_Find(key, record.lev_sha256, record.vrm_sha256))),
+                     "invalid placed letter revision");
+                dest.placed_letters = 1;
+            }
             if (caps & AP_CONTENT_CAP_ARCADE) supported |= 1u << AP_CONTENT_MODE_TROPHY;
-            if ((caps & AP_CONTENT_CAP_ARCADE) && (caps & AP_CONTENT_CAP_CTR_TOKENS)) supported |= 1u << AP_CONTENT_MODE_CTR;
+            if ((caps & AP_CONTENT_CAP_ARCADE) && ((caps & AP_CONTENT_CAP_CTR_TOKENS) || placed))
+                supported |= 1u << AP_CONTENT_MODE_CTR;
             if ((caps & AP_CONTENT_CAP_RELIC) && (caps & AP_CONTENT_CAP_TIME_TRIAL) && record.has_relic_targets) supported |= 1u << AP_CONTENT_MODE_RELIC;
             used_packages.insert(package_id);
             dest.package_index = package_index.at(package_id); dest.custom_slot = slot;
@@ -1513,9 +2231,8 @@ static void validate(const J &p, State &out) {
                 need(ap_room_title_ok(room.c_str(), room.size()), "invalid room title");
                 check_title = room;
             }
-            // A key with a named block must use that block under its frozen
-            // name; any other key takes its generic slot (apworld content_plan.validate).
-            const auto owned = named_table.find(record.content_id);
+            // Keep the room's ID family and resolve named ownership through aliases.
+            const auto owned = named_table.find(canonical_track_key(record.content_id));
             if (named) {
                 dest.named_block = number(track["named_block"], 0, AP_NAMED_BLOCK_LIMIT - 1);
                 need(owned != named_table.end() && dest.named_block == owned->second.block &&
@@ -1525,16 +2242,21 @@ static void validate(const J &p, State &out) {
                 codes[AP_CONTENT_MODE_CTR][0] = ap_named_location_code(dest.named_block, AP_NAMED_OFF_CTR_TOKEN);
                 for (int t = 0; t < 3; ++t) codes[AP_CONTENT_MODE_RELIC][t] = ap_named_location_code(dest.named_block, AP_NAMED_OFF_RELIC_SAPPHIRE + t);
             } else {
-                need(owned == named_table.end(), "a track with a named block must use it");
-                need(!reserved_titles.count(fold(check_title)), "generic-slot room title takes a retail or named track's name");
+                check_generic_title(check_title, track_id);
                 codes[AP_CONTENT_MODE_TROPHY][0] = registry["custom_locations"][slot - 1].get<int64_t>();
                 codes[AP_CONTENT_MODE_CTR][0] = registry["custom_ctr_locations"][slot - 1].get<int64_t>();
                 for (int t = 0; t < 3; ++t) codes[AP_CONTENT_MODE_RELIC][t] = registry["custom_relic_locations"][slot - 1][t].get<int64_t>();
             }
         }
         need((track_bits & ~supported) == 0, "a track mode its capabilities do not allow");
+        need(!dest.letter_glyphs[0] || (track_bits & (1u << AP_CONTENT_MODE_CTR)),
+             "origin letters require a CTR Challenge");
         dest.occupied = 1;
         dest.laps = standalone_laps > 0 ? standalone_laps : number(track["laps"], 1, 7);
+        // A4-70: the Relic Race laps of a Cortex Vortex pad when they differ from
+        // the pad's laps; 0 means the pad's laps (every other pad and every plan
+        // from before the ruling).
+        dest.relic_laps = relic_laps > 0 ? relic_laps : 0;
         copy(dest.entry_id, entry["id"]); copy(dest.track_id, track["id"]); copy(dest.display_name, track["display_name"]);
         copy(dest.room_title, J(check_title));
         dest.trophy_location = (track_bits & (1u << AP_CONTENT_MODE_TROPHY)) ? codes[AP_CONTENT_MODE_TROPHY][0] : 0;
@@ -1565,8 +2287,9 @@ static void validate(const J &p, State &out) {
             wumpa = ap_named_location_code(dest.named_block, AP_NAMED_OFF_WUMPA);
             perfect = ap_named_location_code(dest.named_block, AP_NAMED_OFF_RELIC_PERFECT);
             for (int l = 0; l < 3; ++l) {
-                letter[l] = ap_named_location_code(dest.named_block, AP_NAMED_OFF_LETTER_C + l);
-                letter_item[l] = ap_named_item_code(dest.named_block, l);
+                const char glyph = dest.letter_glyphs[0] ? dest.letter_glyphs[l] : "CTR"[l];
+                letter[l] = ap_named_letter_location(dest.named_block, glyph);
+                letter_item[l] = ap_named_letter_item(dest.named_block, glyph);
             }
         } else {
             const int s = dest.custom_slot - 1;
@@ -1621,7 +2344,9 @@ static void validate(const J &p, State &out) {
                     if (plan_codes.count(letter[l])) {
                         ++drawn;
                         dest.letter_locations[l] = letter[l];
-                        family_check(letter[l], "letter", letter_suffixes[l], J::array({route_record(entry_id, "ctr", id, letter_keys[l])}));
+                        const char glyph = dest.letter_glyphs[0] ? dest.letter_glyphs[l] : "CTR"[l];
+                        family_check(letter[l], "letter", std::string("Letter ") + glyph,
+                                     J::array({route_record(entry_id, "ctr", id, letter_keys[l])}));
                     }
                 need(drawn == fam.letters_per_track, "letter checks do not match letters_per_track");
             }
@@ -1639,8 +2364,11 @@ static void validate(const J &p, State &out) {
         const unsigned reach = mode_bits & ((1u << AP_CONTENT_MODE_TROPHY) | (1u << AP_CONTENT_MODE_CTR));
         // A custom track whose package states no weapon crates rolls no weapon,
         // so it is no Itemsanity or Hit route (#133 PR 4e).
-        const bool crateless = dest.package_index >= 0 && out.packages[dest.package_index].weapon_crates == 0;
-        if (reach && !crateless) race_routes.push_back(RaceRoute{physical, entry_id, id, reach});
+        // WF1b: unless its frozen fill adds crates, decided with the seats below.
+        const bool crateless = dest.package_index >= 0 && out.packages[dest.package_index].weapon_crates == 0 &&
+                               !out.packages[dest.package_index].fill_weapon_count;
+        if (reach && !crateless)
+            race_routes.push_back(RaceRoute{physical, entry_id, id, reach, dest.track_id, dest.package_index});
         if (fam.wumpa && fruit && reach) {
             dest.wumpa_modes = reach;
             if (fam.wumpa == 2) {
@@ -1673,6 +2401,24 @@ static void validate(const J &p, State &out) {
                     need(rows.is_array() && !rows.empty(), "a retail track with box spots has no frozen box block");
                     track = (int)((rows[0][0].get<int64_t>() - AP_BOX_SPOT_RETAIL_BASE) / AP_BOX_SPOT_RETAIL_STRIDE);
                 }
+                const auto toasty = named_table.find("toasty-terrace");
+                const bool toasty_spots = custom && toasty != named_table.end() && dest.named_block == toasty->second.block;
+                const bool shared_catalog = spots->second.file_sha256 == kToastySharedSpots;
+                const bool tt2 = shared_catalog || spots->second.file_sha256 == kToastyTT2Spots;
+                need(toasty_spots == (tt2 || spots->second.file_sha256 == kToastyTT1Spots),
+                     "unrecognized or misplaced Toasty Terrace spot catalog");
+                const bool mask_race = tt2 && out.capability.boost_mode &&
+                    (mode_bits & ((1u << AP_CONTENT_MODE_TROPHY) | (1u << AP_CONTENT_MODE_CTR)));
+                const bool ledges_eligible = mask_race || out.capability.boost_blue_fire;
+                if (toasty_spots) {
+                    const auto &package = out.packages[dest.package_index];
+                    const char *relic_pin = relic_race && package.has_relic_files ? package.relic_lev_sha256 : nullptr;
+                    const auto allowed = toasty_spot_pool(spots->second.lev_sha256, relic_pin, shared_catalog, ledges_eligible);
+                    need(!spots->second.capped && spots->second.pool == (int)allowed.size() &&
+                         std::all_of(spots->second.picked.begin(), spots->second.picked.end(),
+                                     [&](int n) { return allowed.count(n); }),
+                         "Toasty Terrace box pool disagrees with its capability or track");
+                }
                 for (int n : spots->second.picked) {
                     const int64_t code = custom ? ap_named_location_code(dest.named_block, AP_BoxSpot_NamedOffset(n))
                                                 : (int64_t)AP_BoxSpot_RetailCode(track, n);
@@ -1681,6 +2427,10 @@ static void validate(const J &p, State &out) {
                     dest.box_number[slots] = n;
                     State::BoxSpot spot;
                     spot.number = n;
+                    if (toasty_spots) {
+                        spot.toasty_ledge = toasty_ledge(n);
+                        spot.boost_with_mask = spot.toasty_ledge && mask_race;
+                    }
                     need(out.box_spots.emplace(code, spot).second, "two box spots share a location");
                     ++slots;
                 }
@@ -1699,24 +2449,82 @@ static void validate(const J &p, State &out) {
                     }
             } else if (dest.package_index >= 0) {
                 const auto &pkg = out.packages[dest.package_index];
+                const auto &descriptor = *packages.at(track.at("package_id").get<std::string>());
                 const auto excluded = out.crate_exclusions.find(dest.track_id);
+                std::vector<int> carried_ordinals;
+                if (carry_rulings) {
+                    const auto &catalog = registry.at("sanity_exclusions");
+                    const std::string source = ruling_pin(out, descriptor, pkg.lev_sha256,
+                        [&](const std::string &pin) { return catalog.contains(pin); });
+                    if (!source.empty() && inherited_ruling_history(out, descriptor, pkg.lev_sha256))
+                        for (const auto &crate : catalog.at(source))
+                            if (crate.value("family", std::string("weapon_crate")) == "weapon_crate"
+                                && crate.at("ordinal").get<int>() <= pkg.weapon_crates)
+                                carried_ordinals.push_back(crate.at("ordinal").get<int>());
+                }
+                need(carried_ordinals.empty() || excluded != out.crate_exclusions.end(),
+                     "fallback seating is missing carried crate exclusions");
                 if (excluded != out.crate_exclusions.end()) {
                     auto &ex = excluded->second;
                     need(ex.lev == pkg.lev_sha256 && pkg.weapon_crates >= ex.ordinals.back(), "crate exclusions disagree with package");
+                    need(ex.carried == !carried_ordinals.empty() && (!ex.carried || carried_ordinals == ex.ordinals),
+                         "carried crate exclusions disagree with reviewed ordinals");
                     dest.box_excluded_count = (int)ex.ordinals.size();
+                    dest.box_excluded_ordinals_only = ex.carried;
                     for (int n = 0; n < dest.box_excluded_count; ++n) {
                         dest.box_excluded[n] = ex.ordinals[n];
                         for (int axis = 0; axis < 3; ++axis) dest.box_excluded_pos[n][axis] = ex.positions[n][axis];
                     }
                     ex.used = true;
                 }
-                slots = box_seats(pkg.weapon_crates - dest.box_excluded_count);
+                if (pkg.weapon_crates > 0 && has_sanity && p["sanity"].contains("exclusion_version")
+                    && !inherited_ruling_history(out, descriptor, pkg.lev_sha256))
+                    require_reviewed_fallback_exclusions(registry.at("sanity_exclusions"), pkg.lev_sha256, dest);
+                // WF1: a LEV measured without weapon crates seats its fallback
+                // boxes on the crates its frozen fill adds, at most 15.
+                const int seat_crates = pkg.weapon_crates == 0 && pkg.fill_weapon_count ? pkg.fill_weapon_count
+                                                                                         : pkg.weapon_crates;
+                int limit = seat_crates;
+                // A reviewed pickup prefix bounds the LEV's own crates only.
+                if (const auto *counts = reviewed_pickup_counts(out, descriptor, pkg.lev_sha256))
+                    if (seat_crates == pkg.weapon_crates) limit = std::min(limit, counts->at(0).get<int>());
+                const auto *past_prefix = std::upper_bound(dest.box_excluded,
+                    dest.box_excluded + dest.box_excluded_count, limit);
+                slots = box_seats(limit - (int)(past_prefix - dest.box_excluded));
                 slots = std::min(slots, out.item_boxes.box_count);
-                dest.box_crates = slots ? pkg.weapon_crates : 0;
+                dest.box_crates = slots ? seat_crates : 0;
+                dest.box_reviewed_crates = slots && limit < seat_crates ? limit : 0;
                 for (int b = 0; b < slots; ++b)
                     dest.box_locations[b] = dest.named_block >= 0
                         ? ap_named_location_code(dest.named_block, AP_NAMED_OFF_ITEM_BOX_1 + b)
                         : 35017000 + 15 * (dest.custom_slot - 1) + b;
+                if (p["item_boxes"].contains("seat_spots")) {
+                    const auto replacements = out.seat_spot_sets.find(dest.track_id);
+                    const auto &catalog = registry.at("seat_spots_v2");
+                    const auto reviewed = catalog.find(pkg.lev_sha256);
+                    std::vector<int> picked;
+                    for (int b = 0; reviewed != catalog.end() && b < slots; ++b) {
+                        const int excluded_count = (int)(past_prefix - dest.box_excluded);
+                        const long ordinal = AP_BoxSeat_Original(
+                            (long)(((long long)b * (limit - excluded_count)) / slots),
+                            dest.box_excluded, excluded_count) + 1;
+                        const auto placement = reviewed->find(std::to_string(ordinal));
+                        if (placement == reviewed->end()) continue;
+                        picked.push_back(b + 1);
+                        dest.box_seat_spots |= 1u << b;
+                        State::BoxSpot spot;
+                        spot.number = b + 1;
+                        spot.reviewed = &*placement;
+                        need(out.box_spots.emplace(dest.box_locations[b], spot).second,
+                             "two box spots share a location");
+                    }
+                    if (replacements == out.seat_spot_sets.end()) {
+                        need(picked.empty(), "missing reviewed seat spots");
+                    } else {
+                        need(picked == replacements->second, "seat spots disagree with reviewed fallback seats");
+                        out.seat_spot_sets.erase(replacements);
+                    }
+                }
             }
             dest.box_count = slots;
             for (int b = 0; b < slots; ++b) {
@@ -1741,6 +2549,8 @@ static void validate(const J &p, State &out) {
         if (used_tracks.count(pair.first)) continue;
         const J &track = *tracks.at(pair.first);
         const ctr_content_leg &leg = pair.second.leg;
+        need(!track.contains("letters"), "origin letters require a standalone CTR Challenge");
+        need(!track.contains("placed_letters"), "placed letters require a standalone CTR Challenge");
         need(track.at("modes") == J::array({"trophy"}) && track.at("capabilities") == J::array({"trophy"}) &&
              track.at("field_size") == 8, "a track raced only in cups lists the trophy mode only");
         if (leg.retail_id >= 0) need(retail_ids.insert(leg.retail_id).second, "unknown or duplicate retail track");
@@ -1891,10 +2701,8 @@ static void validate(const J &p, State &out) {
                             // `standalone_laps` (A4-13) is inert on a venue raced
                             // nowhere else; accept it bounds-checked, then compare.
                             J held = track;
-                            if (held.contains("standalone_laps")) {
-                                number(held["standalone_laps"], 2, 2);
-                                held.erase("standalone_laps");
-                            }
+                            int ignored_standalone, ignored_relic;
+                            cortex_lap_fields(held, ignored_standalone, ignored_relic);
                             need(!cortex_seen && held == J{{"id", row["id"]}, {"origin", "cortex_vortex"}, {"package_id", row["package_id"]},
                                                             {"display_name", row["name"]}, {"laps", row["laps"]}, {"modes", J::array({"trophy"})},
                                                             {"capabilities", J::array({"trophy"})}, {"field_size", 8}},
@@ -2026,10 +2834,8 @@ static void validate(const J &p, State &out) {
                     // `standalone_laps` (A4-13) is inert on a venue raced
                     // nowhere else; accept it bounds-checked, then compare.
                     J held = track;
-                    if (held.contains("standalone_laps")) {
-                        number(held["standalone_laps"], 2, 2);
-                        held.erase("standalone_laps");
-                    }
+                    int ignored_standalone, ignored_relic;
+                    cortex_lap_fields(held, ignored_standalone, ignored_relic);
                     need(!cortex_seen && held == J{{"id", row["id"]}, {"origin", "cortex_vortex"}, {"package_id", row["package_id"]},
                                                     {"display_name", row["name"]}, {"laps", row["laps"]}, {"modes", J::array({"trophy"})},
                                                     {"capabilities", J::array({"trophy"})}, {"field_size", 8}},
@@ -2047,11 +2853,18 @@ static void validate(const J &p, State &out) {
             if (plan_laps) {
                 std::string title;
                 out.bosses.lap[k] = venue_lap(track_id, title);
-                lap_uses.push_back(LapUse{track_id, title, nid, pad, "boss_race", "", eid, out.bosses.lap[k]});
+                // A6-48: the Final Challenge (k 5, after every other lap
+                // route) pays a lap only for a track some other race reaches.
+                if (final_only && eid == kFinalEncounter &&
+                    std::none_of(lap_uses.begin(), lap_uses.end(), [&](const LapUse &u) { return u.track == track_id; }))
+                    out.bosses.lap[k] = 0;
+                if (out.bosses.lap[k])
+                    lap_uses.push_back(LapUse{track_id, title, nid, pad, "boss_race", "", eid, out.bosses.lap[k]});
             }
             {
                 std::string title;
                 out.bosses.wumpa[k] = wumpa_code(track_id, title);
+                if ((safe_pickups || final_only) && !repeatable_tracks.count(track_id)) out.bosses.wumpa[k] = 0;
                 if (out.bosses.wumpa[k])
                     wumpa_uses.push_back(RaceUse{track_id, title, nid, pad, "boss_race", "", eid, out.bosses.wumpa[k]});
             }
@@ -2240,8 +3053,83 @@ static void validate(const J &p, State &out) {
     // instead (A3-7, a 27-cup seed; apworld content_global_checks.checks).
     // The codes and names are the registry's (the apworld's frozen class
     // order).
+    // WF1b (dowlle, 2026-11-26: filled weapon crates "need to count for the
+    // logic for both"): a track whose package states no weapon crates but
+    // whose frozen fill adds some is a route through the filled crates no AP
+    // box takes over in this room, and none when every one is seated. The
+    // seats are the track's standalone pad's box checks: a hand-placed spot
+    // at a crate's exact place and angle, or a fallback box on the fill's
+    // spread seats (apworld content_item_boxes.free_fill_ranks). The lowest
+    // free rank is the route's boost term (content_verify).
+    auto fill_free_rank = [&](const std::string &tid, int package_index) -> int {
+        if (package_index < 0) return 0;
+        const ctr_content_package &pkg = out.packages[package_index];
+        if (pkg.weapon_crates != 0) return 0;
+        std::set<int> seated;
+        for (const auto &pad : out.pads) {
+            if (!pad.occupied || pad.cup || pad.crystal || !pad.box_count || tid != pad.track_id) continue;
+            if (pad.box_spots) {
+                const std::set<int64_t> codes(pad.box_locations, pad.box_locations + pad.box_count);
+                for (const auto &check : p.at("checks"))
+                    if (check.is_object() && check.contains("spot") && check["spot"].is_object() &&
+                        check.contains("location") && check["location"].is_number_integer() &&
+                        codes.count(check["location"].get<int64_t>()))
+                        for (int i = 0; i < pkg.fill_weapon_count; ++i) {
+                            const auto &crate = pkg.fill_weapons[i];
+                            if (check["spot"].value("pos", J()) == J::array({crate.pos[0], crate.pos[1], crate.pos[2]}) &&
+                                check["spot"].value("rot_y", J()) == J(crate.rot[1]))
+                                seated.insert(i);
+                        }
+            } else {
+                const std::set<int> carried(pad.box_excluded, pad.box_excluded + pad.box_excluded_count);
+                std::vector<int> pool;
+                for (int n = 1; n <= pad.box_crates; ++n) if (!carried.count(n)) pool.push_back(n);
+                const int seats = std::min((int)pool.size(), pad.box_count);
+                for (int i = 0; i < seats; ++i) seated.insert(pool[i * pool.size() / seats] - 1);
+            }
+        }
+        int best = -1;
+        for (int i = 0; i < pkg.fill_weapon_count; ++i)
+            if (!seated.count(i)) best = best < 0 ? pkg.fill_weapons[i].rank : std::min(best, (int)pkg.fill_weapons[i].rank);
+        if (best >= 0) out.fill_crate_rank[tid] = best;
+        return best;
+    };
+    out.fill_crate_rank.clear();
+    out.fill_crate_rank_unseated.clear();
+    race_routes.erase(std::remove_if(race_routes.begin(), race_routes.end(),
+                                     [&](const RaceRoute &r) { return fill_free_rank(r.track, r.package_index) < 0; }),
+                      race_routes.end());
+    for (const auto &r : race_routes)
+        for (auto &pad : out.pads)
+            if (pad.occupied && !pad.cup && r.pad == "pad:" + std::to_string(pad.physical) && r.package_index >= 0 &&
+                out.packages[r.package_index].weapon_crates == 0)
+                pad.fill_weapon_route = 1;
+    // Boss races and boss cups on a filled venue take its rank too
+    // (content_verify), also when the venue is raced nowhere else.
+    for (const auto &track : p.at("tracks"))
+        if (track.is_object() && track.value("origin", std::string()) == "custom" && track.contains("package_id") &&
+            package_index.count(track["package_id"].get<std::string>()))
+        {
+            const std::string tid = track.at("id").get<std::string>();
+            const ctr_content_package &pkg = out.packages[package_index.at(track["package_id"].get<std::string>())];
+            fill_free_rank(tid, package_index.at(track["package_id"].get<std::string>()));
+            for (int i = 0; pkg.weapon_crates == 0 && i < pkg.fill_weapon_count; ++i) {
+                const auto rank = out.fill_crate_rank_unseated.find(tid);
+                if (rank == out.fill_crate_rank_unseated.end() || pkg.fill_weapons[i].rank < rank->second)
+                    out.fill_crate_rank_unseated[tid] = pkg.fill_weapons[i].rank;
+            }
+        }
+    cup_hit_routes.erase(std::remove_if(cup_hit_routes.begin(), cup_hit_routes.end(),
+                                        [&](const CupHitRoute &r) {
+                                            // A leg track with no standalone pad has no seats.
+                                            if (fill_free_rank(r.track, r.package_index) >= 0) return false;
+                                            r.dest->shared_weapon_route = 0;
+                                            return true;
+                                        }),
+                         cup_hit_routes.end());
     std::sort(race_routes.begin(), race_routes.end(),
               [](const RaceRoute &a, const RaceRoute &b) { return a.physical < b.physical; });
+    fam.itemsanity_cup_routes = out.itemsanity && race_routes.empty();
     std::vector<std::pair<int, J>> hit_route_list;
     for (const auto &r : race_routes)
         for (int m = 0; m < 2; ++m)
@@ -2374,6 +3262,17 @@ static void validate(const J &p, State &out) {
             out.boosts[id] = number(bare["boost"], 1, boost_ceiling);
             bare.erase("boost");
         }
+        const auto box_spot = out.box_spots.find(id);
+        const bool boost_with_mask = box_spot != out.box_spots.end() && box_spot->second.boost_with_mask;
+        need(boost_with_mask == bare.contains("boost_with_mask"),
+             "Toasty Terrace Mask alternative disagrees with its spot or capability");
+        if (boost_with_mask) {
+            need(bare["boost_with_mask"] == true, "Toasty Terrace Mask alternative must be true");
+            bare.erase("boost_with_mask");
+        }
+        if (box_spot != out.box_spots.end() && box_spot->second.toasty_ledge)
+            need(!bare.contains("stats") && check.value("boost", 0) == (out.capability.boost_blue_fire ? 3 : 0),
+                 "Toasty Terrace ledge boost rank disagrees with its capability");
         // A hand-placed box's spot (A3-14): exactly on the box checks of a
         // track with a spot set, its number the one the code was derived
         // from; the position is read as given (LEV width checks only).
@@ -2389,6 +3288,9 @@ static void validate(const J &p, State &out) {
             found->second.y = (short)number(spot["pos"][1], -32768, 32767);
             found->second.z = (short)number(spot["pos"][2], -32768, 32767);
             found->second.rot_y = (short)number(spot["rot_y"], -32768, 32767);
+            if (const J *reviewed = found->second.reviewed)
+                need(spot["pos"] == reviewed->at("pos") && spot["rot_y"] == reviewed->at("rot_y"),
+                     "box spot position disagrees with the reviewed fallback seat");
             found->second.seen = true;
             bare.erase("spot");
         }
@@ -2402,19 +3304,114 @@ static void validate(const J &p, State &out) {
             bare.erase("stats");
         }
         need(out.checks.insert(id).second && expected_checks.count(id) && bare == expected_checks.at(id), "check identity or route ownership mismatch");
+        std::set<int> nodes;
+        for (const auto &route : bare.at("routes"))
+            nodes.insert(tracker_nodes.at(route.at("own_pad_id").get<std::string>()));
+        for (int node : nodes)
+            out.tracker_locations[node].push_back(id);
     }
+    // Cup pages also show the boxes their legs can award. The plan keeps the
+    // box's logic on its standalone pad because the leg uses the same check.
+    auto tracker_cup_boxes = [&](const ctr_content_pad &cup) {
+        if (!cup.cup) return;
+        auto &node = out.tracker_locations[cup.physical];
+        for (const auto &leg : cup.legs) {
+            if (leg.track_pad < 0) continue;
+            const auto track = std::find_if(out.pads.begin(), out.pads.end(), [&](const ctr_content_pad &pad) {
+                return pad.physical == leg.track_pad;
+            });
+            if (track == out.pads.end()) continue;
+            for (int i = 0; i < track->box_count; ++i)
+                if (track->box_locations[i] > 0) node.push_back(track->box_locations[i]);
+        }
+        std::sort(node.begin(), node.end());
+        node.erase(std::unique(node.begin(), node.end()), node.end());
+    };
+    for (const auto &cup : out.pads) tracker_cup_boxes(cup);
+    for (const auto &cup : out.garage_cups) tracker_cup_boxes(cup);
     // Hand-placed box spots (A3-14): every set names a pad track, every spot
     // box carried its spot, and the pads take the positions.
     for (const auto &pair : out.spot_sets) need(pair.second.used, "a box spot set names no pad track");
+    if (p.contains("capability") && (p["capability"].contains("finish_floors") || (carry_rulings && out.capability.boost_mode))) {
+        // The list names exactly the plan's tracks using the Royal Raceway finish ruling.
+        std::vector<std::string> reviewed;
+        for (const auto &track : p["tracks"]) {
+            if (track["origin"] != "custom") continue;
+            for (const auto &pkg : p["packages"]) if (pkg["id"] == track["package_id"])
+                for (const auto &file : pkg["files"]) if (file["role"] == "lev"
+                        && ruling_pin(out, pkg, text(file["sha256"]),
+                                      [](const std::string &pin) { return pin == kRoyalPickupPin; }) == kRoyalPickupPin)
+                    reviewed.push_back(track["id"].get<std::string>());
+        }
+        std::sort(reviewed.begin(), reviewed.end());
+        std::vector<std::string> named;
+        for (const auto &id : p["capability"].value("finish_floors", J::array())) named.push_back(id.get<std::string>());
+        need(named == reviewed, "capability.finish_floors does not name exactly the reviewed tracks");
+    }
+    if (p.contains("capability") && (p["capability"].contains("finish_free") || (carry_rulings && out.capability.boost_mode))) {
+        // The list names exactly the plan's tracks using the Green Hill Raceway finish ruling.
+        std::vector<std::string> reviewed;
+        for (const auto &track : p["tracks"]) {
+            if (track["origin"] != "custom") continue;
+            for (const auto &pkg : p["packages"]) if (pkg["id"] == track["package_id"])
+                for (const auto &file : pkg["files"]) if (file["role"] == "lev"
+                        && ruling_pin(out, pkg, text(file["sha256"]),
+                                      [](const std::string &pin) { return pin == kGreenHillPickupPin; }) == kGreenHillPickupPin)
+                    reviewed.push_back(track["id"].get<std::string>());
+        }
+        std::sort(reviewed.begin(), reviewed.end());
+        std::vector<std::string> named;
+        for (const auto &id : p["capability"].value("finish_free", J::array())) named.push_back(id.get<std::string>());
+        need(named == reviewed, "capability.finish_free does not name exactly the reviewed tracks");
+    }
+    if (has_boxes && p["item_boxes"].contains("pickup_rules")) {
+        for (const auto &id : p["item_boxes"]["pickup_rules"]) {
+            bool valid = false;
+            for (const auto &track : p["tracks"]) if (track["id"] == id && track["origin"] == "custom") {
+                bool pin = false, seated = false;
+                for (const auto &pkg : p["packages"]) if (pkg["id"] == track["package_id"])
+                    for (const auto &file : pkg["files"]) if (file["role"] == "lev")
+                        pin = is_pickup_ruling_pin(ruling_pin(out, pkg, text(file["sha256"]), is_pickup_ruling_pin));
+                for (const auto &entry : p["entries"]) if (entry["kind"] == "track" && entry["track_id"] == id)
+                    for (const auto &pad : p["pads"]) seated |= pad["entry_id"] == entry["id"];
+                valid = pin && seated && !out.spot_sets.count(id.get<std::string>());
+            }
+            need(valid, "pickup_rules names an unsupported physical pickup revision");
+        }
+    }
     for (const auto &pair : out.crate_exclusions) need(pair.second.used, "crate exclusions name no fallback pad track");
+    need(out.seat_spot_sets.empty(), "seat spots name no fallback pad track");
     for (const auto &pair : out.box_spots) need(pair.second.seen, "a box spot check carries no spot");
     for (auto &pad : out.pads) {
-        if (!pad.box_spots) continue;
+        // Fallback pads place only their reviewed seat spots here; the WF1
+        // filled-crate checks below cover hand-placed spot pads only.
+        int on_fill = 0;
+        const ctr_content_package *filled =
+            pad.box_spots && pad.package_index >= 0 ? &out.packages[pad.package_index] : nullptr;
+        std::set<int> claimed;
         for (int b = 0; b < pad.box_count && b < AP_BOX_SPOT_MAX_NUMBER; ++b) {
+            if (!pad.box_spots && (b >= AP_NAMED_ITEM_BOX_SLOTS || !(pad.box_seat_spots & (1u << b))))
+                continue;
             const auto &spot = out.box_spots.at(pad.box_locations[b]);
             pad.box_pos[b][0] = spot.x; pad.box_pos[b][1] = spot.y; pad.box_pos[b][2] = spot.z;
             pad.box_rot_y[b] = spot.rot_y;
+            for (int i = 0; filled && i < filled->fill_weapon_count; ++i) {
+                const auto &crate = filled->fill_weapons[i];
+                if (crate.pos[0] == spot.x && crate.pos[1] == spot.y && crate.pos[2] == spot.z) {
+                    // One box per filled crate, at the crate's own angle.
+                    need(crate.rot[1] == spot.rot_y && claimed.insert(i).second,
+                         "box spot picks disagree with box_count or the pool");
+                    ++on_fill;
+                }
+            }
         }
+        // WF1: fallback seats on filled crates pick at most 15 and stand every
+        // box on a crate; spots that are not seats stand none on a crate.
+        const auto set = out.spot_sets.find(pad.track_id);
+        if (pad.box_spots && set != out.spot_sets.end())
+            need(set->second.capped ? on_fill == pad.box_count && pad.box_count > 0
+                                    : (on_fill == 0 || (on_fill == pad.box_count && pad.box_count <= AP_BOX_SPOT_PICK)),
+                 "box spot picks disagree with box_count or the pool");
     }
     for (auto &pad : out.pads) {
         if (!pad.occupied) continue;
@@ -2527,16 +3524,18 @@ static void validate(const J &p, State &out) {
     need(pad_mode != PAD_REQ_VANILLA || manual_ids.empty(), "manual rules need a random pad requirement mode");
     if (pad_mode == PAD_REQ_VANILLA) vanilla_pads(out);
     else if (has_pad_requirements) {
-        // A drawn stage keeps its count ceiling (Keys excepted), and a stage 2
+        // A drawn stage keeps its pool-scaled ceiling, and a stage 2
         // asks more than its pad's stage 1, the apworld's check_record. The
         // draw itself is not redone.
         for (const auto &pair : stage1_ids) {
             const ctr_content_pad &pad = *manual_pad.at(pair.first);
-            need(pad.rule_mask == (1u << 14) || pad.rule_count <= 8, "a drawn stage 1 asks above its count ceiling");
+            need(pad.rule_count <= ap_content_random_pad_cap(pad.rule_mask, 1, out.items.data()),
+                 "a drawn stage 1 asks above its count ceiling");
         }
         for (const auto &pair : stage2_ids) {
             const ctr_content_pad &pad = *stage2_pad.at(pair.first);
-            need(pad.stage2_mask == (1u << 14) || pad.stage2_count <= 4, "a drawn stage 2 asks above its count ceiling");
+            need(pad.stage2_count <= ap_content_random_pad_cap(pad.stage2_mask, 2, out.items.data()),
+                 "a drawn stage 2 asks above its count ceiling");
             need(!pad.has_rule || pad.stage2_count > pad.rule_count || (pad.rule_mask & ~pad.stage2_mask),
                  "a stage 2 asks no more than its stage 1");
         }
@@ -2730,9 +3729,13 @@ static void validate(const J &p, State &out) {
                 supply = tier_base[b.final_unlock];
                 relic = J{{"op", "count"}, {"item", 35010001 + b.final_unlock}, {"count", n}};
             }
-            need(supply >= 1 && n <= supply, "the Final Challenge relic count is above the base supply its mode can count");
-            final_terms.push_back(relic);
-            want["oxide:final"] = all_of(final_terms);
+            // A4-79: a count of 0 asks no relic (no supply needed); the door keeps the
+            // companion terms alone, or `always` when there are none.
+            if (n > 0) {
+                need(supply >= 1 && n <= supply, "the Final Challenge relic count is above the base supply its mode can count");
+                final_terms.push_back(relic);
+            }
+            want["oxide:final"] = final_terms.empty() ? J{{"op", "always"}} : all_of(final_terms);
             ids.push_back("oxide:final");
         }
         need(boss_requirement_ids == ids, "encounter requirement ids do not match the bosses record");
@@ -2768,7 +3771,9 @@ static int parse_content_plan(const nlohmann::json &j) {
         need(j.is_object() && j.size() == 3u + (traps ? 1u : 0u) + (hit_block ? 1u : 0u) + (win_block ? 1u : 0u) &&
              j.contains("schema_version") &&
              j.contains("content_plan") && j.contains("ctr_options"), "unsupported or incomplete record fields");
-        need(number(j["schema_version"]) == 18, "content-plan global schema must be 18");
+        // Schema 19 carries `track_fill_v1`: the room is the opt-in, so a
+        // release client applies its frozen fill without a launch switch.
+        const int schema_version = number(j["schema_version"], 18, 19);
         const J &co = j["ctr_options"];
         J base=co;
         for(const char *key:{"include_battle_arenas","include_arcade_arenas","crystalsanity"})base.erase(key);
@@ -2819,7 +3824,8 @@ static int parse_content_plan(const nlohmann::json &j) {
             base.erase("relic_progression");
         }
         fields(base, {"schema_version", "world_version", "content_plan", "goal", "goal_oxide", "goal_bosses", "goal_gems", "starting_character", "character_unlocks", "progressive_boost", "progressive_stats", "hit_character", "death_link", "deathlink_amnesty"});
-        need(number(co["schema_version"]) == 18 && co["content_plan"] == true, "inconsistent content-plan envelope");
+        need(number(co["schema_version"]) == schema_version && co["content_plan"] == true,
+             "inconsistent content-plan envelope");
         need(co["goal"] == -1 && co["character_unlocks"].is_boolean() && co["hit_character"].is_boolean(),
              "unsupported content-plan options");
         const int boost_mode = number(co["progressive_boost"], 0, 2), stats_mode = number(co["progressive_stats"], 0, 2);
@@ -2827,6 +3833,8 @@ static int parse_content_plan(const nlohmann::json &j) {
         State candidate;
         envelope_box_colours = box_colours && co["color_boxes_by_item"] == true;
         validate(j["content_plan"], candidate);
+        need(has_feature(j["content_plan"], kTrackFill) == (schema_version == 19),
+             "track fill required feature and room schema disagree");
         bool arenas=false,arcade=false,pickups=false;
         for(const auto &pad:candidate.pads)if(pad.occupied && pad.crystal) {
             arenas=true;arcade |= AP_ArcadeArenaIndex(pad.retail_id)>=0;pickups |= pad.crystal_count>0;
@@ -3073,18 +4081,87 @@ static int parse_content_plan(const nlohmann::json &j) {
         }
         state = std::move(candidate);
         if (traps) ap_seedcfg_parse_trap_identities(j, 18);
-        ctr_cfg.schema_version = 18; // commit after complete validation
+        ctr_cfg.schema_version = schema_version; // commit after complete validation
         return 2;
     } catch (const std::exception &e) {
         ctr_cfg.hit.valid = 0; // a Hit block parsed before the refusal never stays active
         std::memset(&ctr_wumpa_shop, 0, sizeof ctr_wumpa_shop);
-        forget(); hit_reject("content_plan: %s", e.what()); return 0;
+        forget();
+        hit_reject("content_plan: %s", e.what());
+        return 0;
     }
 }
 
-extern "C" int ap_content_plan_present(void) { return content_plan::state.parsed && ctr_cfg.schema_version == 18 && !ctr_cfg.seed_rejected; }
+extern "C" int ap_content_plan_present(void) {
+    return content_plan::state.parsed && (ctr_cfg.schema_version == 18 || ctr_cfg.schema_version == 19)
+        && !ctr_cfg.seed_rejected;
+}
+extern "C" int ap_content_track_fill_available(const char *lev_sha, const char *vrm_sha, unsigned int laps) {
+    const auto *entry = content_plan::bundled_fill(lev_sha, vrm_sha, laps);
+    return entry && entry->relic;
+}
+static bool read_bundled_fill(const char *assets, const char *lev_sha, const char *vrm_sha,
+                              unsigned int laps, bool relic, ctr_content_package &package,
+                              std::vector<ctr_content_fill_crate> &crates,
+                              std::vector<ctr_content_fill_weapon> &weapons) {
+    using namespace content_plan;
+    const auto *entry = bundled_fill(lev_sha, vrm_sha, laps);
+    if (!assets || !entry || !(relic ? entry->relic : entry->arcade)) return false;
+    try {
+        std::ifstream input(std::string(assets) + "/track_fill/" + entry->path, std::ios::binary | std::ios::ate);
+        const auto size = input.tellg();
+        need(input && size > 0 && size <= 128 * 1024, "missing or oversized bundled track fill");
+        std::string raw((size_t)size, '\0');
+        input.seekg(0);
+        need((bool)input.read(raw.data(), size), "could not read bundled track fill");
+        const auto fill = J::parse(raw);
+        need(fill.at("fill_sha256") == entry->fill_sha, "bundled track fill differs from the client pin");
+        const auto &times = fill.at("relic_targets");
+        int ticks[3] = {};
+        if (!times.is_null()) {
+            ticks[0] = number(times.at("sapphire"), 1, 960 * 60 * 60);
+            ticks[1] = number(times.at("gold"), 1, 960 * 60 * 60);
+            ticks[2] = number(times.at("platinum"), 1, 960 * 60 * 60);
+            need(ticks[0] > ticks[1] && ticks[1] > ticks[2], "invalid bundled track fill targets");
+        }
+        fill_record(fill, lev_sha, vrm_sha, entry->laps, ticks, crates, weapons, package);
+        std::copy(ticks, ticks + 3, package.relic_targets);
+        return true;
+    } catch (const std::exception &e) {
+        ap_cfg_log("[TrackFill] bundled file refused: %s\n", e.what());
+        return false;
+    }
+}
+extern "C" int ap_content_track_fill_bundled(const char *assets, const char *lev_sha, const char *vrm_sha,
+                                            unsigned int laps,
+                                            ctr_content_fill_crate *crates, int *targets) {
+    std::vector<ctr_content_fill_crate> parsed;
+    std::vector<ctr_content_fill_weapon> weapons;
+    ctr_content_package package{};
+    if (!crates || !targets ||
+        !read_bundled_fill(assets, lev_sha, vrm_sha, laps, true, package, parsed, weapons)) return 0;
+    std::copy(parsed.begin(), parsed.end(), crates);
+    std::copy(std::begin(package.relic_targets), std::end(package.relic_targets), targets);
+    return (int)parsed.size();
+}
+extern "C" int ap_content_track_fill_arcade(const char *assets, const char *lev_sha, const char *vrm_sha,
+                                           unsigned int laps, ctr_content_package *package,
+                                           ctr_content_fill_weapon *weapons) {
+    const auto *entry = content_plan::bundled_fill(lev_sha, vrm_sha, laps);
+    if (!entry || !entry->arcade) return 0;
+    std::vector<ctr_content_fill_crate> crates;
+    std::vector<ctr_content_fill_weapon> parsed;
+    if (!read_bundled_fill(assets, lev_sha, vrm_sha, laps, false, *package, crates, parsed)) return -1;
+    std::copy(parsed.begin(), parsed.end(), weapons);
+    package->fill_weapon_count = (int)parsed.size();
+    package->fill_weapons = weapons;
+    return 1;
+}
 extern "C" int ap_content_plan_active(void) { return ap_content_plan_present() && content_plan::state.bound; }
 extern "C" uint64_t ap_content_plan_epoch(void) { return ap_content_plan_active() ? content_plan::epoch : 0; }
+extern "C" uint64_t ap_content_plan_room_identity(void) {
+    return ap_content_plan_active() ? content_plan::state.room_identity : 0;
+}
 extern "C" const ctr_content_pad *ap_content_plan_pad(int physical) {
     if (ap_content_plan_active() && physical >= AP_CONTENT_GARAGE_CUP_PAD && physical < AP_CONTENT_GARAGE_CUP_PAD + 4) {
         const int g = physical - AP_CONTENT_GARAGE_CUP_PAD;
@@ -3094,6 +4171,14 @@ extern "C" const ctr_content_pad *ap_content_plan_pad(int physical) {
     return nullptr;
 }
 extern "C" int ap_content_plan_cortex(void) { return ap_content_plan_active() && content_plan::state.cortex; }
+extern "C" const int64_t *ap_content_plan_tracker_locations(int node, int *count) {
+    *count = 0;
+    if (!ap_content_plan_active()) return nullptr;
+    const auto it = content_plan::state.tracker_locations.find(node);
+    if (it == content_plan::state.tracker_locations.end()) return nullptr;
+    *count = (int)it->second.size();
+    return it->second.data();
+}
 extern "C" const ctr_content_sanity *ap_content_plan_sanity(const char *track_id) {
     if (!ap_content_plan_active() || !track_id) return nullptr;
     const auto it = content_plan::state.sanity.find(track_id);
@@ -3113,9 +4198,17 @@ extern "C" int ap_content_plan_sanity_pad(int physical, int family, int64_t *out
 extern "C" const ctr_content_package *ap_content_plan_package(int index) {
     return ap_content_plan_active() && index >= 0 && index < content_plan::state.package_count ? &content_plan::state.packages[index] : nullptr;
 }
-extern "C" const char *ap_content_plan_package_json(int index) {
-    return ap_content_plan_active() && index >= 0 && index < content_plan::state.package_count
-               ? content_plan::state.package_json[index].c_str() : "";
+extern "C" const char *ap_content_plan_package_json(int index, int baked_wumpa) {
+    using namespace content_plan;
+    const auto *package = ap_content_plan_package(index);
+    if (!package) return "";
+    auto &saved = state.package_json[index];
+    if (package->fill_fruit_count >= 2) {
+        auto descriptor = J::parse(saved);
+        descriptor["capabilities"]["wumpa"] = baked_wumpa != 0;
+        saved = descriptor.dump();
+    }
+    return saved.c_str();
 }
 extern "C" const ctr_content_checks *ap_content_plan_checks(void) {
     static const ctr_content_checks none{};
@@ -3134,6 +4227,9 @@ extern "C" int ap_content_plan_check_boost(int64_t location) {
     if (!ap_content_plan_active()) return 0;
     const auto it = content_plan::state.boosts.find(location);
     return it == content_plan::state.boosts.end() ? 0 : it->second;
+}
+extern "C" int ap_content_plan_check_requires_stats(int64_t location) {
+    return ap_content_plan_active() && content_plan::state.stat_checks.count(location) != 0;
 }
 extern "C" const ctr_content_item_boxes *ap_content_plan_item_boxes(void) {
     static const ctr_content_item_boxes none{};
@@ -3177,6 +4273,11 @@ extern "C" int ap_content_plan_bind(const char *seed, int team, int slot, const 
         need(actual == state.checks, "room locations differ from content plan");
         const std::string identity = J::array({seed, team, slot, state.canonical}).dump();
         if (identity != previous_identity) { ++epoch; previous_identity = identity; }
+        // Stable across processes and independent of the current transport.
+        uint64_t hash = UINT64_C(14695981039346656037);
+        for (unsigned char byte : identity)
+            hash = (hash ^ byte) * UINT64_C(1099511628211);
+        state.room_identity = hash ? hash : 1;
         state.bound = true;
         return 1;
     } catch (const std::exception &e) {

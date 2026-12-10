@@ -681,6 +681,27 @@ void VehPickupItem_ShootNow(struct Driver *d, s32 weaponID, s32 flags)
 	AP_NavRec_NoteItemFire(d, weaponID);
 #endif
 
+#ifdef CTR_AP
+	// Warp Ball steers along the restart-point path, which a Crystal Challenge
+	// or battle arena does not have. Whatever granted one (a stale held item, a
+	// trap, a mod), fire a Missile instead of walking off a null node table. The
+	// singleton flag is released because no Warp Ball exists. The missile branch
+	// picks its model and launch from heldItemID, so that becomes a Missile too
+	// (a Warp Ball is single-use, like Missile 1x).
+	{
+		struct GameTracker *wbGGT = GAME_TRACKER;
+		struct Level *wbLevel = wbGGT->level1;
+		if (weaponID == 9 && !AP_WarpballPathUsable((wbGGT->gameMode1 & (BATTLE_MODE | CRYSTAL_CHALLENGE)) != 0,
+		                                            wbLevel != NULL ? wbLevel->cnt_restart_points : 0,
+		                                            wbLevel != NULL && PSX_GET(wbLevel->ptr_restart_points) != NULL))
+		{
+			wbGGT->gameMode1 &= ~WARPBALL_HELD;
+			d->heldItemID = HELD_ITEM_MISSILE_1X;
+			weaponID = 2;
+		}
+	}
+#endif
+
 #ifndef CTR_NATIVE
 	// NOTE(aalhendi): Taking each label's address keeps GCC's case blocks alive,
 	// while dispatch still reads the original resident jump table.
@@ -826,6 +847,12 @@ void VehPickupItem_ShootNow(struct Driver *d, s32 weaponID, s32 flags)
 				}
 			}
 		}
+#ifdef CTR_AP
+		// A boss kit's missile or bomb (not in the garage's retail table) takes
+		// the player when the retail rules above found nobody. NULL otherwise.
+		if (victim == 0)
+			victim = AP_BossKitShotTarget(d);
+#endif
 
 		if ((d->heldItemID == HELD_ITEM_MISSILE_1X) || (d->heldItemID == HELD_ITEM_MISSILE_3X))
 		{
@@ -1333,6 +1360,9 @@ void VehPickupItem_ShootNow(struct Driver *d, s32 weaponID, s32 flags)
 		mw->flags = 0;
 
 		RB_MinePool_Add(mw);
+#ifdef CTR_AP
+		RB_MinePool_BossMine(mw, weaponInst);
+#endif
 		VehPickupItem_PotionThrow(mw, weaponInst, flags);
 
 		shootScratch.mineProbeTop.x = (s16)(u16)weaponInst->matrix.t[0];
@@ -1516,6 +1546,9 @@ void VehPickupItem_ShootNow(struct Driver *d, s32 weaponID, s32 flags)
 		}
 
 		RB_MinePool_Add(mw);
+#ifdef CTR_AP
+		RB_MinePool_BossMine(mw, weaponInst);
+#endif
 
 		gamepad = &GAMEPADS->gamepad[d->driverID];
 		potionFlags = flags;
@@ -1696,6 +1729,7 @@ void VehPickupItem_ShootOnCirclePress(struct Driver *d)
 	d->actionsFlagSet &= ~ACTION_WEAPON_FIRE_REQUEST;
 
 #ifdef CTR_AP
+	AP_TrapNoteWeaponFire(d, (int)d->heldItemID);
 	// #145 itemsanity: the live choke point for a player-initiated use. The
 	// request flag is only raised by VehPhysProc after it has already spent the
 	// item (numHeldItems--/noItemTimer), and it is cleared just above, so this

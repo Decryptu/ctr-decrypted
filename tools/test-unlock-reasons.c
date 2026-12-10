@@ -177,34 +177,135 @@ int main(void)
 	expect("cap keeps priority order", ev[2].kind, AP_UNLOCK_GARAGE);
 
 	// ── wording: one line per kind ──
-	AP_UnlockReasonLine(line, (int)sizeof line, AP_UNLOCK_PAD, "Crash Cove", 0);
+	AP_UnlockReasonLine(line, (int)sizeof line, AP_UNLOCK_PAD, "Crash Cove", 0, 0);
 	expect_str("pad line", line, "Crash Cove OPEN");
-	AP_UnlockReasonLine(line, (int)sizeof line, AP_UNLOCK_STAGE2, "Papu's Pyramid", 0);
+	AP_UnlockReasonLine(line, (int)sizeof line, AP_UNLOCK_STAGE2, "Papu's Pyramid", 0, 0);
 	expect_str("stage 2 line", line, "Papu's Pyramid STAGE 2 OPEN");
-	AP_UnlockReasonLine(line, (int)sizeof line, AP_UNLOCK_DOOR, "Glacier Park", 0);
+	AP_UnlockReasonLine(line, (int)sizeof line, AP_UNLOCK_DOOR, "Glacier Park", 0, 0);
 	expect_str("door line", line, "Glacier Park DOOR OPEN");
-	AP_UnlockReasonLine(line, (int)sizeof line, AP_UNLOCK_GARAGE, "Ripper Roo", 0);
+	AP_UnlockReasonLine(line, (int)sizeof line, AP_UNLOCK_GARAGE, "Ripper Roo", 0, 0);
 	expect_str("garage line", line, "Ripper Roo GARAGE OPEN");
-	AP_UnlockReasonLine(line, (int)sizeof line, AP_UNLOCK_GARAGE, "Oxide", 0);
+	AP_UnlockReasonLine(line, (int)sizeof line, AP_UNLOCK_GARAGE, "Oxide", 0, 0);
 	expect_str("oxide garage line", line, "Oxide GARAGE OPEN");
-	AP_UnlockReasonLine(line, (int)sizeof line, AP_UNLOCK_SHOP, "The Lost Ruins", 0);
+	AP_UnlockReasonLine(line, (int)sizeof line, AP_UNLOCK_SHOP, "The Lost Ruins", 0, 0);
 	expect_str("shop line", line, "The Lost Ruins SHOP STOCK OPEN");
 
 	// the one-line-per-item summary of further openings
-	AP_UnlockReasonLine(line, (int)sizeof line, AP_UNLOCK_PAD, "Crash Cove", 1);
+	AP_UnlockReasonLine(line, (int)sizeof line, AP_UNLOCK_PAD, "Crash Cove", 1, 0);
 	expect_str("one more opening", line, "Crash Cove OPEN (+1 MORE)");
-	AP_UnlockReasonLine(line, (int)sizeof line, AP_UNLOCK_PAD, "Crash Cove", 3);
+	AP_UnlockReasonLine(line, (int)sizeof line, AP_UNLOCK_PAD, "Crash Cove", 3, 0);
 	expect_str("three more openings", line, "Crash Cove OPEN (+3 MORE)");
 
 	// long custom-track names are cut so the suffix always fits
 	AP_UnlockReasonLine(line, (int)sizeof line, AP_UNLOCK_PAD,
-	                    "30thAnniversaryAdventureSlot7: CNK Challenge", 0);
+	                    "30thAnniversaryAdventureSlot7: CNK Challenge", 0, 0);
 	expect_str("long name cut at 24", line, "30thAnniversaryAdventure OPEN");
-	AP_UnlockReasonLine(line, (int)sizeof line, AP_UNLOCK_PAD, 0, 0);
+	AP_UnlockReasonLine(line, (int)sizeof line, AP_UNLOCK_PAD, 0, 0, 0);
 	expect_str("missing name", line, "? OPEN");
-	AP_UnlockReasonLine(line, (int)sizeof line, 99, "Odd Kind", 0);
+	AP_UnlockReasonLine(line, (int)sizeof line, 99, "Odd Kind", 0, 0);
 	expect_str("unknown kind falls back", line, "Odd Kind OPEN");
 
-	printf("%s: 70 checks\n", failures ? "FAIL" : "PASS");
+	expect("N. Sanity Beach has no door", AP_UnlockPadDoor(26, 0), -1);
+	expect("Lost Ruins shares the one-Key gate", AP_UnlockPadDoor(27, 1), 0);
+	expect("Glacier Park uses its own two-Key door", AP_UnlockPadDoor(28, 2), 1);
+	expect("Citadel City uses the three-Key door", AP_UnlockPadDoor(29, 3), 2);
+	expect("Gem cups use the cup room door", AP_UnlockPadDoor(25, 2), 3);
+	memset(&b, 0, sizeof b);
+	unsigned held = 0;
+	b.padsBehindDoor[1] = 7;
+	expect("async baseline holds only ready pads", AP_UnlockHeldForDoor(&held, &b, 1), 0);
+	expect("three pads remain held", held, 7);
+	b.doorsReady = (1u << 1) | (1u << 3);
+	b.padOpen = 15; // an additional pad was never held
+	expect("door opens during replay and releases earlier holds", AP_UnlockHeldForDoor(&held, &b, 1), 7);
+	expect("held pads release only once", AP_UnlockHeldForDoor(&held, &b, 1), 0);
+	AP_UnlockReasonLine(line, sizeof line, AP_UNLOCK_DOOR, "Glacier Park", 0, 3);
+	expect_str("folded door line", line, "Glacier Park DOOR OPEN (+3 PADS)");
+	AP_UnlockReasonLine(line, sizeof line, AP_UNLOCK_DOOR, "Cup Room", 0, 1);
+	expect_str("singular folded door line", line, "Cup Room DOOR OPEN (+1 PAD)");
+
+	// ── FN1: a garage is open only when it can be entered ──
+	expect("Ripper Roo stands in N. Sanity Beach", AP_UnlockGarageHub(0), 1);
+	expect("Papu Papu stands in The Lost Ruins", AP_UnlockGarageHub(1), 2);
+	expect("Komodo Joe stands in Glacier Park", AP_UnlockGarageHub(2), 3);
+	expect("Pinstripe stands in Citadel City", AP_UnlockGarageHub(3), 4);
+	expect("Oxide stands in Gem Stone Valley", AP_UnlockGarageHub(4), 0);
+	{
+		static const int keysNeed[AP_UNLOCK_GARAGE_COUNT] = {0, 1, 2, 3, 1};
+		int g;
+		for (g = 0; g < AP_UNLOCK_GARAGE_COUNT; g++)
+		{
+			char name[64];
+			memset(&b, 0, sizeof b);
+			AP_UnlockGarageClassify(&b, g, 0, 3);
+			snprintf(name, sizeof name, "garage %d own gate shut: nothing", g);
+			expect(name, (int)(b.garagesOpen | b.garagesBehindDoor), 0);
+			if (keysNeed[g] > 0)
+			{
+				memset(&b, 0, sizeof b);
+				AP_UnlockGarageClassify(&b, g, 1, keysNeed[g] - 1);
+				snprintf(name, sizeof name, "garage %d one Key short: behind door", g);
+				expect(name, (int)b.garagesBehindDoor, 1 << g);
+				expect(name, (int)b.garagesOpen, 0);
+			}
+			memset(&b, 0, sizeof b);
+			AP_UnlockGarageClassify(&b, g, 1, keysNeed[g]);
+			snprintf(name, sizeof name, "garage %d with its Keys: open", g);
+			expect(name, (int)b.garagesOpen, 1 << g);
+			expect(name, (int)b.garagesBehindDoor, 0);
+		}
+	}
+	{
+		AP_UnlockGarageHold hold;
+		memset(&hold, 0, sizeof hold);
+		memset(&b, 0, sizeof b);
+		b.garagesBehindDoor = 1u << 1;
+		expect("held garage is not announced", (int)AP_UnlockGarageAnnounce(&hold, &b, 0), 0);
+		expect("held garage is remembered", (int)hold.held, 1 << 1);
+		b.garagesBehindDoor = 0;
+		b.garagesOpen = 1u << 1;
+		expect("Keys arrive: announced once", (int)AP_UnlockGarageAnnounce(&hold, &b, 1u << 1), 1 << 1);
+		expect("and never again", (int)AP_UnlockGarageAnnounce(&hold, &b, 1u << 1), 0);
+		// reconnect: the Keys arrived while away
+		memset(&hold, 0, sizeof hold);
+		memset(&b, 0, sizeof b);
+		b.garagesBehindDoor = 1u << 4;
+		AP_UnlockGarageAnnounce(&hold, &b, 0);
+		AP_UnlockGarageConnectReset(&hold, 1, 0);
+		expect("reconnect saves the held garage", (int)hold.saved, 1 << 4);
+		AP_UnlockGarageResolveReconnect(&hold, 1);
+		b.garagesBehindDoor = 0;
+		b.garagesOpen = 1u << 4;
+		expect("same room: announced after the absorb", (int)AP_UnlockGarageAnnounce(&hold, &b, 0), 1 << 4);
+		AP_UnlockGarageConnectReset(&hold, 1, 0);
+		AP_UnlockGarageResolveReconnect(&hold, 1);
+		expect("second reconnect: no repeat", (int)AP_UnlockGarageAnnounce(&hold, &b, 0), 0);
+		memset(&hold, 0, sizeof hold);
+		hold.held = 1u << 2;
+		AP_UnlockGarageConnectReset(&hold, 1, 0);
+		AP_UnlockGarageResolveReconnect(&hold, 0);
+		b.garagesOpen = 1u << 2;
+		expect("other room: nothing inherited", (int)AP_UnlockGarageAnnounce(&hold, &b, 0), 0);
+		// a held garage stays held while its own gate is briefly shut
+		memset(&hold, 0, sizeof hold);
+		memset(&b, 0, sizeof b);
+		b.garagesBehindDoor = 1u << 1;
+		AP_UnlockGarageAnnounce(&hold, &b, 0);
+		b.garagesBehindDoor = 0;
+		expect("gate shut: still held", (int)(AP_UnlockGarageAnnounce(&hold, &b, 0) == 0 && hold.held == (1u << 1)), 1);
+		b.garagesOpen = 1u << 1;
+		expect("gate back with Keys: announced on a quiet frame", (int)AP_UnlockGarageAnnounce(&hold, &b, 0), 1 << 1);
+		// announced garages stay announced across a same-room reconnect
+		AP_UnlockGarageConnectReset(&hold, 1, 0);
+		AP_UnlockGarageResolveReconnect(&hold, 1);
+		b.garagesOpen = 0;
+		AP_UnlockGarageAnnounce(&hold, &b, 0);
+		b.garagesOpen = 1u << 1;
+		expect("reopened after reconnect: no repeat", (int)AP_UnlockGarageAnnounce(&hold, &b, 1u << 1), 0);
+		AP_UnlockGarageConnectReset(&hold, 0, 0);
+		expect("new room: announced set cleared", (int)AP_UnlockGarageAnnounce(&hold, &b, 1u << 1), 1 << 1);
+	}
+
+	printf("%s unlock reasons\n", failures ? "FAIL" : "PASS");
 	return failures != 0;
 }

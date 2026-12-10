@@ -1,6 +1,13 @@
 // Ordinary pickup checks. Included by game_unity after the race route helpers.
 #ifdef CTR_AP
 
+#include "ap_sanity_colour.h"
+#ifdef CTR_NATIVE
+#include "ap_world_number.h"
+#include <platform/native_config.h>
+#endif
+#include "ap_class_check_policy.h"
+
 static struct InstDef *ap_sanity_defs;
 static int ap_sanity_defs_count, ap_sanity_ready, ap_sanity_size;
 static uint64_t ap_sanity_epoch;
@@ -10,9 +17,11 @@ static struct {
     unsigned color;
     short alpha;
     unsigned char family;
+    unsigned char ordinal, open;
+    unsigned short recolour;
 } ap_sanity_objects[512];
 static long ap_sanity_sent[16384];
-static int ap_sanity_sent_count, ap_sanity_feed[3], ap_sanity_feed_ticks;
+static int ap_sanity_sent_count;
 
 void AP_SanityLevelInstances(struct InstDef *defs, int count)
 {
@@ -90,10 +99,10 @@ static int AP_SanityEnsure(struct GameTracker *gt)
         }
         ap_sanity_epoch = epoch;
         ap_sanity_ready = ap_sanity_sent_count = 0;
-        memset(ap_sanity_feed, 0, sizeof ap_sanity_feed);
-        ap_sanity_feed_ticks = 0;
     }
-    if (!row || !ap_sanity_defs || ap_sanity_defs_count < 0 || ap_sanity_defs_count > 512) return 0;
+    // A LEV without instances (Arabian Heights Day) can still carry filled
+    // weapon crates (WF1), so only a nonempty table needs its pointer.
+    if (!row || (!ap_sanity_defs && ap_sanity_defs_count) || ap_sanity_defs_count < 0 || ap_sanity_defs_count > 512) return 0;
     if (ap_sanity_ready) return ap_sanity_ready > 0;
     ap_sanity_size = 0;
     for (i = 0; i < ap_sanity_defs_count; ++i) {
@@ -108,10 +117,37 @@ static int AP_SanityEnsure(struct GameTracker *gt)
             ap_sanity_objects[n].inst = PSX_GET(d->ptrInstance);
             ap_sanity_objects[n].code = (long)row->locations[f][counts[f] - 1];
             ap_sanity_objects[n].family = (unsigned char)f;
+            // Count every object in this family, including unselected checks.
+            // This is the permanent LEV ordinal used in the location name.
+            ap_sanity_objects[n].ordinal = (unsigned char)counts[f];
+            ap_sanity_objects[n].open = 0;
             ap_sanity_objects[n].color = PSX_GET(d->ptrInstance)->colorRGBA;
             ap_sanity_objects[n].alpha = PSX_GET(d->ptrInstance)->alphaScale;
         }
     }
+#ifdef CTR_CUSTOM_TRACKS
+    // WF1: a seed's filled weapon crates follow the LEV's own ordinals.
+    for (i = 0, f = AP_TrackFillWeaponCount(gt); i < f; ++i) {
+        struct Instance *inst = AP_TrackFillWeaponOrdinal(gt, i);
+        ++counts[0];
+        if (!inst) {
+            // A partial set would leave checks that cannot be reached here.
+            AP_AppendLog("[AP SANITY] filled weapon crates are missing; sanity disabled on this track\n");
+            ap_sanity_size = 0; ap_sanity_ready = -1; return 0;
+        }
+        if (counts[0] > 80) continue;
+        if (row->locations[0][counts[0] - 1] > 0 && ap_sanity_size < 512) {
+            int n = ap_sanity_size++;
+            ap_sanity_objects[n].inst = inst;
+            ap_sanity_objects[n].code = (long)row->locations[0][counts[0] - 1];
+            ap_sanity_objects[n].family = 0;
+            ap_sanity_objects[n].ordinal = (unsigned char)counts[0];
+            ap_sanity_objects[n].open = 0;
+            ap_sanity_objects[n].color = inst->colorRGBA;
+            ap_sanity_objects[n].alpha = inst->alphaScale;
+        }
+    }
+#endif
     if (memcmp(counts, row->counts, sizeof counts)) {
         AP_AppendLog("[AP SANITY] pickup counts differ from the room; sanity disabled on this track\n");
         ap_sanity_size = 0; ap_sanity_ready = -1; return 0;
@@ -135,15 +171,15 @@ int AP_SanityPickup(struct Instance *inst, struct Driver *driver)
         if (AP_SanityAlreadySent(code)) return 1;
         if (bot) return ap_sanity_objects[i].family != 2;
         if (driver->driverID != 0 || driver != gt->drivers[0] || ap_sanity_sent_count >= 16384) return 1;
-        if (AP_EmitClassCheck(code, 0, -1, -1, 0, "[AP CHECK] sanity location=%ld\n", code)) {
+        if (AP_EmitClassCheck(code, 0, -1, -1, AP_SANITY_TOAST_SENT_ITEM, "[AP CHECK] sanity location=%ld\n", code)) {
             int at = AP_SanitySentIndex(code);
             memmove(&ap_sanity_sent[at + 1], &ap_sanity_sent[at], (ap_sanity_sent_count - at) * sizeof(long));
             ap_sanity_sent[at] = code;
             ++ap_sanity_sent_count;
-            ++ap_sanity_feed[ap_sanity_objects[i].family];
-            if (!ap_sanity_feed_ticks) ap_sanity_feed_ticks = 120;
+            ap_sanity_objects[i].open = 0;
             inst->colorRGBA = ap_sanity_objects[i].color;
             inst->alphaScale = ap_sanity_objects[i].alpha;
+            ap_sanity_objects[i].recolour = AP_SanityTag(AP_PAD_LOOK_DONE, AP_SANITY_VISIBILITY);
         }
         return 1;
     }
@@ -154,22 +190,52 @@ void AP_SanityTick(struct GameTracker *gt)
 {
     int i, active = AP_SanityEnsure(gt);
     if (active) for (i = 0; i < ap_sanity_size; ++i) {
-        struct Instance *inst = ap_sanity_objects[i].inst;
         int open = !AP_SanityAlreadySent(ap_sanity_objects[i].code);
-        // A small cyan colour blend leaves the original crate/fruit readable.
-        inst->colorRGBA = open ? 0x05affdf0u : ap_sanity_objects[i].color;
-        inst->alphaScale = open ? 0x280 : ap_sanity_objects[i].alpha;
-    }
-    if (ap_sanity_feed_ticks > 0 && --ap_sanity_feed_ticks == 0) {
-        static const char *const labels[] = {"WEAPON CRATES", "WUMPA CRATES", "WUMPA FRUIT"};
-        for (i = 0; i < 3; ++i) if (ap_sanity_feed[i]) {
-            char line[64];
-            snprintf(line, sizeof line, "%d %s CHECKED", ap_sanity_feed[i], labels[i]);
-            AP_FeedNoticeLine(line);
-            ap_sanity_feed[i] = 0;
-        }
+        ap_sanity_objects[i].open = (unsigned char)open;
+        int look = AP_SanityLook(!open, AP_LocationLogicState(ap_sanity_objects[i].code));
+        ap_sanity_objects[i].recolour = AP_SanityTag(look, AP_SANITY_VISIBILITY);
     }
 }
+
+unsigned AP_SanityRecolourTag(struct Instance *inst)
+{
+    int i;
+    struct GameTracker *gt = sdata ? sdata->gGT : 0;
+    if (ap_sanity_ready <= 0 || !AP_SanityRoute(gt)) return 0;
+    for (i = 0; i < ap_sanity_size; ++i)
+        if (ap_sanity_objects[i].inst == inst) return ap_sanity_objects[i].recolour;
+    return 0;
+}
+
+#ifdef CTR_NATIVE
+void AP_SanityDrawNumbers(void)
+{
+    struct GameTracker *gt;
+    MATRIX *view;
+    int i;
+    if (!g_config.sanityNumbers || !sdata || !(gt = sdata->gGT) ||
+        sdata->Loading.stage != LOAD_IDLE || gt->numPlyrCurrGame != 1 ||
+        (gt->gameMode1 & PAUSE_ALL) || ap_sanity_ready <= 0 || !AP_SanityRoute(gt))
+        return;
+    view = &gt->pushBuffer[0].matrix_ViewProj;
+    gte_SetRotMatrix(view);
+    gte_SetTransMatrix(view);
+    for (i = 0; i < ap_sanity_size; ++i) {
+        struct Instance *inst = ap_sanity_objects[i].inst;
+        SVECTOR world;
+        char number[4];
+        // Retail hides a broken crate or collected fruit with zero scale.
+        if (!ap_sanity_objects[i].open || !inst || inst->scale.x == 0 ||
+            (inst->flags & (DRAW_INSTANCE | HIDE_MODEL)) != DRAW_INSTANCE) continue;
+        snprintf(number, sizeof number, "%u", (unsigned)ap_sanity_objects[i].ordinal);
+        world.vx = (s16)inst->matrix.t[0];
+        world.vy = (s16)(inst->matrix.t[1] + 100);
+        world.vz = (s16)inst->matrix.t[2];
+        world.pad = 0;
+        AP_WorldNumber_Draw(&world, number);
+    }
+}
+#endif
 
 int AP_SanityPadPending(int physical, int family)
 {

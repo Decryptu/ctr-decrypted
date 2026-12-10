@@ -34,7 +34,7 @@ int AP_HitEncounterFieldOn(void);
 int AP_HitEncounterFieldAll(void);
 
 // The parsed draw order (16 engine ids) for a destination: ordinary tracks
-// 0..17, cups 100..104 and content-plan cups 200..240 (#133 PR 5b, present
+// 0..17, cups 100..104 and content-plan cups 200..243 (#133 PR 5b, present
 // only for the plan's cups). NULL when the feature is off or the destination
 // is unsupported.
 const int *AP_HitEncounterOrder(int destLevelID);
@@ -67,6 +67,7 @@ int AP_HitEncounterGather(unsigned char *eligible, unsigned char *unchecked);
 // is the EFFECTIVE player engine id (after any racer lock). -1 for a
 // destination without an order.
 int AP_HitEncounterOpportunity(int destLevelID, int player);
+unsigned AP_HitEncounterPendingMask(int destLevelID, int player);
 
 // Draw one FRESH field at `destLevelID` with that destination's cursors and
 // advance them (AP_HitDrawFieldPure). `player` is the effective player;
@@ -86,7 +87,9 @@ void AP_HitEncounterResetDrawState(void);
 void AP_HitLoadBegin(void);
 
 // The field this load seated. A field the roster swap left short (racers held
-// behind their garages, three extra models) races with fewer karts:
+// behind their garages, three extra models) races with fewer karts. Ordinary
+// races are filled by AP_HitRaceField (A4-81) and cups by the cup snapshot
+// (A4-81b), so this is only a safety net:
 // AP_HitFieldShortSeats is then its AI count for MainInit_Drivers, else -1.
 // Cleared by AP_HitLoadBegin.
 void AP_HitFieldSeated(int seated, int aiSeats);
@@ -95,6 +98,8 @@ int AP_HitFieldShortSeats(void);
 // The field for an ordinary apply load at `destLevelID`: reuses the stored
 // field when the immediately previous driver load was an ordinary apply for
 // the same level, player and seat count (a restart/retry), else draws fresh.
+// A fresh field the draw left short takes held boss racers in its empty seats
+// (ruled 2026-11-14, A4-81: ordinary races always have eight karts).
 // *outFresh (may be NULL) reports which. Returns the count.
 int AP_HitRaceField(int destLevelID, int player, int aiSeats, int *outIDs, int *outFresh);
 

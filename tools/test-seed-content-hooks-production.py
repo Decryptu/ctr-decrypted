@@ -26,7 +26,13 @@ Cases:
      Project Saphi download, labelled live or cached; offline, not listed or
      not on Saphi stay manual with the reason; the install calls the registry
      download with the room's pins and the track-key folder, never the
-     compiled path; an unsafe key refuses; Rescan asks again.
+     compiled path; an unsafe key refuses; Rescan asks again,
+  9. the track author permission check (A4-74, resolver stubbed here): a
+     missing package fetches the permission list, cache in assets; a row
+     that would download from Saphi (registry, built-in table or compiled
+     profile) whose author has not said yes is NOT_ALLOWED, with its Saphi
+     track id and the reason, and is never queued or started; Cortex Vortex
+     is untouched; Rescan asks for the list again.
 """
 from pathlib import Path
 import subprocess
@@ -55,6 +61,7 @@ static void AP_AppendLog(const char *msg) { AP_LogLine(msg); }
 #include "ap/ap_content_plan.h"
 #include "ap/ap_custom_track_download.h"
 #include "ap/ap_track_registry.h"
+#include "ap/ap_track_consent.h"
 '''
 
 stubs = r'''
@@ -70,11 +77,15 @@ uint64_t ap_content_plan_epoch(void) { return plan_active ? plan_epoch : 0; }
 static int ap_content_package_scan[AP_CONTENT_MAX_PACKAGES];
 static int ap_content_descriptor_publication[AP_CONTENT_MAX_PACKAGES];
 static int ap_content_cortex_ready, ap_custom_content_scanned = 1;
+static int ap_content_cortex_load_error;
 static const struct CustomTrackManagerPackage *compiled_for[4];
 static const struct CustomTrackManagerPackage *AP_ContentPackage(int i) { return i >= 0 && i < package_count ? compiled_for[i] : NULL; }
 static int dl_state = AP_CT_DOWNLOAD_IDLE, starts, refuse_start;
 static char dl_detail[200], start_tracks[512], start_root[512], start_version[80], start_lev[80], start_vrm[80];
-static char start_uuid[40], start_title[130], start_author[130];
+static char start_uuid[40], start_title[130], start_author[130], start_key[65], shared_version[80];
+/* Merged mode builds: which pairs of the package the scan finds installed. */
+static int pair_installed[2];
+static int AP_ContentPairInstalled(const ctr_content_package *pkg, int relic) { (void)pkg; return pair_installed[relic != 0]; }
 static unsigned int start_laps;
 static uint32_t start_lev_bytes, start_vrm_bytes;
 int ap_custom_track_download_start_pinned(const char *tracks, const char *rootDir, const char *api, const char *version,
@@ -105,6 +116,7 @@ static uint32_t reg_generation = 1;
 static char reg_cache[512], reg_lev[80], reg_root[512], reg_pin_lev[80], reg_pin_vrm[80];
 static int reg_track, reg_lev_id, reg_vrm_id;
 static uint32_t reg_lev_bytes, reg_vrm_bytes;
+static uint32_t reg_expected_lev_bytes = 810876;
 int ap_track_registry_refresh(const char *cache) { reg_refreshes++; snprintf(reg_cache, sizeof reg_cache, "%s", cache); return 1; }
 int ap_track_registry_status(int *source, char *detail, int n)
 {
@@ -113,14 +125,14 @@ int ap_track_registry_status(int *source, char *detail, int n)
 	return reg_state;
 }
 uint32_t ap_track_registry_generation(void) { return reg_generation; }
-/* The registry's one entry: LEV reg_lev, VRM REG_VRM, sizes 810876 and 458808. */
+/* The registry's one entry: LEV reg_lev, VRM reg_vrm, VRM size 458808. */
 #define REG_VRM "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 static const char *reg_vrm = REG_VRM;
 int ap_track_registry_lookup(const char *lev, uint32_t lb, const char *vrm, uint32_t vb, struct ApTrackRegistryMatch *m)
 {
 	if (reg_result == AP_TRACK_REGISTRY_NO_INDEX) return reg_result;
 	if (strcmp(lev, reg_lev) || strcmp(vrm, reg_vrm)) return AP_TRACK_REGISTRY_NOT_LISTED;
-	if (lb != 810876 || vb != 458808) return AP_TRACK_REGISTRY_PIN_CONFLICT;
+	if (lb != reg_expected_lev_bytes || vb != 458808) return AP_TRACK_REGISTRY_PIN_CONFLICT;
 	if (reg_result == AP_TRACK_REGISTRY_MATCH && m)
 	{
 		memset(m, 0, sizeof *m);
@@ -140,12 +152,41 @@ int ap_custom_track_download_start_registry(const char *tracks, const char *root
 	dl_state = AP_CT_DOWNLOAD_RUNNING;
 	return 1;
 }
+/* A4-74: the permission check, recorded. A Saphi track id in perm_deny is
+   not allowed; every other known id is. */
+static int perm_deny[4], perm_deny_count, perm_last_track, consent_refreshes;
+static char consent_assets[512];
+int ap_track_permission(int track, int author, int saphi, const char *key)
+{
+	int i;
+	(void)author; (void)saphi; (void)key;
+	perm_last_track = track;
+	if (track <= 0) return AP_TRACK_PERMISSION_UNKNOWN;
+	for (i = 0; i < perm_deny_count; i++) if (perm_deny[i] == track) return AP_TRACK_PERMISSION_DENY;
+	return AP_TRACK_PERMISSION_ALLOW;
+}
+const char *ap_track_permission_text(void) { return "The author has not allowed in-game download."; }
+int ap_track_consent_status(int *source, char *detail, int n)
+{
+	if (source) *source = AP_TRACK_CONSENT_SOURCE_LIVE;
+	if (detail && n > 0) detail[0] = 0;
+	return AP_TRACK_CONSENT_DONE;
+}
+int ap_track_consent_refresh_assets(const char *assets)
+{ consent_refreshes++; snprintf(consent_assets, sizeof consent_assets, "%s", assets ? assets : ""); return 1; }
+int ap_track_saphi_id_from_url(const char *url)
+{
+	const char *at = url ? strstr(url, "/tracks/") : NULL;
+	return at ? atoi(at + 8) : 0;
+}
 int ap_custom_track_download_start_shared(const char *tracks, const char *rootDir,
     const char *api, const char *version, const char *uuid, const char *title, const char *author, unsigned int laps,
     int sapphire, int gold, int platinum,
     const char *lev, uint32_t levBytes, const char *vrm, uint32_t vrmBytes,
-    int track, int levId, int vrmId)
+    int track, int levId, int vrmId, const char *contentKey)
 {
+    snprintf(start_key, sizeof start_key, "%s", contentKey ? contentKey : "");
+    snprintf(shared_version, sizeof shared_version, "%s", version ? version : "");
     (void)sapphire; (void)gold; (void)platinum;
     snprintf(start_uuid, sizeof start_uuid, "%s", uuid);
     snprintf(start_title, sizeof start_title, "%s", title);
@@ -277,7 +318,7 @@ int main(void)
 	       !strcmp(start_lev, current->levSha256) && !strcmp(start_vrm, current->vrmSha256) &&
 	       start_lev_bytes == 2470836 && start_vrm_bytes == 115732 &&
 	       !strcmp(start_uuid, packages[0].uuid) && !strcmp(start_title, packages[0].display_name) &&
-	       !strcmp(start_author, packages[0].author) && start_laps == 3,
+	       !strcmp(start_author, packages[0].author) && !strcmp(start_key, "baby-t-park") && start_laps == 3,
 	       "first download carries the descriptor identity, author, laps and exact seed pins");
 	expect(strstr(message, "(1 of 2)") != NULL, "progress names the position");
 	expect(!AP_SeedContentInstallStart(message, sizeof message) && starts == 1, "a second start while one runs is refused");
@@ -382,7 +423,8 @@ int main(void)
 	       "the install starts the registry download, not the compiled one");
 	snprintf(path, sizeof path, "%s/acid-lake", tracks);
 	expect(!strcmp(reg_root, path) && reg_track == 121 && reg_lev_id == 872 && reg_vrm_id == 873 &&
-	       !strcmp(reg_pin_lev, REG_LEV) && !strcmp(reg_pin_vrm, REG_VRM) && reg_lev_bytes == 810876 && reg_vrm_bytes == 458808,
+	       !strcmp(reg_pin_lev, REG_LEV) && !strcmp(reg_pin_vrm, REG_VRM) && reg_lev_bytes == 810876 && reg_vrm_bytes == 458808 &&
+	       !strcmp(start_key, "acid-lake"),
 	       "registry download: tracks/<key>, the located ids, the room's own pins");
 	expect(strstr(log_text, "cached track registry") && strstr(log_text, "Saphi track 121"), "the log names the cached source");
 	dl_state = AP_CT_DOWNLOAD_SUCCEEDED;
@@ -437,6 +479,22 @@ int main(void)
 	n = AP_SeedContentRows(rows, AP_SEED_ROWS_MAX);
 	expect(rows[1].registry == AP_SEED_REGISTRY_NOT_ON_SAPHI && rows[1].source == AP_SEED_SOURCE_MANUAL,
 	       "a live \"not on Saphi\" answer is never overridden by the table");
+	/* An old cached registry records Sid's House as patch-only. Its newly
+	   registered Saphi pair is byte-identical to the patch version. */
+	reg_source = AP_TRACK_REGISTRY_SOURCE_CACHED;
+	reg_expected_lev_bytes = packages[1].lev_bytes = 733040;
+	snprintf(packages[1].lev_sha256, sizeof packages[1].lev_sha256, "%s",
+	         "985663bf855f45fd8b71fe23ada322effb738c5fcf55cbd6c2710f95c631b112");
+	snprintf(packages[1].vrm_sha256, sizeof packages[1].vrm_sha256, "%s",
+	         "cab7eda4763a754cfda17d9b4a94f467df3ed5e01c38fe17ee1f7bc22fe922d6");
+	snprintf(reg_lev, sizeof reg_lev, "%s", packages[1].lev_sha256);
+	reg_vrm = packages[1].vrm_sha256; reg_generation++;
+	n = AP_SeedContentRows(rows, AP_SEED_ROWS_MAX);
+	expect(rows[1].registry == AP_SEED_REGISTRY_NOT_ON_SAPHI && rows[1].source == AP_SEED_SOURCE_MANUAL &&
+	       !strcmp(rows[1].source_hint, "Import nightmarefueled.xdelta (slot 55). Also in LRG2Pancho.xdelta."),
+	       "an old registry's patch-only result preserves the import hint for a shared Saphi and patch pair");
+	reg_source = AP_TRACK_REGISTRY_SOURCE_LIVE;
+	reg_expected_lev_bytes = packages[1].lev_bytes = 810876;
 	reg_vrm = REG_VRM; reg_result = AP_TRACK_REGISTRY_MATCH; snprintf(reg_lev, sizeof reg_lev, "other"); reg_generation++;
 	snprintf(packages[1].lev_sha256, sizeof packages[1].lev_sha256, "%s",
 	         "f59b5f953babac7b781916ef8aa0d5e9c1553d6056a8d760d46434c3c3c3ac86");
@@ -461,6 +519,174 @@ int main(void)
 	n = AP_SeedContentRows(rows, AP_SEED_ROWS_MAX);
 	expect(reg_refreshes == 1, "a cached copy is refreshed for a new room");
 
+	/* 9. A4-74: only a track whose author said yes is offered for download. */
+	expect(consent_refreshes >= 1 && !strcmp(consent_assets, assets_root), "a missing package fetches the permission list");
+	reg_source = AP_TRACK_REGISTRY_SOURCE_LIVE; reg_state = AP_TRACK_REGISTRY_DONE; reg_result = AP_TRACK_REGISTRY_MATCH;
+	snprintf(reg_lev, sizeof reg_lev, REG_LEV); reg_vrm = REG_VRM; reg_generation++;
+	dl_state = AP_CT_DOWNLOAD_IDLE; reg_starts = 0; starts = 0;
+	n = AP_SeedContentRows(rows, AP_SEED_ROWS_MAX);
+	expect(rows[1].source == AP_SEED_SOURCE_SAPHI && rows[1].saphi_track_id == 121 && perm_last_track == 121,
+	       "an allowed registry track stays a Saphi download, checked by its Saphi track id");
+	perm_deny[0] = 121; perm_deny_count = 1;
+	n = AP_SeedContentRows(rows, AP_SEED_ROWS_MAX);
+	{
+		char instruction[256];
+		ap_seed_instruction(&rows[1], instruction, sizeof instruction);
+		expect(rows[1].source == AP_SEED_SOURCE_NOT_ALLOWED && rows[1].saphi_track_id == 121 &&
+		       !strcmp(rows[1].permission, "The author has not allowed in-game download.") &&
+		       !strcmp(ap_seed_source_text(&rows[1]), "No download (author has not allowed it)") &&
+		       strstr(instruction, "projectsaphi.com/tracks/121") && strstr(instruction, "tracks/acid-lake/original"),
+		       "a registry track whose author has not said yes: shown, with its source page and folder");
+	}
+	expect(AP_SeedContentInstallPreview(plan, &count, &bytes, message, sizeof message) == AP_SEED_PLAN_MANUAL_ONLY &&
+	       strstr(message, "has not allowed"), "Install missing explains instead of queueing it");
+	expect(!AP_SeedContentInstallStart(message, sizeof message) && reg_starts == 0 && starts == 0,
+	       "and starts no download");
+	/* With an allowed compiled profile missing too: only that one is queued. */
+	package(0, "baby-t-park", "1.0.2", current, 2470836, 115732, CTR_CT_MANAGER_NOT_INSTALLED);
+	n = AP_SeedContentRows(rows, AP_SEED_ROWS_MAX);
+	expect(rows[0].source == AP_SEED_SOURCE_SAPHI && rows[0].saphi_track_id == 101 &&
+	       AP_SeedContentInstallPreview(plan, &count, &bytes, message, sizeof message) == AP_SEED_PLAN_OK && count == 1 && plan[0] == 0,
+	       "an allowed and a not-allowed missing track: only the allowed one is queued");
+	/* The compiled Baby T Park download when its author has not said yes. */
+	perm_deny[1] = 101; perm_deny_count = 2;
+	n = AP_SeedContentRows(rows, AP_SEED_ROWS_MAX);
+	expect(rows[0].source == AP_SEED_SOURCE_NOT_ALLOWED && rows[0].saphi_track_id == 101 &&
+	       !AP_SeedContentInstallStart(message, sizeof message) && starts == 0 && reg_starts == 0,
+	       "the compiled Baby T Park download is gated too");
+	/* The built-in source table (A4-2) is gated the same way. */
+	snprintf(reg_lev, sizeof reg_lev, "other"); reg_generation++;
+	snprintf(packages[1].lev_sha256, sizeof packages[1].lev_sha256, "%s",
+	         "286d6574d87e158d78cc89986f16b8b51e5b94f1b153574ea9358582e32c6ba1");
+	snprintf(packages[1].vrm_sha256, sizeof packages[1].vrm_sha256, "%s",
+	         "bc19e0e64c89c4c6b7afbf3e33225bc640aeb10cf64f58a0cde7089620b016c4");
+	perm_deny[2] = 123; perm_deny_count = 3;
+	n = AP_SeedContentRows(rows, AP_SEED_ROWS_MAX);
+	expect(rows[1].registry == AP_SEED_REGISTRY_TABLE && rows[1].source == AP_SEED_SOURCE_NOT_ALLOWED &&
+	       rows[1].saphi_track_id == 123, "a built-in table track whose author has not said yes is not offered");
+	/* Cortex Vortex is bundled and untouched by the check. */
+	plan_cortex = 1; ap_content_cortex_ready = 1;
+	n = AP_SeedContentRows(rows, AP_SEED_ROWS_MAX);
+	expect(n == 3 && rows[2].source == AP_SEED_SOURCE_BUNDLED && !rows[2].permission[0], "Cortex Vortex is untouched");
+	ap_content_cortex_ready = 0;
+	ap_content_cortex_load_error = CTR_CT_MANAGER_LOAD_FAILED + 1;
+	ap_content_package_scan[0] = CTR_CT_MANAGER_LOAD_FAILED + 1;
+	n = AP_SeedContentRows(rows, AP_SEED_ROWS_MAX);
+	expect(n == 3 && rows[0].scan == AP_SEED_SCAN_LOAD_FAILED && rows[2].scan == AP_SEED_SCAN_LOAD_FAILED &&
+	       ap_seed_row_state(&rows[0]) == AP_SEED_STATE_ATTENTION && !ap_seed_row_downloadable(&rows[0]),
+	       "a loader refusal stays distinct from missing files for packages and Cortex Vortex");
+	ap_seed_instruction(&rows[2], message, sizeof message);
+	expect(strstr(message, "client log") && !strstr(message, "install path"), "a generic refusal points to the reason in the log");
+	ap_content_package_scan[0] = CTR_CT_MANAGER_PATH_TOO_LONG + 1;
+	n = AP_SeedContentRows(rows, AP_SEED_ROWS_MAX);
+	ap_seed_instruction(&rows[0], message, sizeof message);
+	expect(n == 3 && rows[0].scan == AP_SEED_SCAN_PATH_TOO_LONG && strstr(message, "Shorten the install path"),
+	       "a confirmed path length refusal offers the path workaround");
+	plan_cortex = 0;
+	{
+		const int before = consent_refreshes;
+		AP_SeedContentRegistryRetry();
+		expect(consent_refreshes == before + 1, "Rescan asks for the permission list again");
+	}
+	perm_deny_count = 0;
+
+	/* 10. Merged mode builds (`relic_files`): the relic pair is a second
+	   download of the same entry, found by the relic pins in the built-in
+	   table (Toasty Terrace 1.3.0 and 1.3.1 share a VRM), installed under its
+	   own package identity, and skipped when it is already there. */
+	package(1, "toasty-terrace", "1.3.0", NULL, 2000000, 458808, CTR_CT_MANAGER_NOT_INSTALLED);
+	package_count = 2;
+	snprintf(packages[1].lev_sha256, sizeof packages[1].lev_sha256, "%s", "fcda4022f54a8c70686848f18d6d20f62ab1ba9abb72c783ea92beb21d399502");
+	snprintf(packages[1].vrm_sha256, sizeof packages[1].vrm_sha256, "%s", "1b63009099af915b6f7a0f1a0afbab54754caed515a64f336897c87b458cecaf");
+	snprintf(packages[1].uuid, sizeof packages[1].uuid, "%s", "0f0e0d0c-0b0a-4908-8706-222222222222");
+	packages[1].has_relic_files = 1;
+	snprintf(packages[1].relic_lev_sha256, sizeof packages[1].relic_lev_sha256, "%s", "c62b6b949ab505a1f579ebe0124b1d0d291edfa2b9b6a2367c156cc637cdf4cc");
+	snprintf(packages[1].relic_vrm_sha256, sizeof packages[1].relic_vrm_sha256, "%s", packages[1].vrm_sha256);
+	snprintf(packages[1].relic_revision, sizeof packages[1].relic_revision, "1.3.1");
+	packages[1].relic_lev_bytes = 2100000; packages[1].relic_vrm_bytes = 458808;
+	packages[1].has_relic_targets = 1;
+	packages[1].relic_targets[0] = 96000; packages[1].relic_targets[1] = 86400; packages[1].relic_targets[2] = 76800;
+	ap_content_package_scan[0] = CTR_CT_MANAGER_READY + 1;
+	reg_result = AP_TRACK_REGISTRY_MATCH; reg_state = AP_TRACK_REGISTRY_DONE; reg_source = AP_TRACK_REGISTRY_SOURCE_LIVE;
+	snprintf(reg_lev, sizeof reg_lev, "other"); reg_vrm = REG_VRM; reg_generation++;
+	plan_epoch = 30; dl_state = AP_CT_DOWNLOAD_IDLE; reg_starts = 0; starts = 0; rescans = 0;
+	pair_installed[0] = pair_installed[1] = 0;
+	n = AP_SeedContentRows(rows, AP_SEED_ROWS_MAX);
+	expect(rows[1].registry == AP_SEED_REGISTRY_TABLE && rows[1].source == AP_SEED_SOURCE_SAPHI,
+	       "a package with relic_files is offered through its main pair's table row");
+	expect(AP_SeedContentInstallStart(message, sizeof message) && reg_starts == 1 && reg_track == 39 && reg_lev_id == 353 &&
+	       reg_vrm_id == 354 && !strcmp(reg_pin_lev, packages[1].lev_sha256) && !strcmp(shared_version, "1.3.0") &&
+	       !strcmp(start_uuid, packages[1].uuid), "the main pair downloads first, under the room's identity");
+	dl_state = AP_CT_DOWNLOAD_SUCCEEDED;
+	expect(AP_SeedContentInstallTick(message, sizeof message) == 1 && AP_SeedContentInstallBusy() && reg_starts == 2 &&
+	       strstr(message, "Relic Race files") && rescans == 0, "success of the main pair starts the relic pair in the same entry");
+	expect(reg_track == 39 && reg_lev_id == 355 && reg_vrm_id == 356 && !strcmp(reg_pin_lev, packages[1].relic_lev_sha256) &&
+	       !strcmp(reg_pin_vrm, packages[1].relic_vrm_sha256) && reg_lev_bytes == 2100000 && reg_vrm_bytes == 458808 &&
+	       !strcmp(shared_version, "1.3.1") && strcmp(start_uuid, packages[1].uuid) != 0 &&
+	       !strcmp(start_uuid + 1, packages[1].uuid + 1) && !strcmp(start_key, "toasty-terrace"),
+	       "the relic download carries the relic pins, ids, revision and its own package UUID");
+	dl_state = AP_CT_DOWNLOAD_SUCCEEDED;
+	expect(AP_SeedContentInstallTick(message, sizeof message) == 0 && !AP_SeedContentInstallBusy() && reg_starts == 2 &&
+	       rescans == 1, "success of the relic pair ends the entry: one track installed, one rescan");
+	/* The main pair is already installed: only the relic pair downloads. */
+	pair_installed[0] = 1; pair_installed[1] = 0;
+	dl_state = AP_CT_DOWNLOAD_IDLE; reg_starts = 0;
+	expect(AP_SeedContentInstallStart(message, sizeof message) && reg_starts == 1 && reg_lev_id == 355 &&
+	       strstr(message, "Relic Race files"), "an installed main pair downloads the relic pair alone");
+	dl_state = AP_CT_DOWNLOAD_SUCCEEDED;
+	expect(AP_SeedContentInstallTick(message, sizeof message) == 0 && reg_starts == 1, "and finishes without a third download");
+	/* The relic pair is installed already: the main pair alone. */
+	pair_installed[0] = 0; pair_installed[1] = 1;
+	dl_state = AP_CT_DOWNLOAD_IDLE; reg_starts = 0;
+	expect(AP_SeedContentInstallStart(message, sizeof message) && reg_starts == 1 && reg_lev_id == 353, "a present relic pair is not downloaded again");
+	dl_state = AP_CT_DOWNLOAD_SUCCEEDED;
+	expect(AP_SeedContentInstallTick(message, sizeof message) == 0 && reg_starts == 1, "the entry ends after the main pair");
+	/* A relic pair no source knows: the install refuses, nothing starts. */
+	pair_installed[0] = 1; pair_installed[1] = 0;
+	snprintf(packages[1].relic_lev_sha256, sizeof packages[1].relic_lev_sha256, "%s", "00");
+	dl_state = AP_CT_DOWNLOAD_IDLE; reg_starts = 0;
+	expect(!AP_SeedContentInstallStart(message, sizeof message) && reg_starts == 0 && strstr(message, "no safe install folder"),
+	       "a relic pair with no Saphi source is refused before anything downloads");
+	/* A failure on the relic pair stops the queue like any other. */
+	snprintf(packages[1].relic_lev_sha256, sizeof packages[1].relic_lev_sha256, "%s", "c62b6b949ab505a1f579ebe0124b1d0d291edfa2b9b6a2367c156cc637cdf4cc");
+	pair_installed[0] = 0; pair_installed[1] = 0;
+	dl_state = AP_CT_DOWNLOAD_IDLE; reg_starts = 0;
+	expect(AP_SeedContentInstallStart(message, sizeof message), "restart for the relic failure");
+	dl_state = AP_CT_DOWNLOAD_SUCCEEDED;
+	AP_SeedContentInstallTick(message, sizeof message);
+	dl_state = AP_CT_DOWNLOAD_FAILED;
+	snprintf(dl_detail, sizeof dl_detail, "The downloaded LEV does not match the pinned file. Nothing was installed.");
+	expect(AP_SeedContentInstallTick(message, sizeof message) == 0 && !AP_SeedContentInstallBusy() && reg_starts == 2 &&
+	       strstr(message, "does not match the pinned file"), "a relic download failure stops the queue and names the failure");
+	/* Fix round 1: a main pair no source knows (installed by hand or by a patch
+	   import) does not keep its relic pair from downloading. */
+	{
+		char keepLev[65];
+		snprintf(keepLev, sizeof keepLev, "%s", packages[1].lev_sha256);
+		snprintf(packages[1].lev_sha256, sizeof packages[1].lev_sha256, "%s", "1111111111111111111111111111111111111111111111111111111111111111");
+		pair_installed[0] = 0; pair_installed[1] = 0;
+		n = AP_SeedContentRows(rows, AP_SEED_ROWS_MAX);
+		expect(rows[1].source != AP_SEED_SOURCE_SAPHI, "no source for the main pair, not installed: no download is offered");
+		dl_state = AP_CT_DOWNLOAD_IDLE; reg_starts = 0;
+		expect(!AP_SeedContentInstallStart(message, sizeof message) && reg_starts == 0,
+		       "a main pair no source knows and that is missing is not downloaded");
+		pair_installed[0] = 1; pair_installed[1] = 0;
+		n = AP_SeedContentRows(rows, AP_SEED_ROWS_MAX);
+		expect(rows[1].source == AP_SEED_SOURCE_SAPHI, "an installed main pair no source knows: the relic pair's source is offered");
+		dl_state = AP_CT_DOWNLOAD_IDLE; reg_starts = 0;
+		expect(AP_SeedContentInstallStart(message, sizeof message) && reg_starts == 1 && reg_lev_id == 355 &&
+		       reg_vrm_id == 356 && !strcmp(reg_pin_lev, packages[1].relic_lev_sha256) && !strcmp(shared_version, "1.3.1") &&
+		       strstr(message, "Relic Race files"), "the relic pair downloads on its own source");
+		dl_state = AP_CT_DOWNLOAD_SUCCEEDED;
+		expect(AP_SeedContentInstallTick(message, sizeof message) == 0 && reg_starts == 1, "and the entry ends without a main download");
+		pair_installed[0] = 1; pair_installed[1] = 1;
+		n = AP_SeedContentRows(rows, AP_SEED_ROWS_MAX);
+		expect(rows[1].source != AP_SEED_SOURCE_SAPHI, "both pairs present: nothing is offered");
+		snprintf(packages[1].lev_sha256, sizeof packages[1].lev_sha256, "%s", keepLev);
+	}
+	pair_installed[0] = pair_installed[1] = 0;
+	packages[1].has_relic_files = 0;
+
 	if (harness_remove_tree(assets_root) != 0) return 2;
 	printf("%d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;
@@ -477,4 +703,4 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([str(exe)], check=True, cwd=root)
 print("PASS: Current Seed hooks: rows and sources, refusals before download, exact pins and descriptor metadata per "
       "revision, no second room folder, failure and room-change stops, registry rows (live, cached, "
-      "offline, not listed) and pinned registry downloads")
+      "offline, not listed) and pinned registry downloads, and the track author permission check on every download source")

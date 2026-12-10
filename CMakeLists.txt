@@ -18,6 +18,7 @@ set(AP_ASIO_SKIP_RFC2818 ASIO_SSL_RFC2818_VERIFICATION_HPP)
 # Build clean:  cmake -S . -B build
 # Build mod:    cmake -S . -B build-ap -DCTR_AP=ON   (outputs ctr_native_ap.exe)
 option(CTR_AP "Build with Archipelago integration" OFF)
+option(CTR_AP_CHARACTER_LOOKS "Enable the experimental character look hooks" OFF)
 option(CTR_AP_AUTHORING "Expose Archipelago authoring tools (developer builds only)" OFF)
 
 # Custom-track loader (Baby T Park event spike, rung 1): OFF = retail behaviour;
@@ -299,13 +300,14 @@ if(NOT CTR_AP)
         find_package(ZLIB REQUIRED)
         find_package(Threads REQUIRED)
         add_library(custom_package STATIC ${CTR_CUSTOM_PACKAGE_SOURCES}
-            ap/ap_custom_track_download.cpp)
+            ap/ap_custom_track_download.cpp ap/ap_track_registry.cpp ap/ap_track_consent.cpp)
         set_target_properties(custom_package PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
         target_include_directories(custom_package PRIVATE ${CMAKE_SOURCE_DIR}/include
             ${CMAKE_SOURCE_DIR}/ap ${AP_VENDOR}/json/include ${AP_VENDOR}/asio/include
             ${CMAKE_SOURCE_DIR}/vendor/utf8proc)
         target_compile_definitions(custom_package PRIVATE
-            CTR_NATIVE CTR_CUSTOM_TRACKS CTR_CUSTOM_PACKAGES UTF8PROC_STATIC ASIO_STANDALONE ${AP_ASIO_SKIP_RFC2818})
+            CTR_NATIVE CTR_CUSTOM_TRACKS CTR_CUSTOM_PACKAGES CTR_TRACK_IDENTITY_LIVE UTF8PROC_STATIC ASIO_STANDALONE
+            ${AP_ASIO_SKIP_RFC2818} CTR_NATIVE_VERSION=\"${CTR_NATIVE_VERSION}\")
         if(WIN32)
             target_compile_definitions(custom_package PRIVATE _WIN32_WINNT=0x0601 WIN32_LEAN_AND_MEAN)
         endif()
@@ -335,6 +337,9 @@ endif()
 # so the clean and mod exes never clobber each other.
 if(CTR_AP)
     target_compile_definitions(ctr_native PRIVATE CTR_AP)
+    if(CTR_AP_CHARACTER_LOOKS)
+        target_compile_definitions(ctr_native PRIVATE CTR_AP_CHARACTER_LOOKS=1)
+    endif()
     if(CTR_AP_AUTHORING)
         target_compile_definitions(ctr_native PRIVATE CTR_AP_AUTHORING CTR_BOX_AUTHORING)
         # The separate box authoring download gets its own exe name, so it can
@@ -408,10 +413,10 @@ if(CTR_AP)
     endif()
     # #89 solo mode: bundled runtime jobs and the private solo server. It uses
     # SDL3's process API, so the library sees SDL's headers.
-    target_sources(ap_net PRIVATE ap/ap_solo.cpp)
+    target_sources(ap_net PRIVATE ap/ap_solo.cpp ap/ap_save_room.cpp)
     target_link_libraries(ap_net PRIVATE SDL3::SDL3)
     if(CTR_CUSTOM_TRACKS)
-        target_sources(ap_net PRIVATE ap/ap_custom_track_download.cpp ap/ap_track_registry.cpp)
+        target_sources(ap_net PRIVATE ap/ap_custom_track_download.cpp ap/ap_track_registry.cpp ap/ap_track_consent.cpp)
         target_compile_definitions(ap_net PRIVATE CTR_CUSTOM_TRACKS)
     endif()
     set_target_properties(ap_net PROPERTIES
@@ -450,7 +455,7 @@ if(CTR_AP)
         target_include_directories(custom_package PRIVATE ${CMAKE_SOURCE_DIR}/include
             ${AP_VENDOR}/json/include ${CMAKE_SOURCE_DIR}/vendor/utf8proc)
         target_compile_definitions(custom_package PRIVATE
-            CTR_NATIVE CTR_CUSTOM_TRACKS CTR_CUSTOM_PACKAGES UTF8PROC_STATIC
+            CTR_NATIVE CTR_CUSTOM_TRACKS CTR_CUSTOM_PACKAGES CTR_TRACK_IDENTITY_LIVE UTF8PROC_STATIC
             $<$<BOOL:${CTR_AP_AUTHORING}>:CTR_AP_AUTHORING>)
         target_compile_options(custom_package PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fexceptions;-frtti>)
         target_link_libraries(custom_package PUBLIC Threads::Threads)

@@ -8,6 +8,30 @@
 #include "../../ap/ap_seedcfg.h"
 #include "../../ap/ap_capability.h"
 #endif
+#if defined(CTR_AP) && defined(CTR_CUSTOM_TRACKS)
+#include <platform/native_custom_tracks.h>
+#endif
+
+#ifdef CTR_AP
+// The player's start line spot when a mode places it off the LEV's own grid:
+// an offline track-fill race, or a standalone custom track's solo relic race.
+static int VehBirth_StartlineOverride(const struct Driver *d, u8 preferred, struct SpawnPosRot *spawn)
+{
+	if (d->driverID != 0)
+		return 0;
+#ifdef CTR_CUSTOM_PACKAGES
+	if (AP_TrackFillOfflineSpawn(preferred, spawn))
+		return 1;
+#endif
+#ifdef CTR_CUSTOM_TRACKS
+	if ((GAME_TRACKER->gameMode1 & RELIC_RACE) && CustomTrack_GetStandaloneSoloSpawn(GAME_TRACKER->levelID, preferred, spawn))
+		return 1;
+#endif
+	(void)preferred;
+	(void)spawn;
+	return 0;
+}
+#endif
 
 enum
 {
@@ -358,6 +382,17 @@ void VehBirth_TeleportSelf(struct Driver *d, u32 spawnFlag, int spawnPosY)
 			posBottom.x = tracker->level1->DriverSpawn[spawnIndex].pos.x;
 			posBottom.y = tracker->level1->DriverSpawn[spawnIndex].pos.y + VEH_BIRTH_DRIVER_BOTTOM_Y_OFFSET;
 			posBottom.z = tracker->level1->DriverSpawn[spawnIndex].pos.z;
+#ifdef CTR_AP
+			{
+				struct SpawnPosRot spawn;
+				if (VehBirth_StartlineOverride(driver, (u8)spawnIndex, &spawn))
+				{
+					posBottom.x = spawn.pos.x;
+					posBottom.y = spawn.pos.y + VEH_BIRTH_DRIVER_BOTTOM_Y_OFFSET;
+					posBottom.z = spawn.pos.z;
+				}
+			}
+#endif
 		}
 		}
 	}
@@ -515,6 +550,17 @@ VehBirth_PositionReady:
 				driver->rotCurr.x = GAME_TRACKER->level1->DriverSpawn[spawnIndex].rot.x;
 				driver->rotCurr.y = GAME_TRACKER->level1->DriverSpawn[spawnIndex].rot.y;
 				driver->rotCurr.z = GAME_TRACKER->level1->DriverSpawn[spawnIndex].rot.z;
+#ifdef CTR_AP
+				{
+					struct SpawnPosRot spawn;
+					if (VehBirth_StartlineOverride(driver, spawnIndex, &spawn))
+					{
+						driver->rotCurr.x = spawn.rot.x;
+						driver->rotCurr.y = spawn.rot.y;
+						driver->rotCurr.z = spawn.rot.z;
+					}
+				}
+#endif
 				driver->rotCurr.y = ANG_MODULO_TWO_PI(driver->rotCurr.y + ANG_HALF_PI);
 			}
 		}
@@ -707,9 +753,22 @@ typedef u32 VehBirthWord CTR_MAY_ALIAS;
 
 #ifdef CTR_AP
 struct Model *LOAD_ChaosSideModel(int i);
-#endif
+struct Model *AP_LooksModelFor(const char *searchName, struct Model *found);
+static struct Model *VehBirth_FindModelByName(char *searchName);
 
+// Character looks: every driver birth (player, AI, hub, race, 2P to 4P,
+// ghosts) resolves its model here, so a racer's chosen look replaces the found
+// model in one place. Podium, cutscenes and character select load their own
+// files and keep the original model.
 struct Model *VehBirth_GetModelByName(char *searchName)
+{
+	return AP_LooksModelFor(searchName, VehBirth_FindModelByName(searchName));
+}
+
+static struct Model *VehBirth_FindModelByName(char *searchName)
+#else
+struct Model *VehBirth_GetModelByName(char *searchName)
+#endif
 {
 	int i;
 	register struct Model *m CTR_PSX_REGISTER("$6");

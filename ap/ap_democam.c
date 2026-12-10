@@ -224,13 +224,29 @@ static int AP_DemoCamRaceActive(struct GameTracker *gGT)
 // effect armed for.
 static int AP_DemoCamEorTableUsable(struct GameTracker *gGT)
 {
+	struct SpawnType1 *st1;
+
 	if (gGT == 0 || gGT->level1 == 0 || PSX_GET(gGT->level1->ptrSpawnType1) == 0)
 		return 0;
 	if ((gGT->gameMode1 & BATTLE_MODE) != 0)
 		return 0;
 	if (gGT->numPlyrCurrGame >= 3)
 		return 0;
-	return PSX_GET(gGT->level1->ptrSpawnType1)->count >= 3;
+
+	if (PSX_GET(gGT->level1->ptr_restart_points) == 0)
+		return 0;
+
+	st1 = PSX_GET(gGT->level1->ptrSpawnType1);
+	// The SpawnType1 slots hold PSX addresses; hand the helper the one entry
+	// it reads, resolved.
+	{
+		const void *eor = st1->count > ST1_CAMERA_EOR ? (const void *)ST1_GETPOINTER(st1, ST1_CAMERA_EOR) : NULL;
+		return AP_DemoCam_EorTableUsable(1, &eor, 0,
+	                                 gGT->level1->cnt_restart_points,
+	                                 &PSX_GET(gGT->level1->ptr_restart_points)[0].nextIndex_forward,
+	                                 (int)sizeof(struct CheckpointNode), data.EndOfRace_Camera_Size,
+	                                 (int)(sizeof data.EndOfRace_Camera_Size / sizeof data.EndOfRace_Camera_Size[0]));
+	}
 }
 
 static void AP_DemoCamCollect(struct GameTracker *gGT, struct ApDemoCamIdentity *ident,

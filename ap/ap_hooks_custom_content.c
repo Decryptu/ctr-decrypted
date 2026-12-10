@@ -94,7 +94,13 @@ struct AP_ContentFiles
 {
 	char levPath[CTR_CT_MANAGER_PATH_MAX];
 	char vrmPath[CTR_CT_MANAGER_PATH_MAX];
+	char packageUuid[37];
 	struct CustomContentMeasurements measured;
+	// Merged mode builds (`relic_files`): the verified relic pair, served only
+	// for a Relic Race. Empty when the package has none.
+	char relicLevPath[CTR_CT_MANAGER_PATH_MAX];
+	char relicVrmPath[CTR_CT_MANAGER_PATH_MAX];
+	struct CustomContentMeasurements relicMeasured;
 };
 static struct AP_ContentFiles ap_content_files[AP_CONTENT_MAX_PACKAGES];
 
@@ -105,8 +111,8 @@ static const struct CustomTrackManagerPackage *AP_ContentPackage(int index)
 	                                         p->lev_sha256, p->vrm_sha256) : NULL;
 }
 
-// A race-start name the big font can draw: printable ASCII, cut until the
-// width check passes, "CUSTOM TRACK" when nothing is left.
+// Legacy loader name: printable ASCII, cut until the width check passes.
+// The fly-in resolves the full display title from the active race context.
 static void AP_ContentRaceName(const char *title, char *out, size_t size)
 {
 	size_t n = 0;
@@ -128,6 +134,19 @@ static void AP_ContentRaceName(const char *title, char *out, size_t size)
 static int ap_content_package_scan[AP_CONTENT_MAX_PACKAGES];
 static int ap_content_descriptor_publication[AP_CONTENT_MAX_PACKAGES];
 
+static const char ap_content_path_too_long[] = "The track path is too long. Shorten the install path, then Rescan.";
+
+static int AP_ContentPathsTooLong(const char *levPath, const char *vrmPath)
+{
+	return strlen(levPath) >= CUSTOM_TRACK_PATH_MAX || strlen(vrmPath) >= CUSTOM_TRACK_PATH_MAX;
+}
+
+static int AP_ContentArcadeGridMissing(const struct CustomContentVerification *report)
+{
+	const struct CustomContentMeasurements *m = &report->measured;
+	return m->checkpoints && (!m->navPaths || m->spawns < CTR_CT_FIELD_MAX);
+}
+
 static int AP_ContentScanPackageFiles(int index, int autoFinalize, struct CustomTrackManagerStatus *status);
 
 // Locate one package's files (compiled profile folder, or the open track-key
@@ -139,6 +158,27 @@ static int AP_ContentScanPackage(int index, int autoFinalize, struct CustomTrack
 	if (index >= 0 && index < AP_CONTENT_MAX_PACKAGES)
 		ap_content_package_scan[index] = (ready ? CTR_CT_MANAGER_READY : status->state) + 1;
 	return ready;
+}
+
+// 1 when the verified main pair (relic 0) or relic pair (relic 1) of a package
+// is installed, found the way the scan finds it. Used by the installer to
+// fetch only what is missing.
+static int AP_ContentPairInstalled(const ctr_content_package *pkg, int relic)
+{
+	struct CustomTrackManagerStatus found;
+	const char *revision = relic && pkg->relic_revision[0] ? pkg->relic_revision : pkg->revision;
+	const char *lev = relic ? pkg->relic_lev_sha256 : pkg->lev_sha256;
+	const char *vrm = relic ? pkg->relic_vrm_sha256 : pkg->vrm_sha256;
+	const unsigned long levBytes = relic ? pkg->relic_lev_bytes : pkg->lev_bytes;
+	const unsigned long vrmBytes = relic ? pkg->relic_vrm_bytes : pkg->vrm_bytes;
+#ifdef CTR_CUSTOM_PACKAGES
+	char levPath[CTR_CT_MANAGER_PATH_MAX], vrmPath[CTR_CT_MANAGER_PATH_MAX], uuid[37];
+	if (CustomPackage_FindPinnedFilesWithIdentity(NativeAssets_GetAssetDir(), revision, pkg->uuid, lev, levBytes, vrm, vrmBytes,
+	                                              levPath, sizeof levPath, vrmPath, sizeof vrmPath, uuid))
+		return 1;
+#endif
+	return CustomTrackManager_LocateContentFiles(NativeAssets_GetAssetDir(), pkg->content_id, pkg->display_name, revision,
+	                                             lev, levBytes, vrm, vrmBytes, &found) == CTR_CT_MANAGER_READY;
 }
 
 static int AP_ContentScanPackageFiles(int index, int autoFinalize, struct CustomTrackManagerStatus *status)
@@ -153,10 +193,10 @@ static int AP_ContentScanPackageFiles(int index, int autoFinalize, struct Custom
 	memset(status, 0, sizeof *status);
 	ap_content_descriptor_publication[index] = 0;
 #ifdef CTR_CUSTOM_PACKAGES
-	shared = CustomPackage_FindPinnedFiles(NativeAssets_GetAssetDir(), pkg->revision, NULL,
+	shared = CustomPackage_FindPinnedFilesWithIdentity(NativeAssets_GetAssetDir(), pkg->revision, pkg->uuid,
 	                                      pkg->lev_sha256, pkg->lev_bytes, pkg->vrm_sha256, pkg->vrm_bytes,
 	                                      status->levPath, sizeof status->levPath,
-	                                      status->vrmPath, sizeof status->vrmPath);
+	                                      status->vrmPath, sizeof status->vrmPath, ap_content_files[index].packageUuid);
 #endif
 	if (shared)
 	{
@@ -188,6 +228,16 @@ static int AP_ContentScanPackageFiles(int index, int autoFinalize, struct Custom
 		if (!compiled || located.state == CTR_CT_MANAGER_READY) *status = located;
 	}
 	if (status->state != CTR_CT_MANAGER_READY) return 0;
+	if (!shared && compiled)
+		snprintf(ap_content_files[index].packageUuid, sizeof ap_content_files[index].packageUuid, "%s", compiled->packageUuid);
+	if (AP_ContentPathsTooLong(status->levPath, status->vrmPath))
+	{
+		status->state = CTR_CT_MANAGER_PATH_TOO_LONG;
+		snprintf(status->detail, sizeof status->detail, "%s", ap_content_path_too_long);
+		snprintf(line, sizeof line, "[CustomTracks] content plan refused %s: %s\n", pkg->id, status->detail);
+		AP_AppendLog(line);
+		return 0;
+	}
 	error[0] = '\0';
 	if (!CustomContentVerify_Files(status->levPath, status->vrmPath, &report, error, sizeof error) ||
 	    strcmp(report.levSha256, pkg->lev_sha256) || strcmp(report.vrmSha256, pkg->vrm_sha256))
@@ -199,24 +249,117 @@ static int AP_ContentScanPackageFiles(int index, int autoFinalize, struct Custom
 		AP_AppendLog(line);
 		return 0;
 	}
-	if (!AP_ContentCapabilitiesHold(pkg->capabilities, &report, why, sizeof why) ||
+	// With `relic_files`, relic and time_trial are measured on the relic pair
+	// and every other flag on the main pair.
+	if (pkg->fill_crate_count)
+	{
+		if (report.measured.relicCrates || !report.measured.checkpoints)
+		{
+			status->state = CTR_CT_MANAGER_UNSUPPORTED;
+			snprintf(status->detail, sizeof status->detail,
+			         "Track fill requires a checkpoint graph and a LEV without time crates.");
+			snprintf(line, sizeof line, "[TrackFill] refused %s: %s\n", pkg->id, status->detail);
+			AP_AppendLog(line);
+			return 0;
+		}
+		report.measured.relicCrates = pkg->fill_crate_count;
+		report.fileAnalysis[CTR_CCV_RELIC_RACE].result = CTR_CCV_DETECTED;
+	}
+	if ((pkg->fill_letter_count && (report.measured.letterC || report.measured.letterT || report.measured.letterR)) ||
+	    (pkg->fill_fruit_count && report.measured.fruitCrates))
+	{
+		status->state = CTR_CT_MANAGER_UNSUPPORTED;
+		snprintf(status->detail, sizeof status->detail, "The LEV already has a pickup family supplied by track fill.");
+		return 0;
+	}
+	// Check the raw sanity counts separately from the effective race supply.
+	struct CustomContentVerification effective = report;
+	effective.measured.fruitCrates += pkg->fill_fruit_count;
+	if (!AP_ContentCapabilitiesHoldMasked(pkg->capabilities,
+	                                      pkg->has_relic_files ? AP_CONTENT_CAP_ALL & ~AP_CONTENT_RELIC_PAIR_CAPS : AP_CONTENT_CAP_ALL,
+	                                      &effective, why, sizeof why) ||
 	    !AP_ContentSuperTurboPadsHold(pkg->super_turbo_pads, &report, why, sizeof why) ||
 	    !AP_ContentWeaponCratesHold(pkg->weapon_crates, &report, why, sizeof why) ||
 	    !AP_ContentSanityCountsHold(pkg, &report, why, sizeof why) ||
 	    !AP_ContentBossVenueFactsHold(pkg->checkpoints, pkg->ai_nav, &report, why, sizeof why))
 	{
-		status->state = CTR_CT_MANAGER_UNSUPPORTED;
+		status->state = (pkg->capabilities & AP_CONTENT_CAP_ARCADE) && AP_ContentArcadeGridMissing(&report)
+		                ? CTR_CT_MANAGER_RACE_GRID_UNSUPPORTED : CTR_CT_MANAGER_UNSUPPORTED;
 		snprintf(status->detail, sizeof status->detail, "%.48s %.24s: %s", pkg->display_name, pkg->revision, why);
 		snprintf(line, sizeof line, "[CustomTracks] content plan refused %s: %s\n", pkg->id, why);
 		AP_AppendLog(line);
 		return 0;
+	}
+	if (pkg->has_relic_files)
+	{
+		struct CustomContentVerification relicReport;
+		struct CustomTrackManagerStatus relic;
+		const char *relicRevision = pkg->relic_revision[0] ? pkg->relic_revision : pkg->revision;
+		int relicShared = 0;
+		memset(&relic, 0, sizeof relic);
+#ifdef CTR_CUSTOM_PACKAGES
+		char relicUuid[37];
+		relicUuid[0] = '\0';
+		relicShared = CustomPackage_FindPinnedFilesWithIdentity(NativeAssets_GetAssetDir(), relicRevision, pkg->uuid,
+		                                      pkg->relic_lev_sha256, pkg->relic_lev_bytes,
+		                                      pkg->relic_vrm_sha256, pkg->relic_vrm_bytes,
+		                                      relic.levPath, sizeof relic.levPath,
+		                                      relic.vrmPath, sizeof relic.vrmPath, relicUuid);
+#endif
+		if (relicShared) relic.state = CTR_CT_MANAGER_READY;
+		else
+			CustomTrackManager_LocateContentFiles(NativeAssets_GetAssetDir(), pkg->content_id, pkg->display_name,
+			                                      relicRevision, pkg->relic_lev_sha256, pkg->relic_lev_bytes,
+			                                      pkg->relic_vrm_sha256, pkg->relic_vrm_bytes, &relic);
+		if (relic.state != CTR_CT_MANAGER_READY)
+		{
+			// A missing relic pair leaves the package not ready, like a missing main pair.
+			*status = relic;
+			snprintf(why, sizeof why, "%.48s %.24s: the Relic Race files (%.24s) are not installed or do not match the seed",
+			         pkg->display_name, pkg->revision, relicRevision);
+			snprintf(status->detail, sizeof status->detail, "%s", why);
+			snprintf(line, sizeof line, "[CustomTracks] content plan refused %s: %s\n", pkg->id, why);
+			AP_AppendLog(line);
+			return 0;
+		}
+		error[0] = '\0';
+		if (AP_ContentPathsTooLong(relic.levPath, relic.vrmPath))
+		{
+			status->state = CTR_CT_MANAGER_PATH_TOO_LONG;
+			snprintf(status->detail, sizeof status->detail, "%s", ap_content_path_too_long);
+			snprintf(line, sizeof line, "[CustomTracks] content plan refused %s: %s\n", pkg->id, status->detail);
+			AP_AppendLog(line);
+			return 0;
+		}
+		if (!CustomContentVerify_Files(relic.levPath, relic.vrmPath, &relicReport, error, sizeof error) ||
+		    strcmp(relicReport.levSha256, pkg->relic_lev_sha256) || strcmp(relicReport.vrmSha256, pkg->relic_vrm_sha256))
+		{
+			status->state = CTR_CT_MANAGER_UNSUPPORTED;
+			snprintf(status->detail, sizeof status->detail, "%.48s %.24s Relic Race files failed the file check: %.120s",
+			         pkg->display_name, pkg->revision, error[0] ? error : "the files changed while reading");
+			snprintf(line, sizeof line, "[CustomTracks] content plan refused %s: %s\n", pkg->id, status->detail);
+			AP_AppendLog(line);
+			return 0;
+		}
+		if (!AP_ContentCapabilitiesHoldMasked(pkg->capabilities, AP_CONTENT_RELIC_PAIR_CAPS, &relicReport, why, sizeof why))
+		{
+			status->state = CTR_CT_MANAGER_UNSUPPORTED;
+			snprintf(status->detail, sizeof status->detail, "%.48s %.24s Relic Race files: %s", pkg->display_name, pkg->revision, why);
+			snprintf(line, sizeof line, "[CustomTracks] content plan refused %s: %s\n", pkg->id, status->detail);
+			AP_AppendLog(line);
+			return 0;
+		}
+		snprintf(ap_content_files[index].relicLevPath, sizeof ap_content_files[index].relicLevPath, "%s", relic.levPath);
+		snprintf(ap_content_files[index].relicVrmPath, sizeof ap_content_files[index].relicVrmPath, "%s", relic.vrmPath);
+		ap_content_files[index].relicMeasured = relicReport.measured;
 	}
 	snprintf(ap_content_files[index].levPath, sizeof ap_content_files[index].levPath, "%s", status->levPath);
 	snprintf(ap_content_files[index].vrmPath, sizeof ap_content_files[index].vrmPath, "%s", status->vrmPath);
 	ap_content_files[index].measured = report.measured;
 #if !defined(CTR_AP_AUTHORING)
 	// Verified on disk: Play Solo's custom-track step may now offer it (#89).
-	if (!AP_Solo_RecordTrackDescriptor(pkg->content_id, pkg->revision, ap_content_plan_package_json(index)))
+	const int baked_wumpa = (AP_ContentMeasuredCapabilities(&report) & AP_CONTENT_CAP_WUMPA) != 0;
+	if (!AP_Solo_RecordTrackDescriptor(pkg->content_id, pkg->revision, ap_content_plan_package_json(index, baked_wumpa)))
 	{
 		snprintf(line, sizeof line, "[CustomTracks] %s files verified, but Play Solo descriptor publication failed.\n", pkg->id);
 		AP_AppendLog(line);
@@ -234,21 +377,27 @@ static int AP_ContentScanPackageFiles(int index, int autoFinalize, struct Custom
 // race on host 13 (AP_ContentPreparePad), so no LevelID-13 site can read it
 // as Oxide Station or as the legacy pad track.
 static int ap_content_cortex_ready;
+static int ap_content_cortex_load_error;
 static struct AP_ContentFiles ap_content_cortex_files;
 
 static int AP_ContentScanCortex(void)
 {
-	struct CustomContentVerification report;
+	struct CustomContentVerification report, relicReport;
 	char error[160], why[320], line[640];
 	const char *dir = NativeAssets_GetAssetDir();
 	struct AP_ContentFiles *f = &ap_content_cortex_files;
+	ap_content_cortex_load_error = 0;
 	memset(f, 0, sizeof *f);
-	if (dir == NULL ||
-	    snprintf(f->levPath, sizeof f->levPath, "%s/tracks/cortex-vortex/CVortex Arcade All.lev", dir) >= (int)sizeof f->levPath ||
-	    snprintf(f->vrmPath, sizeof f->vrmPath, "%s/tracks/cortex-vortex/CVortex Arcade All.vrm", dir) >= (int)sizeof f->vrmPath)
+	if (!dir) return 0;
+	if (snprintf(f->levPath, sizeof f->levPath, "%s/tracks/cortex-vortex/" CTR_CFG_CORTEX_LEV_FILE, dir) >= (int)sizeof f->levPath ||
+	    snprintf(f->vrmPath, sizeof f->vrmPath, "%s/tracks/cortex-vortex/" CTR_CFG_CORTEX_VRM_FILE, dir) >= (int)sizeof f->vrmPath ||
+	    snprintf(f->relicLevPath, sizeof f->relicLevPath, "%s/tracks/cortex-vortex/" CTR_CFG_CORTEX_RELIC_LEV_FILE, dir) >= (int)sizeof f->relicLevPath ||
+	    snprintf(f->relicVrmPath, sizeof f->relicVrmPath, "%s/tracks/cortex-vortex/" CTR_CFG_CORTEX_RELIC_VRM_FILE, dir) >= (int)sizeof f->relicVrmPath ||
+	    AP_ContentPathsTooLong(f->levPath, f->vrmPath) || AP_ContentPathsTooLong(f->relicLevPath, f->relicVrmPath))
 	{
 		memset(f, 0, sizeof *f);
-		AP_AppendLog("[CustomTracks] content plan refused Cortex Vortex: the bundled asset path is invalid\n");
+		ap_content_cortex_load_error = CTR_CT_MANAGER_PATH_TOO_LONG + 1;
+		AP_AppendLog("[CustomTracks] content plan refused Cortex Vortex: the track path is too long\n");
 		return 0;
 	}
 	error[0] = '\0';
@@ -261,14 +410,38 @@ static int AP_ContentScanCortex(void)
 		memset(f, 0, sizeof *f);
 		return 0;
 	}
-	if (!AP_ContentCapabilitiesHold(AP_CONTENT_CAP_ALL, &report, why, sizeof why))
+	// A merged mode build (CV1), like a package with `relic_files`: the main
+	// pair holds every mode but the Relic Race, the relic pair holds that one.
+	if (!AP_ContentCapabilitiesHoldMasked(AP_CONTENT_CAP_ALL, AP_CONTENT_CAP_ALL & ~AP_CONTENT_RELIC_PAIR_CAPS,
+	                                      &report, why, sizeof why))
 	{
+		if (AP_ContentArcadeGridMissing(&report))
+			ap_content_cortex_load_error = CTR_CT_MANAGER_RACE_GRID_UNSUPPORTED + 1;
 		snprintf(line, sizeof line, "[CustomTracks] content plan refused Cortex Vortex: %s\n", why);
 		AP_AppendLog(line);
 		memset(f, 0, sizeof *f);
 		return 0;
 	}
+	error[0] = '\0';
+	if (!CustomContentVerify_Files(f->relicLevPath, f->relicVrmPath, &relicReport, error, sizeof error) ||
+	    strcmp(relicReport.levSha256, CTR_CFG_CORTEX_RELIC_LEV_SHA256) ||
+	    strcmp(relicReport.vrmSha256, CTR_CFG_CORTEX_RELIC_VRM_SHA256))
+	{
+		snprintf(line, sizeof line, "[CustomTracks] content plan refused Cortex Vortex: the bundled Relic Race files are "
+		         "missing or not the pinned pair (%.160s)\n", error[0] ? error : "hash mismatch");
+		AP_AppendLog(line);
+		memset(f, 0, sizeof *f);
+		return 0;
+	}
+	if (!AP_ContentCapabilitiesHoldMasked(AP_CONTENT_CAP_ALL, AP_CONTENT_RELIC_PAIR_CAPS, &relicReport, why, sizeof why))
+	{
+		snprintf(line, sizeof line, "[CustomTracks] content plan refused Cortex Vortex Relic Race files: %s\n", why);
+		AP_AppendLog(line);
+		memset(f, 0, sizeof *f);
+		return 0;
+	}
 	f->measured = report.measured;
+	f->relicMeasured = relicReport.measured;
 	return 1;
 }
 
@@ -279,6 +452,49 @@ static int AP_ContentTrackReady(int retail, int cortex, int packageIndex)
 	if (retail) return 1;
 	if (cortex) return ap_content_cortex_ready;
 	return packageIndex >= 0 && packageIndex < AP_CONTENT_MAX_PACKAGES && ap_content_package_ready[packageIndex];
+}
+
+long AP_ContentMainWeaponCrates(int packageIndex, short (**out)[4])
+{
+	const ctr_content_package *pkg = ap_content_plan_package(packageIndex);
+	struct CustomContentOwnedPair pair;
+	char error[160];
+	short (*rows)[4];
+	long found, kept;
+	*out = 0;
+	if (!pkg || packageIndex < 0 || packageIndex >= AP_CONTENT_MAX_PACKAGES || !ap_content_package_ready[packageIndex] ||
+	    !ap_content_files[packageIndex].levPath[0] || !ap_content_files[packageIndex].vrmPath[0])
+		return -1;
+	// The bytes are read and hashed again against the seed's main pins.
+	if (!CustomContentVerify_ReadPair(ap_content_files[packageIndex].levPath, ap_content_files[packageIndex].vrmPath,
+	                                  &pair, error, sizeof error))
+		return -1;
+	if (strcmp(pair.report.levSha256, pkg->lev_sha256) || strcmp(pair.report.vrmSha256, pkg->vrm_sha256))
+	{
+		CustomContentVerify_FreePair(&pair);
+		return -1;
+	}
+	found = CustomContentVerify_WeaponCrates(&pair, 0, 0);
+	if (found < 0 || found > 65536)
+	{
+		CustomContentVerify_FreePair(&pair);
+		return -1;
+	}
+	rows = (short (*)[4])malloc((size_t)(found ? found : 1) * sizeof *rows);
+	if (!rows)
+	{
+		CustomContentVerify_FreePair(&pair);
+		return -1;
+	}
+	kept = CustomContentVerify_WeaponCrates(&pair, rows, found);
+	CustomContentVerify_FreePair(&pair);
+	if (kept != found)
+	{
+		free(rows);
+		return -1;
+	}
+	*out = rows;
+	return found;
 }
 
 int AP_ContentPadReady(int physicalPad)
@@ -297,17 +513,51 @@ int AP_ContentPadReady(int physicalPad)
 	return AP_ContentTrackReady(pad->retail_id >= 0, pad->cortex, pad->package_index);
 }
 
+static enum CustomTrackManagerState AP_ContentDescriptorRefusal(const struct CustomTrackSeedDescriptor *descriptor)
+{
+	if (!descriptor->soloRace &&
+	    !CustomTrackPolicy_FlagsSupportRace(descriptor->flagAiNav, descriptor->flagSpawns, 0, NULL))
+		return CTR_CT_MANAGER_RACE_GRID_UNSUPPORTED;
+	return CTR_CT_MANAGER_LOAD_FAILED;
+}
+
+static int AP_ContentLoadRefused(int cortex, int packageIndex, enum CustomTrackManagerState reason)
+{
+	if (cortex)
+	{
+		ap_content_cortex_ready = 0;
+		ap_content_cortex_load_error = reason + 1;
+		ap_cortex_track_content_required = 1;
+	}
+	else
+	{
+		const char *detail = "The race could not load the verified files. Check the client log.";
+		if (reason == CTR_CT_MANAGER_RACE_GRID_UNSUPPORTED)
+			detail = "The track cannot support this race's starting grid. Check the client log.";
+		ap_content_package_ready[packageIndex] = 0;
+		ap_content_package_scan[packageIndex] = reason + 1;
+		ap_custom_content_required = 1;
+		ap_custom_content_status.state = reason;
+		snprintf(ap_custom_content_status.detail, sizeof ap_custom_content_status.detail, "%s", detail);
+	}
+	ap_state_gen++;
+	return 0;
+}
+
 // Locate, hash and measure a Cortex Vortex or custom track again, arm the
 // loader with it for `race` (host, laps) and copy its pins into the race. A
 // retail race needs nothing. Returns 0 on refusal (the content is marked
 // missing).
 static int AP_ContentArmTrack(int cortex, int packageIndex, struct CustomTrackRaceContext *race)
 {
+	race->roomIdentity = ap_content_plan_room_identity();
 	if (race->retail) return 1;
 	if (cortex)
 	{
 		const struct CustomContentMeasurements *m;
 		struct CustomTrackSeedDescriptor d;
+		int serveRelic;
+		const char *servedLev, *servedVrm;
 		// Hash and measure again: a file swapped since connect is refused here.
 		if (!(ap_content_cortex_ready = AP_ContentScanCortex()))
 		{
@@ -315,13 +565,16 @@ static int AP_ContentArmTrack(int cortex, int packageIndex, struct CustomTrackRa
 			ap_state_gen++;
 			return 0;
 		}
-		m = &ap_content_cortex_files.measured;
-		if (!CustomTrack_UseContentFiles(ap_content_cortex_files.levPath, ap_content_cortex_files.vrmPath, "CORTEX VORTEX"))
-		{
-			ap_content_cortex_ready = 0;
-			ap_state_gen++;
-			return 0;
-		}
+		// Merged mode build (CV1): a Relic Race serves the relic pair, every
+		// other mode the main pair. The scan above verified both.
+		serveRelic = race->mode == AP_CONTENT_MODE_RELIC;
+		m = serveRelic ? &ap_content_cortex_files.relicMeasured : &ap_content_cortex_files.measured;
+		servedLev = serveRelic ? CTR_CFG_CORTEX_RELIC_LEV_SHA256 : CTR_CFG_CORTEX_LEV_SHA256;
+		servedVrm = serveRelic ? CTR_CFG_CORTEX_RELIC_VRM_SHA256 : CTR_CFG_CORTEX_VRM_SHA256;
+		if (!CustomTrack_UseContentFiles(serveRelic ? ap_content_cortex_files.relicLevPath : ap_content_cortex_files.levPath,
+		                                 serveRelic ? ap_content_cortex_files.relicVrmPath : ap_content_cortex_files.vrmPath,
+		                                 "CORTEX VORTEX"))
+			return AP_ContentLoadRefused(1, -1, CTR_CT_MANAGER_LOAD_FAILED);
 		memset(&d, 0, sizeof d);
 		d.standalone = 1; d.laps = race->laps; d.hostLevelID = race->hostLevelID;
 		d.replacesCupLevelID = -1; d.boxes = 0;
@@ -330,11 +583,16 @@ static int AP_ContentArmTrack(int cortex, int packageIndex, struct CustomTrackRa
 		d.flagWumpaCollectible = 1; // measured above (AP_CONTENT_CAP_WUMPA)
 		d.flagSpawns = m->spawns > 8 ? 8 : (int)m->spawns;
 		d.flagCheckpoints = m->checkpoints > 255 ? 255 : (int)m->checkpoints;
-		snprintf(d.levSha256, sizeof d.levSha256, "%s", CTR_CFG_CORTEX_LEV_SHA256);
-		snprintf(d.vrmSha256, sizeof d.vrmSha256, "%s", CTR_CFG_CORTEX_VRM_SHA256);
-		snprintf(race->levSha256, sizeof race->levSha256, "%s", CTR_CFG_CORTEX_LEV_SHA256);
-		snprintf(race->vrmSha256, sizeof race->vrmSha256, "%s", CTR_CFG_CORTEX_VRM_SHA256);
-		return CustomTrack_ApplySeedDescriptor(&d);
+		// A Relic Race runs alone: the loader's opponent rule does not apply
+		// (A6-23 F1). Trophy, CTR and cup legs keep it.
+		d.soloRace = race->mode == AP_CONTENT_MODE_RELIC;
+		snprintf(d.levSha256, sizeof d.levSha256, "%s", servedLev);
+		snprintf(d.vrmSha256, sizeof d.vrmSha256, "%s", servedVrm);
+		snprintf(race->levSha256, sizeof race->levSha256, "%s", servedLev);
+		snprintf(race->vrmSha256, sizeof race->vrmSha256, "%s", servedVrm);
+		if (!CustomTrack_ApplySeedDescriptor(&d))
+			return AP_ContentLoadRefused(1, -1, AP_ContentDescriptorRefusal(&d));
+		return 1;
 	}
 	{
 		const ctr_content_package *pkg = ap_content_plan_package(packageIndex);
@@ -343,6 +601,8 @@ static int AP_ContentArmTrack(int cortex, int packageIndex, struct CustomTrackRa
 		struct CustomTrackSeedDescriptor d;
 		char raceName[CTR_CT_NAME_MAX];
 		int used;
+		int serveRelic;
+		const char *servedLev, *servedVrm;
 		if (!pkg) return 0;
 		ap_content_package_index = packageIndex;
 		// Locate and measure again: a file swapped since connect is refused here.
@@ -353,33 +613,43 @@ static int AP_ContentArmTrack(int cortex, int packageIndex, struct CustomTrackRa
 			ap_state_gen++;
 			return 0;
 		}
-		m = &ap_content_files[packageIndex].measured;
-		AP_ContentRaceName(pkg->display_name, raceName, sizeof raceName);
-		used = p ? CustomTrack_UseManagedPackage(p, &ap_custom_content_status)
-		         : CustomTrack_UseContentFiles(ap_content_files[packageIndex].levPath,
-		                                       ap_content_files[packageIndex].vrmPath, raceName);
-		if (!used)
-		{
-			ap_content_package_ready[packageIndex] = 0;
-			ap_state_gen++;
+		// Merged mode builds: a Relic Race serves the relic pair; every other
+		// mode serves the main pair. The scan above verified both.
+		serveRelic = pkg->has_relic_files && race->mode == AP_CONTENT_MODE_RELIC &&
+		             ap_content_files[packageIndex].relicLevPath[0];
+		if (pkg->fill_crate_count && race->mode == AP_CONTENT_MODE_RELIC && !AP_TrackFillPrepare())
 			return 0;
-		}
+		// WF1: a race that would stand filled weapon crates needs their model.
+		if ((pkg->fill_weapon_count || pkg->fill_fruit_count) &&
+		    race->mode != AP_CONTENT_MODE_RELIC && !AP_TrackFillPrepare())
+			return 0;
+		m = serveRelic ? &ap_content_files[packageIndex].relicMeasured : &ap_content_files[packageIndex].measured;
+		servedLev = serveRelic ? pkg->relic_lev_sha256 : pkg->lev_sha256;
+		servedVrm = serveRelic ? pkg->relic_vrm_sha256 : pkg->vrm_sha256;
+		AP_ContentRaceName(pkg->display_name, raceName, sizeof raceName);
+		// A compiled profile's main pair loads through the manager; its relic pair
+		// is a plain verified file pair.
+		used = (p && !serveRelic) ? CustomTrack_UseManagedPackage(p, &ap_custom_content_status)
+		         : CustomTrack_UseContentFiles(serveRelic ? ap_content_files[packageIndex].relicLevPath
+		                                                  : ap_content_files[packageIndex].levPath,
+		                                       serveRelic ? ap_content_files[packageIndex].relicVrmPath
+		                                                  : ap_content_files[packageIndex].vrmPath, raceName);
+		if (!used)
+			return AP_ContentLoadRefused(0, packageIndex, CTR_CT_MANAGER_LOAD_FAILED);
 #ifdef CTR_CUSTOM_PACKAGES
 		// The track's own music, when the shared package this seed resolved pins
-		// a Saphi .sca: the package with the seed's UUID first, then any
-		// verified revision of the same pair. Optional: no file, no pin or a
+		// a Saphi .sca. Prefer manifest-pinned music, and the seed's UUID
+		// within each tier of verified matches. Optional: no file, no pin or a
 		// refused file plays the host slot's music (native_custom_tracks.c
 		// verifies the digest and forgets any pin of an earlier package).
 		{
 			char scaPath[512], scaSha[65];
 			unsigned long scaBytes = 0;
-			if ((pkg->uuid[0] && CustomPackage_FindPinnedMusic(NativeAssets_GetAssetDir(), pkg->revision, pkg->uuid,
-			                                  pkg->lev_sha256, pkg->lev_bytes, pkg->vrm_sha256, pkg->vrm_bytes,
-			                                  scaPath, sizeof scaPath, scaSha, &scaBytes)) ||
-			    CustomPackage_FindPinnedMusic(NativeAssets_GetAssetDir(), pkg->revision, NULL,
+			if (CustomPackage_FindPinnedMusic(NativeAssets_GetAssetDir(), pkg->revision, pkg->uuid, 0,
 			                                  pkg->lev_sha256, pkg->lev_bytes, pkg->vrm_sha256, pkg->vrm_bytes,
 			                                  scaPath, sizeof scaPath, scaSha, &scaBytes))
-				CustomTrack_UseContentMusic(scaPath, scaSha, scaBytes, pkg->lev_sha256);
+				// The music stays the main pair's; it binds to the served LEV.
+				CustomTrack_UseContentMusic(scaPath, scaSha, scaBytes, servedLev);
 		}
 #endif
 		memset(&d, 0, sizeof d);
@@ -393,11 +663,18 @@ static int AP_ContentArmTrack(int cortex, int packageIndex, struct CustomTrackRa
 		d.flagWumpaCollectible = (pkg->capabilities & AP_CONTENT_CAP_WUMPA) != 0;
 		d.flagSpawns = m->spawns > 8 ? 8 : (int)m->spawns;
 		d.flagCheckpoints = m->checkpoints > 255 ? 255 : (int)m->checkpoints;
-		snprintf(d.levSha256, sizeof d.levSha256, "%s", pkg->lev_sha256);
-		snprintf(d.vrmSha256, sizeof d.vrmSha256, "%s", pkg->vrm_sha256);
-		snprintf(race->levSha256, sizeof race->levSha256, "%s", pkg->lev_sha256);
-		snprintf(race->vrmSha256, sizeof race->vrmSha256, "%s", pkg->vrm_sha256);
-		return CustomTrack_ApplySeedDescriptor(&d);
+		// A Relic Race runs alone: the loader's opponent rule does not apply
+		// (A6-23 F1). Trophy, CTR and cup legs keep it.
+		d.soloRace = race->mode == AP_CONTENT_MODE_RELIC;
+		snprintf(d.levSha256, sizeof d.levSha256, "%s", servedLev);
+		snprintf(d.vrmSha256, sizeof d.vrmSha256, "%s", servedVrm);
+		snprintf(race->packageRevision, sizeof race->packageRevision, "%s", pkg->revision);
+		snprintf(race->packageUuid, sizeof race->packageUuid, "%s", ap_content_files[packageIndex].packageUuid);
+		snprintf(race->levSha256, sizeof race->levSha256, "%s", servedLev);
+		snprintf(race->vrmSha256, sizeof race->vrmSha256, "%s", servedVrm);
+		if (!CustomTrack_ApplySeedDescriptor(&d))
+			return AP_ContentLoadRefused(0, packageIndex, AP_ContentDescriptorRefusal(&d));
+		return 1;
 	}
 }
 
@@ -437,9 +714,14 @@ int AP_ContentPreparePad(int physicalPad, int mode)
 	// selector used; a Crystal Challenge has no modes and races mode 0.
 	if (pad->crystal ? mode != AP_CONTENT_MODE_TROPHY
 	                 : (!AP_ContentModeOpen(pad, mode) || ap_content_mode_codes(pad, mode, codes) < 1)) return -1;
+	if (mode == AP_CONTENT_MODE_CTR && pad->placed_letters && !AP_TrialLetters_Prepare())
+	{
+		AP_FeedNoticeLine("LETTER ASSETS NOT FOUND");
+		return -1;
+	}
 	memset(&race, 0, sizeof race);
 	race.physicalPad = physicalPad; race.returnHub = pad->hub;
-	race.laps = pad->laps; race.trophyLocation = pad->crystal ? pad->trophy_location : ap_content_mode_route(pad, mode);
+	race.laps = ap_content_mode_laps(pad, mode); race.trophyLocation = pad->crystal ? pad->trophy_location : ap_content_mode_route(pad, mode);
 	race.mode = mode;
 	race.crystal = pad->crystal; race.timeLimitTicks = pad->time_limit_ticks;
 	race.seedEpoch = ap_content_plan_epoch(); race.retail = pad->retail_id >= 0;
@@ -563,21 +845,33 @@ static void AP_GarageVenuePreflight(void)
 	{
 		struct GarageVenueDescriptor d;
 		const struct AP_ContentFiles *f = NULL;
+		const ctr_content_package *pkg = NULL;
 		const char *lev = NULL, *vrm = NULL;
 		char line[200];
+		memset(&d, 0, sizeof d);
 		if (b->venue_package[g] >= 0)
 		{
-			const ctr_content_package *pkg = ap_content_plan_package(b->venue_package[g]);
+			pkg = ap_content_plan_package(b->venue_package[g]);
 			if (pkg && ap_content_package_ready[b->venue_package[g]])
 			{
 				f = &ap_content_files[b->venue_package[g]];
 				lev = pkg->lev_sha256; vrm = pkg->vrm_sha256;
+				snprintf(d.navPackageUuid, sizeof d.navPackageUuid, "%s", f->packageUuid);
+#ifdef CTR_CUSTOM_PACKAGES
+				snprintf(d.packageUuid, sizeof d.packageUuid, "%s", pkg->uuid);
+				snprintf(d.musicPackageRevision, sizeof d.musicPackageRevision, "%s", pkg->revision);
+				d.levBytes = pkg->lev_bytes;
+				d.vrmBytes = pkg->vrm_bytes;
+#endif
 			}
 		}
 		else if (b->venue_cortex[g] && ap_content_cortex_ready)
 		{
 			f = &ap_content_cortex_files;
 			lev = CTR_CFG_CORTEX_LEV_SHA256; vrm = CTR_CFG_CORTEX_VRM_SHA256;
+#ifdef CTR_CUSTOM_PACKAGES
+			d.cortex = 1;
+#endif
 		}
 		else if (!b->venue_cortex[g])
 			continue; // a retail venue
@@ -590,9 +884,12 @@ static void AP_GarageVenuePreflight(void)
 			ap_custom_content_required = 1;
 			continue;
 		}
-		memset(&d, 0, sizeof d);
 		d.enabled = 1;
 		d.hostLevelID = b->venues[g];
+		d.roomIdentity = ap_content_plan_room_identity();
+		snprintf(d.trackID, sizeof d.trackID, "%s", pkg ? pkg->id : "cortex_vortex");
+		if (pkg)
+			snprintf(d.packageRevision, sizeof d.packageRevision, "%s", pkg->revision);
 		snprintf(d.levPath, sizeof d.levPath, "%s", f->levPath);
 		snprintf(d.vrmPath, sizeof d.vrmPath, "%s", f->vrmPath);
 		snprintf(d.levSha256, sizeof d.levSha256, "%s", lev);
@@ -792,29 +1089,67 @@ int AP_CustomContentGateEventEntry(int forceVerify)
 	return 1;
 }
 
+static int AP_CustomContentCortexMissing(int planActive)
+{
+	return planActive ? ap_content_plan_cortex() && !ap_content_cortex_ready
+	                  : ap_cortex_track_content_required;
+}
+
+static int AP_CustomContentWarningVisible(void)
+{
+	return ap_custom_content_required || ap_oxide_final_content_required ||
+	       AP_CustomContentCortexMissing(ap_content_plan_active());
+}
+
 void AP_DrawCustomContentWarning(void)
 {
-	if (ap_cortex_track_content_required)
+	const int planActive = ap_content_plan_active();
+	const int cortexMissing = AP_CustomContentCortexMissing(planActive);
+#if defined(CTR_CUSTOM_PACKAGES) && !defined(CTR_AP_AUTHORING)
+	char *planPath = "OPTIONS > Mods > Seed";
+	char *verifyPath = "OPTIONS > Mods: verify.";
+#else
+	char *planPath = "OPTIONS > Custom Content";
+	char *verifyPath = "OPTIONS > Custom Content: verify.";
+#endif
+	if (planActive && (ap_custom_content_required || cortexMissing))
 	{
-		DecalFont_DrawLine("!! CORTEX VORTEX REQUIRED !!", AP_FEED_X, 0x30, FONT_SMALL, RED);
-		DecalFont_DrawLine("Cortex Vortex pad track unavailable. Its pad refuses entry.",
-		                   AP_FEED_X, 0x30 + AP_FEED_LINE_H, FONT_SMALL, RED);
+		int missing = cortexMissing;
+		for (int i = 0; i < AP_CONTENT_MAX_PACKAGES; ++i)
+			if (ap_content_plan_package(i) && !ap_content_package_ready[i])
+				missing++;
+		if (missing > 0)
+		{
+			char line[48];
+			snprintf(line, sizeof line, ap_oxide_final_content_required
+			         ? "%d TRACK%s MISSING. OXIDE 2 LOCKED"
+			         : "!! %d CUSTOM TRACK%s MISSING !!",
+			         missing, missing == 1 ? "" : "S");
+			DecalFont_DrawLine(line, AP_FEED_X, AP_FEED_CONTENT_WARNING_Y, FONT_SMALL, RED);
+			DecalFont_DrawLine(planPath, AP_FEED_X, AP_FEED_CONTENT_WARNING_Y + AP_FEED_LINE_H, FONT_SMALL, RED);
+			return;
+		}
+	}
+	if (cortexMissing)
+	{
+		DecalFont_DrawLine("!! CORTEX VORTEX REQUIRED !!", AP_FEED_X, AP_FEED_CONTENT_WARNING_Y, FONT_SMALL, RED);
+		DecalFont_DrawLine(ap_oxide_final_content_required ? "CORTEX PADS AND OXIDE 2 LOCKED"
+		                                                 : "Install Cortex Vortex: pad locked.",
+		                   AP_FEED_X, AP_FEED_CONTENT_WARNING_Y + AP_FEED_LINE_H, FONT_SMALL, RED);
 		return;
 	}
 	if (ap_oxide_final_content_required)
 	{
-		DecalFont_DrawLine("!! CORTEX VORTEX REQUIRED !!", AP_FEED_X, 0x30, FONT_SMALL, RED);
-		DecalFont_DrawLine("Exact bundled files missing or mismatched. Oxide 2 is locked.",
-		                   AP_FEED_X, 0x30 + AP_FEED_LINE_H, FONT_SMALL, RED);
+		DecalFont_DrawLine("!! CORTEX VORTEX REQUIRED !!", AP_FEED_X, AP_FEED_CONTENT_WARNING_Y, FONT_SMALL, RED);
+		DecalFont_DrawLine("Verify Cortex Vortex: Oxide 2 locked.",
+		                   AP_FEED_X, AP_FEED_CONTENT_WARNING_Y + AP_FEED_LINE_H, FONT_SMALL, RED);
 		return;
 	}
 	if (!ap_custom_content_required)
 		return;
-	DecalFont_DrawLine("!! CUSTOM CONTENT REQUIRED !!", AP_FEED_X, 0x30, FONT_SMALL, RED);
-	// A content-plan room lists every required track on its own tab.
-	DecalFont_DrawLine(ap_content_plan_active() ? "Open OPTIONS > Mods > Seed to install it."
-	                                            : "Open OPTIONS > Mods to download or verify the track.",
-	                   AP_FEED_X, 0x30 + AP_FEED_LINE_H, FONT_SMALL, RED);
+	DecalFont_DrawLine("!! CUSTOM CONTENT REQUIRED !!", AP_FEED_X, AP_FEED_CONTENT_WARNING_Y, FONT_SMALL, RED);
+	DecalFont_DrawLine(planActive ? planPath : verifyPath,
+	                   AP_FEED_X, AP_FEED_CONTENT_WARNING_Y + AP_FEED_LINE_H, FONT_SMALL, RED);
 }
 #endif
 

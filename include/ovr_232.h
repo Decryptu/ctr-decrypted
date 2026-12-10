@@ -1,6 +1,7 @@
 #ifndef CTR_NATIVE_OVR_232_H
 #define CTR_NATIVE_OVR_232_H
 
+enum { AH_MAP_RIGHT = 500, AH_MAP_BOTTOM = 195 };
 
 struct MaskHint
 {
@@ -365,7 +366,11 @@ struct WarpPad
 
 	// 0x28
 	SVec3 spinRot_Prize;
+#ifdef CTR_AP
+	u16 childSlots; // slots populated at birth, kept in the pad's saved object
+#else
 	s16 _pad_spinRot_Prize;
+#endif
 
 	// 0x30
 	SVec3Slot spinRot_Wisp[2];

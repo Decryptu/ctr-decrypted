@@ -38,6 +38,12 @@ int NativeGpu_HasPendingSplits(void);
 // layouts only, never level quadblocks or sprite draw environments.
 #define AP_TPAGE_TRIAL_LETTER_BIT 0x4000
 #define AP_TPAGE_SIDELOAD_MASK (AP_TPAGE_SIDELOAD_BIT | AP_TPAGE_TRIAL_LETTER_BIT)
+// The track-fill time crate atlas (NativeGpu_SetTimeCrateTexture): the
+// sideload bit plus code 15 of the sanity field (bits 10-13), a code
+// NativeSanityDecodeTag never yields, since both high bits together already
+// mean the racer bank. Set on AP-owned model layouts only (ap/ap_track_fill.c).
+#define AP_TPAGE_TIME_CRATE_FIELD 0x3c00
+#define AP_TPAGE_TIME_CRATE_BITS (AP_TPAGE_SIDELOAD_BIT | AP_TPAGE_TIME_CRATE_FIELD)
 // Both bits: the racer VRAM bank (NativeGpu_SetRacerBankTexture), a second
 // VRAM of the same format that the custom racers' portraits live in. The
 // primitive keeps its page, palette and colour depth; only the texture it
@@ -85,6 +91,7 @@ void NativeGpu_SetLevelDepthTested(int depthTested);
 
 void NativeGpu_SetSideloadTexture(unsigned int texture, int width, int height);
 void NativeGpu_SetTrialLetterTexture(unsigned int texture, int width, int height);
+void NativeGpu_SetTimeCrateTexture(unsigned int texture, int width, int height);
 void NativeGpu_SetRacerBankTexture(unsigned int texture);
 void ClearSplits(void);
 void DrawAllSplits(void);

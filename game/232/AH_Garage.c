@@ -300,34 +300,32 @@ checkRewards:
 
 			if (!(s16)bossIsOpen)
 				advertVisible = AP_BossGateAdvert(advertBoss, advert, (int)sizeof advert);
-			// #169: a drawn boss track is named on the panel, open or shut,
-			// as the first line above any requirement.
-			if (advertBoss < 4 && AP_BossVenueAdvert(advertBoss, venueLine, (int)sizeof venueLine))
+			// #169 / BG1: the title carries the racer and the boss cup, so the
+			// block holds only the track (when drawn), the kit and the
+			// requirement. A boss cup garage has no track row, and its kit row
+			// still shows.
+			if (advertBoss < 4)
 			{
-				char joined[192];
-				// #169 tiers 2 and 3: the drawn rival and kit follow the track.
-				char rivalLine[48], kitLine[96];
-				int used = snprintf(joined, sizeof joined, "%s", venueLine);
-				if (AP_BossRivalAdvert(advertBoss, rivalLine, (int)sizeof rivalLine) && used < (int)sizeof joined)
-					used += snprintf(joined + used, sizeof joined - used, "\r%s", rivalLine);
-				if (AP_BossKitAdvert(advertBoss, kitLine, (int)sizeof kitLine) && used < (int)sizeof joined)
-					used += snprintf(joined + used, sizeof joined - used, "\r%s", kitLine);
-				if (advertVisible && used < (int)sizeof joined)
-					snprintf(joined + used, sizeof joined - used, "\r%s", advert);
-				memcpy(advert, joined, sizeof advert);
-				advertVisible = 1;
-			}
-			// J03 (decision 7): N. Oxide's garage names the racer the final
-			// race drew, open or shut, as the first line.
-			if (advertBoss == 4 && AP_BossFinalGarageOpponent() >= 0)
-			{
-				char joined[192];
-				int c = AP_BossFinalGarageOpponent();
-				int used = snprintf(joined, sizeof joined, "Rival: %s", GAME_LANGUAGE_STRINGS[data.MetaDataCharacters[c].name_LNG_long]);
-				if (advertVisible && used < (int)sizeof joined)
-					snprintf(joined + used, sizeof joined - used, "\r%s", advert);
-				memcpy(advert, joined, sizeof advert);
-				advertVisible = 1;
+				int cup = AP_BossGarageHoldsCup(advertBoss);
+				int haveVenue = !cup && AP_BossVenueAdvert(advertBoss, venueLine, (int)sizeof venueLine);
+				if (cup || haveVenue)
+				{
+					char joined[192];
+					char kitLine[96];
+					int used = 0;
+					joined[0] = 0;
+					if (haveVenue)
+						used = snprintf(joined, sizeof joined, "%s", venueLine);
+					if (AP_BossKitAdvert(advertBoss, kitLine, (int)sizeof kitLine) && used < (int)sizeof joined)
+						used += snprintf(joined + used, sizeof joined - used, "%s%s", used ? "\r" : "", kitLine);
+					if (advertVisible && used < (int)sizeof joined)
+						used += snprintf(joined + used, sizeof joined - used, "%s%s", used ? "\r" : "", advert);
+					if (used > 0)
+					{
+						memcpy(advert, joined, sizeof advert);
+						advertVisible = 1;
+					}
+				}
 			}
 			// The chaos Final Challenge says so at the garage, open or shut.
 			if (advertBoss == 4)
@@ -356,10 +354,11 @@ checkRewards:
 		{
 			char *challenge = GAME_LANGUAGE_STRINGS[AH_BOSS_CHALLENGE_TEXT[challengeBosses[GAME_TRACKER->levelID - GEM_STONE_VALLEY]]];
 #ifdef CTR_AP
-			// #169 tier 2: a garage racing a drawn racer is that racer's challenge.
+			// BG1: "<RACER>'S CHALLENGE" or "<RACER>'S BOSS CUP", N. Oxide's
+			// included when his final race drew a racer.
 			char drawnChallenge[96];
-			if (GAME_TRACKER->levelID != GEM_STONE_VALLEY &&
-			    AP_BossChallengeTitle((GAME_TRACKER->levelID - GEM_STONE_VALLEY) - 1, drawnChallenge, sizeof drawnChallenge))
+			if (AP_BossGarageTitle(GAME_TRACKER->levelID == GEM_STONE_VALLEY ? 4 : (GAME_TRACKER->levelID - GEM_STONE_VALLEY) - 1,
+			                       drawnChallenge, sizeof drawnChallenge))
 				challenge = drawnChallenge;
 #endif
 			// draw string, lng_challenge
@@ -368,6 +367,10 @@ checkRewards:
 			    challenge,
 
 			    view->rect.x + (view->rect.w >> 1), challengeY, FONT_BIG, JUSTIFY_CENTER | ORANGE);
+#ifdef CTR_AP
+			if (bossIsOpen)
+				AP_BossGarageApproachHints(GAME_TRACKER->levelID - GEM_STONE_VALLEY);
+#endif
 		}
 
 #ifdef CTR_AP
@@ -573,8 +576,17 @@ openGarage:
 				}
 #endif
 				int venue = AP_BossGarageVenue(hubID - 1);
-				if (venue < 0)
-				{
+			if (venue < 0
+#ifdef CTR_CUSTOM_PACKAGES
+			    || !CustomTrack_PrepareGarageVenueEntry(venue, gGT->bossID)
+#endif
+#if defined(CTR_AP) && defined(CTR_CUSTOM_TRACKS)
+			    || !AP_TrackFillBossVenueReady(venue, gGT->bossID)
+#endif
+			    )
+			{
+				sdata->Loading.OnBegin.RemBitsConfig0 &= ~ADVENTURE_ARENA;
+				sdata->Loading.OnBegin.AddBitsConfig0 &= ~ADVENTURE_BOSS;
 					GAME_TRACKER->pushBuffer_UI.fadeFromBlack_desiredResult = 0x1000;
 					GAME_TRACKER->pushBuffer_UI.fade_step = -AH_GARAGE_FADE_STEP;
 					return;

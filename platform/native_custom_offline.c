@@ -1,9 +1,11 @@
 #ifdef CTR_CUSTOM_TRACKS
 #include <platform/native_custom_offline.h>
 #include <platform/native_custom_finish.h>
+#include <platform/native_tizi_madness.h>
 #include <platform/native_custom_identity.h>
 #include <platform/native_custom_state_identity.h>
 #include <platform/native_custom_content_verify.h>
+#include <platform/native_custom_music.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -11,23 +13,43 @@
 
 struct CustomOfflineRequest { struct CustomPackageOwned *package; };
 static struct CustomOfflineRequest *activeRequest;
+
+struct CustomPackageOwned *CustomOffline_RuntimePackage(void)
+{
+    return activeRequest ? activeRequest->package : NULL;
+}
 static int activeHost = -1;
-/* Retail arcade track the active package replaces (xdelta import), or -1. */
-static int musicFallbackLevel = -1;
 static int activeMode;
 static int activeLaps;
 static int activeFinishTerrain = -1;
+/* The active package is Tizi Madness by its LEV and VRM pins (A4-96). */
+static int activeTiziMadness;
+static int musicFallbackLevel = -1;
+
+static void package_pins(const struct CustomPackageManifest *manifest, const char **lev, const char **vrm)
+{
+    unsigned int i;
+    *lev = NULL;
+    *vrm = NULL;
+    for (i = 0; i < manifest->count; i++)
+    {
+        if (!strcmp(manifest->files[i].role, "lev")) *lev = manifest->files[i].sha256;
+        if (!strcmp(manifest->files[i].role, "vrm")) *vrm = manifest->files[i].sha256;
+    }
+}
 
 static int package_finish_terrain(const struct CustomPackageManifest *manifest)
 {
-    const char *lev = NULL, *vrm = NULL;
-    unsigned int i;
-    for (i = 0; i < manifest->count; i++)
-    {
-        if (!strcmp(manifest->files[i].role, "lev")) lev = manifest->files[i].sha256;
-        if (!strcmp(manifest->files[i].role, "vrm")) vrm = manifest->files[i].sha256;
-    }
+    const char *lev, *vrm;
+    package_pins(manifest, &lev, &vrm);
     return CustomFinish_Terrain(lev, vrm);
+}
+
+static int package_tizi_madness(const struct CustomPackageManifest *manifest)
+{
+    const char *lev, *vrm;
+    package_pins(manifest, &lev, &vrm);
+    return CustomTrack_IsTiziMadness(lev, vrm);
 }
 static uint64_t runtimeGeneration;
 static unsigned int servedRoles;
@@ -35,9 +57,6 @@ static int targetLoaded;
 static int runCompleted;
 static struct CustomOfflineObservation observation;
 static int clockValid;
-static unsigned char *runtimeAudio;
-static size_t runtimeAudioSize;
-static uint64_t runtimeAudioGeneration;
 #ifdef CTR_PACKAGE_TESTING
 static int testClockEnabled;
 static int64_t testClock;
@@ -135,6 +154,11 @@ int CustomOffline_PackageLaps(const struct CustomPackageOwned *package, unsigned
     return 1;
 }
 
+int CustomOffline_RequestLaps(const struct CustomOfflineRequest *request, unsigned int *laps)
+{
+    return request && CustomOffline_PackageLaps(request->package, laps, NULL, 0);
+}
+
 /* A lap count the engine cannot store refuses both modes. */
 static int package_mode_reason(const struct CustomPackageOwned *package, int mode, char *reason, size_t reasonSize)
 {
@@ -177,6 +201,8 @@ int CustomOffline_CheckStructure(const struct CustomOfflineRequest *request, int
     int ok;
     if (!request || !CustomPackage_GetPairReport(request->package, &report) || !report.loadable)
         return offline_error(error, errorSize, "No structurally verified offline package");
+    if (mode == CTR_OFFLINE_MODE_RELIC && report.measured.relicCrates)
+        return offline_error(error, errorSize, "Track fill requires a LEV without time crates");
     ok = mode == CTR_OFFLINE_MODE_ARCADE ? CustomContentVerify_ArcadeRaceReason(&report, reason, sizeof reason)
                                          : CustomContentVerify_TimeTrialReason(&report, reason, sizeof reason);
     if (!ok) return offline_error(error, errorSize, reason);
@@ -196,7 +222,7 @@ int CustomOffline_BeginRuntime(struct CustomOfflineRequest **request, int hostLe
 {
     unsigned int laps;
     if (!request || !*request || activeRequest || runtimeGeneration == UINT64_MAX || apSeedPresent != 0 ||
-        (mode != CTR_OFFLINE_MODE_ARCADE && mode != CTR_OFFLINE_MODE_TIME_TRIAL) ||
+        (mode != CTR_OFFLINE_MODE_ARCADE && mode != CTR_OFFLINE_MODE_TIME_TRIAL && mode != CTR_OFFLINE_MODE_RELIC) ||
         hostLevelID < 0 || hostLevelID >= 18 || !CustomOffline_CheckStructure(*request, mode, NULL, 0) ||
         !CustomOffline_PackageLaps((*request)->package, &laps, NULL, 0)) return 0;
     activeRequest = *request;
@@ -206,35 +232,51 @@ int CustomOffline_BeginRuntime(struct CustomOfflineRequest **request, int hostLe
     activeLaps = (int)laps;
     {
         struct CustomPackageManifest manifest;
-        activeFinishTerrain = CustomOffline_GetManifest(activeRequest, &manifest) ?
-                              package_finish_terrain(&manifest) : -1;
+        int haveManifest = CustomOffline_GetManifest(activeRequest, &manifest);
+        activeFinishTerrain = haveManifest ? package_finish_terrain(&manifest) : -1;
+        activeTiziMadness = haveManifest ? package_tizi_madness(&manifest) : 0;
     }
     ++runtimeGeneration;
     clear_observations();
     return 1;
 }
 
-static void release_runtime_audio(void)
-{
-    free(runtimeAudio);
-    runtimeAudio = NULL;
-    runtimeAudioSize = 0;
-    runtimeAudioGeneration = 0;
-}
-
 void CustomOffline_EndRuntime(void)
 {
-    release_runtime_audio();
     CustomOffline_Free(&activeRequest);
     musicFallbackLevel = -1;
     activeHost = -1;
     activeMode = 0;
     activeLaps = 0;
+    activeTiziMadness = 0;
     clear_observations();
 }
 
 int CustomOffline_RuntimeActive(void) { return activeRequest != NULL; }
-int CustomOffline_MusicFallbackLevel(void) { return musicFallbackLevel; }
+// An xdelta-imported package keeps the music of the retail track it replaces
+// (set by the custom page). A standalone track with snow or ice plays Polar
+// Pass, whose bank holds the snow and ice samples. Any other track gets a
+// pick that is stable for one package (its complete manifest pin is the key),
+// so one track plays the same retail music in offline Arcade and Time Trial.
+int CustomOffline_MusicFallbackLevel(void)
+{
+    struct CustomPackageManifest manifest;
+    if (!activeRequest) return -1;
+    if (musicFallbackLevel >= 0) return musicFallbackLevel;
+    if (CustomOffline_HasSnowOrIce()) return 12; /* POLAR_PASS */
+    if (!CustomOffline_RuntimeManifest(&manifest) || !manifest.sha256[0])
+        return CustomMusic_FallbackPick(0, "offline-custom");
+    return CustomMusic_FallbackPick(0, manifest.sha256);
+}
+uint64_t CustomOffline_RuntimeGeneration(void) { return runtimeGeneration; }
+int CustomOffline_RuntimeLaps(void) { return activeLaps; }
+void CustomOffline_SetMusicFallbackLevel(int level) { musicFallbackLevel = activeRequest && level >= 0 && level < 18 ? level : -1; }
+int CustomOffline_SetRuntimeLaps(int laps)
+{
+    if (!activeLaps || laps < 1 || laps > CTR_OFFLINE_MAX_LAPS) return 0;
+    activeLaps = laps;
+    return 1;
+}
 
 int CustomOffline_HasSnowOrIce(void)
 {
@@ -242,16 +284,8 @@ int CustomOffline_HasSnowOrIce(void)
     return activeRequest && CustomPackage_GetPairReport(activeRequest->package, &report) &&
         report.measured.hasSnowOrIce;
 }
-void CustomOffline_SetMusicFallbackLevel(int level) { musicFallbackLevel = activeRequest && level >= 0 && level < 18 ? level : -1; }
-uint64_t CustomOffline_RuntimeGeneration(void) { return runtimeGeneration; }
-int CustomOffline_RuntimeLaps(void) { return activeLaps; }
-int CustomOffline_SetRuntimeLaps(int laps)
-{
-    if (!activeLaps || laps < 1 || laps > CTR_OFFLINE_MAX_LAPS) return 0;
-    activeLaps = laps;
-    return 1;
-}
 int CustomOffline_RuntimeFinishTerrain(void) { return activeRequest ? activeFinishTerrain : -1; }
+int CustomOffline_RuntimeTiziMadness(void) { return activeRequest ? activeTiziMadness : 0; }
 
 void CustomOffline_OnLoadRequested(int levelID)
 {
@@ -297,6 +331,7 @@ int CustomOffline_RuntimeServing(int levelID, int singleRace)
 
 static const char *offline_mode_name(int mode)
 {
+    if (mode == CTR_OFFLINE_MODE_RELIC) return "Relic Race";
     return mode == CTR_OFFLINE_MODE_ARCADE ? "Arcade" : mode == CTR_OFFLINE_MODE_TIME_TRIAL ? "Time Trial" : "another mode";
 }
 
@@ -383,32 +418,7 @@ int CustomOffline_RuntimeManifest(struct CustomPackageManifest *out)
 
 int CustomOffline_RuntimeAudio(const void **data, size_t *size)
 {
-    struct CustomPackageManifest manifest;
-    unsigned char *bytes;
-    unsigned int i;
-    if (data) *data = NULL;
-    if (size) *size = 0;
-    if (!data || !size || !activeRequest || !CustomOffline_GetManifest(activeRequest, &manifest)) return 0;
-    for (i = 0; i < manifest.count; i++)
-        if (!strcmp(manifest.files[i].role, "sca")) break;
-    if (i == manifest.count || manifest.files[i].bytes == 0) return 0;
-    if (!runtimeAudio || runtimeAudioGeneration != runtimeGeneration || runtimeAudioSize != manifest.files[i].bytes)
-    {
-        release_runtime_audio();
-        bytes = malloc(manifest.files[i].bytes);
-        if (!bytes) return 0;
-        if (!CustomOffline_CopyFile(activeRequest, "sca", bytes, manifest.files[i].bytes, NULL))
-        {
-            free(bytes);
-            return 0;
-        }
-        runtimeAudio = bytes;
-        runtimeAudioSize = manifest.files[i].bytes;
-        runtimeAudioGeneration = runtimeGeneration;
-    }
-    *data = runtimeAudio;
-    *size = runtimeAudioSize;
-    return 1;
+    return CustomPackage_GetAudio(activeRequest ? activeRequest->package : NULL, data, size);
 }
 
 int CustomOffline_RuntimeFile(int subfile, int levelID, int singleRace, size_t *size)

@@ -34,6 +34,9 @@ typedef struct SVec3Slot
 	s16 w;
 } SVec3Slot;
 
+// One axis (0 x, 1 y, 2 z) of an SVec3, SVec4 or SVec3Slot by index.
+#define SVEC_AXIS(v, axis) ((&(v).x)[axis])
+
 CTR_STATIC_ASSERT(sizeof(SVec3Slot) == 0x8);
 CTR_STATIC_ASSERT(offsetof(SVec3Slot, x) == 0x0);
 CTR_STATIC_ASSERT(offsetof(SVec3Slot, y) == 0x2);

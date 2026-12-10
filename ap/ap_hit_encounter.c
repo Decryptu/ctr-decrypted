@@ -62,7 +62,7 @@ int AP_HitEncounterFieldOn(void)
 }
 
 // The destination key for cursors: tracks 0..17 map to 0..17, cups 100..104 to
-// 18..22, content-plan cups 200..240 (#133 PR 5b) to 23..63; anything else is
+// 18..22, content-plan cups 200..243 (#133 PR 5b) to 23..66; anything else is
 // -1.
 #define AP_HIT_DEST_KEYS (CTR_CFG_HIT_TRACK_COUNT + CTR_CFG_HIT_CUP_COUNT + CTR_CFG_HIT_CONTENT_CUP_COUNT)
 static int ap_hit_dest_key(int destLevelID)
@@ -190,14 +190,26 @@ int AP_HitEncounterGather(unsigned char *eligible, unsigned char *unchecked)
 
 int AP_HitEncounterOpportunity(int destLevelID, int player)
 {
+	unsigned pending = AP_HitEncounterPendingMask(destLevelID, player);
+	for (int i = 0; i < CTR_CFG_HIT_CHARACTER_COUNT; ++i)
+		if (pending & (1u << i))
+			return i;
+	return -1;
+}
+
+unsigned AP_HitEncounterPendingMask(int destLevelID, int player)
+{
 	unsigned char eligible[CTR_CFG_HIT_CHARACTER_COUNT];
 	unsigned char unchecked[CTR_CFG_HIT_CHARACTER_COUNT];
+	unsigned pending = 0;
 
-	if (AP_HitEncounterOrder(destLevelID) == NULL)
-		return -1;
-	if (!AP_HitEncounterGather(eligible, unchecked))
-		return -1;
-	return AP_HitOpportunityPure(eligible, unchecked, player);
+	if (!AP_HitEncounterEnabled() || AP_HitEncounterOrder(destLevelID) == NULL ||
+	    !AP_HitEncounterGather(eligible, unchecked))
+		return 0;
+	for (int i = 0; i < CTR_CFG_HIT_CHARACTER_COUNT; ++i)
+		if (i != player && eligible[i] && unchecked[i])
+			pending |= 1u << i;
+	return pending;
 }
 
 // ── Draw state: per-destination cursors and the seed identity they belong to ──
@@ -330,6 +342,40 @@ int AP_HitFieldShortSeats(void)
 	return s_shortSeats;
 }
 
+static int ap_hit_in_stock(int id, int player)
+{
+	return AP_HitInStockPure(id, player);
+}
+
+// Fields always have their full seats (ruled 2026-11-14, A4-81 and A4-81b): a
+// field the draw left short takes held boss racers in its empty seats, picked
+// from the destination's seeded order (AP_RosterFillField). Ordinary races
+// (AP_HitRaceField) and Gem Cups and extra cups (AP_HitCupSnapshotFieldAt)
+// come here. Boss races, boss cups, Crystal Challenges and the Final Challenge
+// never do.
+static int ap_hit_fill_field(int destLevelID, int player, int aiSeats, int *ids, int count)
+{
+	const int *order = AP_HitEncounterOrder(destLevelID);
+	unsigned char eligible[CTR_CFG_HIT_CHARACTER_COUNT];
+	unsigned char unchecked[CTR_CFG_HIT_CHARACTER_COUNT];
+	unsigned char held[CTR_CFG_HIT_CHARACTER_COUNT] = {0};
+	int ident[AP_HIT_BOSS_CODES];
+	int i;
+
+	if (order == NULL || count <= 0 || count >= aiSeats)
+		return count;
+	if (!AP_HitEncounterGather(eligible, unchecked))
+		return count;
+	if (ap_hit_swap_identity(ident))
+	{
+		unsigned checked = ap_hit_boss_checked_mask();
+		for (i = 0; i < CTR_CFG_HIT_CHARACTER_COUNT; i++)
+			held[i] = (unsigned char)AP_RosterHeld(ident, i, checked);
+	}
+	return AP_RosterFillField(ids, count, aiSeats, order, eligible, held, player,
+	                          CTR_CFG_HIT_MAX_GUESTS, ap_hit_in_stock);
+}
+
 int AP_HitRaceField(int destLevelID, int player, int aiSeats, int *outIDs, int *outFresh)
 {
 	int i;
@@ -339,6 +385,7 @@ int AP_HitRaceField(int destLevelID, int player, int aiSeats, int *outIDs, int *
 	if (!reuse)
 	{
 		int n = AP_HitEncounterDrawFresh(destLevelID, player, aiSeats, s_raceSnap.ids);
+		n = ap_hit_fill_field(destLevelID, player, aiSeats, s_raceSnap.ids, n);
 		s_raceSnap.valid = n > 0;
 		s_raceSnap.level = destLevelID;
 		s_raceSnap.player = player;
@@ -406,6 +453,10 @@ int AP_HitCupSnapshotFieldAt(int dest, int cupID, int trackIndex, int player, in
 	if (kind == AP_HIT_CUP_LEG_NEW)
 	{
 		int n = AP_HitEncounterDrawFresh(dest, player, aiSeats, s_cupSnapshot.ids);
+		// A4-81b: a short cup field fills once, here, and the filled roster is
+		// the frozen one, so every leg, restart and re-entry seats the same
+		// racers. No cursor moves and no random number is drawn.
+		n = ap_hit_fill_field(dest, player, aiSeats, s_cupSnapshot.ids, n);
 		s_cupSnapshot.count = n;
 		s_cupSnapshot.valid = 1;
 		s_cupSnapshot.cupID = cupID;

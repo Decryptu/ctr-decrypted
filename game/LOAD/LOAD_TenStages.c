@@ -49,6 +49,15 @@ int LOAD_TenStages(struct GameTracker *unusedGameTracker, int loadingStage, stru
 		return loadingStage;
 	}
 
+#ifdef CTR_AP
+	// A4-60c: the hub behind name entry loads the way the garage loads (menu
+	// mode, one player, the garage's overlay and render flags), except that
+	// its music and LOD are the hub's own.
+	b32 apHubBackdrop = AP_HubNameEntry_IsBackdropLevel(GAME_TRACKER->levelID);
+#else
+	b32 apHubBackdrop = 0;
+#endif
+
 	switch (loadingStage)
 	{
 	case 0:
@@ -200,6 +209,21 @@ int LOAD_TenStages(struct GameTracker *unusedGameTracker, int loadingStage, stru
 				GAME_MAIN_MENU_STATE = MAIN_MENU_ADVENTURE;
 			}
 		}
+		else if (apHubBackdrop)
+		{
+			// The garage branch above, for a hub level file. No ADVENTURE_ARENA
+			// and no LEV_SWAP: one pack, no neighbouring hub, no hub threads.
+			GAME_TRACKER->hudFlags &= HUD_FLAG_CLEAR_RACE_HUD_MASK;
+			GAME_TRACKER->gameMode1 |= MAIN_MENU;
+			GAME_TRACKER->numPlyrNextGame = GAME_TRACKER->numPlyrCurrGame;
+			GAME_TRACKER->numPlyrCurrGame = 1;
+			GAME_MAIN_MENU_STATE = MAIN_MENU_ADVENTURE;
+
+			// Draw the hub's level instances but give none of them a thread
+			// (INSTANCE_LevInitAll skips every LInB), the podium's own switch:
+			// warp pads, doors, garages and the save box stay still.
+			GAME_TRACKER->gameMode2 |= NO_LEV_INSTANCE;
+		}
 		else if (CTR_PSX_WITH_RETAIL_PAGE(prefixPage, RETAIL_LOAD_PREFIX_PAGE, RETAIL_LOAD_PREFIX_HUB_LOW, GAME_LEVEL_PREFIX_HUB,
 		                                  strncmp(GAME_TRACKER->levelName, prefixPage, LOAD_LEVEL_PREFIX_HUB_LENGTH) == 0))
 		{
@@ -334,7 +358,7 @@ int LOAD_TenStages(struct GameTracker *unusedGameTracker, int loadingStage, stru
 	{
 		int ovrRegion3;
 
-		if (((GAME_TRACKER->gameMode1 & MAIN_MENU) != 0) && (GAME_TRACKER->levelID != ADVENTURE_GARAGE))
+		if (((GAME_TRACKER->gameMode1 & MAIN_MENU) != 0) && (GAME_TRACKER->levelID != ADVENTURE_GARAGE) && !apHubBackdrop)
 		{
 			ovrRegion3 = 0;
 		}
@@ -348,7 +372,7 @@ int LOAD_TenStages(struct GameTracker *unusedGameTracker, int loadingStage, stru
 			}
 		}
 		else if ((GAME_TRACKER->podiumRewardID != NOFUNC) || ((GAME_TRACKER->gameMode1 & GAME_CUTSCENE) != 0) || ((GAME_TRACKER->gameMode2 & CREDITS) != 0) ||
-		         (GAME_TRACKER->levelID == ADVENTURE_GARAGE))
+		         (GAME_TRACKER->levelID == ADVENTURE_GARAGE) || apHubBackdrop)
 		{
 			ovrRegion3 = 3;
 		}
@@ -652,7 +676,14 @@ int LOAD_TenStages(struct GameTracker *unusedGameTracker, int loadingStage, stru
 			{
 				int indexResult = LOAD_GetBigfileIndex(GAME_TRACKER->levelID, sdata->levelLOD, LVI_PTR);
 #if defined(CTR_NATIVE)
-				struct BigEntry *entries = BIG_GETENTRY(bigfile ? bigfile : sdata->ptrBigfile1);
+			if (apHubBackdrop)
+			{
+				// No LEV swap set the pointer map destination up for this load;
+				// use the native scratch the adventure hub load uses.
+				sdata->PatchMem_Ptr = NativePtrScratch_Data();
+				sdata->PatchMem_Size = NativePtrScratch_Capacity();
+			}
+			struct BigEntry *entries = BIG_GETENTRY(bigfile ? bigfile : sdata->ptrBigfile1);
 				NativePtrScratch_Require((u32)entries[indexResult].size, "initial level PTR");
 #endif
 				// NOTE(aalhendi): Keep the call-result move after the bigfile/type arguments.
@@ -694,6 +725,11 @@ int LOAD_TenStages(struct GameTracker *unusedGameTracker, int loadingStage, stru
 		{
 			DecalGlobal_Store(GAME_TRACKER, PSX_GET(GAME_TRACKER->level1->levTexLookup));
 		}
+#if defined(CTR_NATIVE) && defined(CTR_CUSTOM_TRACKS)
+		// A custom LEV whose minimap icons draw coloured noise gets the
+		// checkpoint outline or no minimap (native_custom_tracks_policy.h).
+		UI_Map_CustomEvaluate(GAME_TRACKER);
+#endif
 
 		DebugFont_Init(GAME_TRACKER);
 
@@ -911,7 +947,7 @@ int LOAD_TenStages(struct GameTracker *unusedGameTracker, int loadingStage, stru
 		}
 
 		// MAIN_MENU is used for main menu, scrapbook, and adventure garage.
-		if (((GAME_TRACKER->gameMode1 & MAIN_MENU) != 0) && (GAME_TRACKER->levelID != ADVENTURE_GARAGE))
+		if (((GAME_TRACKER->gameMode1 & MAIN_MENU) != 0) && (GAME_TRACKER->levelID != ADVENTURE_GARAGE) && !apHubBackdrop)
 		{
 			// disable rendering everything, draw loading screen and instances
 			GAME_TRACKER->renderFlags = (GAME_TRACKER->renderFlags & RENDER_FLAG_CHECKERED_FLAG) | RENDER_FLAG_RENDER_BUCKET;

@@ -23,6 +23,13 @@ internal inline s32 Ghost_LerpRot12(s32 curr, s32 next, s32 t)
 	return (curr + ((delta * t) >> 0xc)) & 0xfff;
 }
 
+// A ghost whose tape ended on a track the AI cannot drive (see the end of
+// tape in GhostReplay_ThTick). Hidden, with nothing left to do.
+static void GhostReplay_ThTickParked(struct Thread *t)
+{
+	(void)t;
+}
+
 void GhostReplay_ThTick(struct Thread *t)
 {
 	struct Driver *d = t->object;
@@ -320,7 +327,24 @@ finished:
 	d->speedApprox = gh->speedApprox;
 	d->actionsFlagSet &= ~ACTION_BOT;
 	BOTS_Driver_Convert(d);
-	BOTS_ThTick_Drive(t);
+	if ((d->actionsFlagSet & ACTION_BOT) != 0)
+	{
+		BOTS_ThTick_Drive(t);
+	}
+	else
+	{
+		// BOTS_Driver_Convert refuses a track with no nav path of
+		// two points (a custom track without AI lines) and leaves
+		// botData unset, so BOTS_ThTick_Drive would read a NULL nav
+		// frame. Retail tracks always convert. Hide the ghost and
+		// stop its thread instead (A4-27: Retry in a custom Time
+		// Trial crashed when the replayed tape ran out). Clearing
+		// ghostBoolInit also takes it off the map (UI_Map_DrawGhosts);
+		// GhostReplay_Init2 sets it again for the next race.
+		inst->flags |= HIDE_MODEL;
+		d->ghostBoolInit = 0;
+		t->funcThTick = GhostReplay_ThTickParked;
+	}
 	d->actionsFlagSet |= ACTION_RACE_FINISHED;
 	t->flags |= THREAD_FLAG_DISABLE_COLLISION;
 	return;

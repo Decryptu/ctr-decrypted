@@ -1,11 +1,13 @@
 name: VerifySweepC02
-description: 'Verifier sweep: profile-candidate-02. Exercises accessibility=full, warppad_unlock_requirements=vanilla,
-  oxide_goal=any_percent, oxide_final_challenge_unlock=sapphire_relics, pad_placement=shuffle, cup_count=5, crystal_challenge_count=4.'
+
+description: Vanilla unlocks on shuffled destinations. Four crystal arenas and five Gem Cups exercise the crystal arena Key floor and the entrance-specific Trophy floors from issue 80.
+
 game: Crash Team Racing
 requires:
   version: 0.6.8
   game:
     Crash Team Racing: 0.3.0
+
 Crash Team Racing:
   progression_balancing: normal
   accessibility: full
@@ -13,30 +15,18 @@ Crash Team Racing:
   oxide_final_challenge_unlock: sapphire_relics
   oxide_final_challenge_relic_count: 18
   shuffle_gems: 'true'
+  cup_count: 5
+  cup_tracks: 'off'
   shuffle_keys: 'true'
   trap_fill_percentage: 0
+  crystal_challenge_count: 4
+  pad_placement: shuffle
   warppad_unlock_requirements: vanilla
   two_stage_density: standard
+  podium_rungs: [held_1st, held_3rd, finish_any, finish_on_podium]
   one_lap_cups: 'false'
   death_link: 'off'
   deathlink_amnesty: 1
-  pad_placement: shuffle
-  cup_count: 5
-  cup_tracks: 'off'
-  crystal_challenge_count: 4
-  crystal_arenas:
-  - Rocky Road
-  - Rampage Ruins
-  - Skull Rock
-  - Nitro Court
-  podium_rungs:
-  - finish_on_podium
-  - finish_any
-  - held_1st
-  - held_3rd
   item_pool:
     base:
-      relics:
-        sapphire: 18
-        gold: 18
-        platinum: 18
+      relics: {sapphire: 18, gold: 18, platinum: 18}

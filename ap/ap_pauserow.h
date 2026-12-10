@@ -5,14 +5,12 @@
 // The adventure-hub pause menu's AP row sets (#238, tracker row 2026-09-25).
 //
 // The retail hub pause menu has four rows: RESUME, hints, QUIT, OPTIONS
-// (data.rowsAdvHub). An AP seed adds up to five
-// rows directly below RESUME, in this order:
-//   SELECT CHARACTER  when the character phase is live
+// (data.rowsAdvHub). The AP hub order is RESUME, then:
 //   TRACKER           whenever the enlarged tracker is available
 //   ARCHIPELAGO CHAT  when a room is connected
 //   TRAVEL            whenever an AP seed is live in a hub (A3-16 hub fast travel)
-//   AI DIFFICULTY     under the same live-hub condition (A4-14)
-// so the menu has four to nine rows.
+//   SELECT CHARACTER  when the character phase is live
+//   OPTIONS, QUIT
 //
 // Two things live here rather than in MainFreeze.c, because both are the kind of
 // small index arithmetic that reads as obviously correct and is not:
@@ -39,33 +37,40 @@
 #define AP_PAUSEROW_HINTS     4
 #define AP_PAUSEROW_QUIT      5
 #define AP_PAUSEROW_OPTIONS   6
-#define AP_PAUSEROW_DIFFICULTY 7
-#define AP_PAUSEROW_CHAT      8
-#define AP_PAUSEROW_KINDS     9
+#define AP_PAUSEROW_CHAT      7
+#define AP_PAUSEROW_KINDS     8
 
 // Shared label indices for rows that have no retail string.
 #include "../include/ctr_menu_strings.h"
 
-// Rows in order for the given AP rows. All flags off is the retail set.
-static inline int AP_PauseRow_Build(int character, int tracker, int travel, int chat,
+// Rows in order for the given AP rows. apHub 0 with every flag off is the
+// retail set.
+static inline int AP_PauseRow_Build(int apHub, int character, int tracker, int travel, int chat,
                                    signed char kinds[AP_PAUSEROW_KINDS])
 {
 	int n = 0;
 	kinds[n++] = AP_PAUSEROW_RESUME;
-	if (character)
-		kinds[n++] = AP_PAUSEROW_CHARACTER;
-	if (tracker)
-		kinds[n++] = AP_PAUSEROW_TRACKER;
-	if (chat)
-		kinds[n++] = AP_PAUSEROW_CHAT;
-	if (travel)
+	if (apHub)
 	{
-		kinds[n++] = AP_PAUSEROW_TRAVEL;
-		kinds[n++] = AP_PAUSEROW_DIFFICULTY;
+		if (tracker)
+			kinds[n++] = AP_PAUSEROW_TRACKER;
+		if (chat)
+			kinds[n++] = AP_PAUSEROW_CHAT;
+		if (travel)
+			kinds[n++] = AP_PAUSEROW_TRAVEL;
+		if (character)
+			kinds[n++] = AP_PAUSEROW_CHARACTER;
+		kinds[n++] = AP_PAUSEROW_OPTIONS;
+		kinds[n++] = AP_PAUSEROW_QUIT;
 	}
-	kinds[n++] = AP_PAUSEROW_HINTS;
-	kinds[n++] = AP_PAUSEROW_QUIT;
-	kinds[n++] = AP_PAUSEROW_OPTIONS;
+	else
+	{
+		if (character)
+			kinds[n++] = AP_PAUSEROW_CHARACTER;
+		kinds[n++] = AP_PAUSEROW_HINTS;
+		kinds[n++] = AP_PAUSEROW_QUIT;
+		kinds[n++] = AP_PAUSEROW_OPTIONS;
+	}
 	return n;
 }
 

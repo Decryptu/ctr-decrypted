@@ -1,5 +1,9 @@
 #include <common.h>
 
+#ifdef CTR_CUSTOM_TRACKS
+#include <platform/native_custom_tracks.h>
+#endif
+
 
 struct ParticleEmitter emSet_OrcaSplash[7] = {
     {
@@ -250,10 +254,23 @@ void RB_Orca_LInB(struct Instance *inst)
 
 	orcaObj->numFrames = INSTANCE_GetNumAnimFrames(inst, 0);
 
+#ifdef CTR_CUSTOM_TRACKS
+	// A custom LEV can have count > 0 with no ST1_SPAWN entry (NULL, or cleared at
+	// load because the pointer map leaves it out; policy header decision 6).
+	// Without one the orca starts with no cooldown; its object comes from a
+	// reused pool slot, so that is set here rather than left over.
+	if (!CustomTrackPolicy_St1EntryPresent(PSX_GET(GAME_TRACKER->level1->ptrSpawnType1)->count, ST1_SPAWN,
+	                                   (const u32 *)ST1_GETPOINTERS(PSX_GET(GAME_TRACKER->level1->ptrSpawnType1))))
+	{
+		orcaObj->cooldown = 0;
+		return;
+	}
+#else
 	if (PSX_GET(GAME_TRACKER->level1->ptrSpawnType1)->count <= 0)
 	{
 		return;
 	}
+#endif
 
 	metaArray = (s16 *)ST1_GETPOINTER(PSX_GET(GAME_TRACKER->level1->ptrSpawnType1), ST1_SPAWN);
 	metaArray += orcaObj->orcaID;

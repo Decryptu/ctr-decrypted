@@ -55,7 +55,7 @@ CTR-Decrypted/
     ctr-u.bin
 ```
 
-**3. Connect to your Archipelago room.** The first launch opens a short setup: enter the server address (for example `archipelago.gg:38281`), your slot name and the password, then pick a few options. Change them later in **OPTIONS → Connection**.
+**3. Connect to your Archipelago room.** The first launch opens a short setup: enter the server address (for example `archipelago.gg:38281`), your slot name and the password, then pick a few options. Each of the four Adventure saves on memory card 1 keeps its own room: change one in **OPTIONS → Connection** (pick the save, then **Hosted room**), and loading that save connects to it. For a local seed, choose **Play Solo** on the title screen.
 
 In a connected Adventure, pause and choose **Archipelago Chat** to read recent room messages. Use Up and Down to scroll, Cross to type, or Square to start with `!hint` in the message field. Enter or Cross sends the message. Escape or Triangle cancels editing, and Triangle returns to the pause menu. Chat uses the host keyboard or the system on-screen keyboard where available.
 
@@ -83,6 +83,7 @@ GPL-3.0, inherited from CTR-native. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTI
 - [thecodingbob/ctr-native](https://github.com/thecodingbob/ctr-native): the config menu, widescreen, borderless fullscreen and dithering options.
 - [CTR Turbocharged](https://github.com/CameronRedmore/Crash-Team-Racing-Turbocharged), DuckStation (Stenzek) and iCatButler: the PGXP precision geometry, via High Octane.
 - Icebound777 and Taor: the [CTR randomizer](https://github.com/icebound777/CTR-Randomizer-Standalone) whose design the Archipelago integration builds on.
+- [AlienGenie](https://github.com/Tumlee/CTR-AlwaysJumpingMod): the CTR-AlwaysJumpingMod, whose idea and jump-buffer method the Always Jumping trap is based on.
 - [PsyCross](https://github.com/OpenDriver2/PsyCross), [SDL3](https://github.com/libsdl-org/SDL), [apclientpp](https://github.com/black-sliver/apclientpp).
 
 Crash Team Racing is a trademark of Sony Interactive Entertainment. This project is not affiliated with Sony or Naughty Dog.

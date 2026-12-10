@@ -3,12 +3,15 @@
 // real thread runtime; the C unity build only sees the narrow API above.
 
 #include "ap_custom_track_download.h"
+#include "ap_client_identity.h"    // ap_client_user_agent (A6-52)
 #include "ap_seed_content_logic.h" // ap_seed_size_agrees, ap_seed_root_safe (Current Seed, #133 PR 7)
 #include "ap_track_registry.h"     // ap_https_get (row 10k)
+#include "ap_track_consent.h"      // the track author permission check (A4-74)
 #ifdef CTR_CUSTOM_PACKAGES
 // The Track Manager's Saphi catalogue and package install.
 #include <platform/native_saphi_catalogue.h>
 #include <platform/native_custom_package.h>
+#include <platform/native_custom_music.h>
 #include <platform/native_racer_library.h>
 #include <platform/native_track_picture.h>
 #include <zlib.h>
@@ -72,6 +75,26 @@ constexpr const char *kSaphiHost = "www.projectsaphi.com";
 constexpr const char *kRegistryHost = "raw.githubusercontent.com";
 constexpr const char *kCatalogueHost = kRegistryHost;
 constexpr const char *kTrackRoot = "/Decryptu/ctr-decrypted-tracks/main/";
+
+struct TrackDownloadPermission
+{
+	int track_id;
+	int author_id = 0;
+	int saphi_permission = AP_TRACK_PERMISSION_UNKNOWN;
+	const char *track_key = nullptr;
+
+	bool allowed() const
+	{
+		return ap_track_permission(track_id, author_id, saphi_permission, track_key) == AP_TRACK_PERMISSION_ALLOW;
+	}
+};
+
+bool track_request_allowed(const TrackDownloadPermission *permission, std::string &error)
+{
+	if (!permission || permission->allowed()) return true;
+	error = ap_track_permission_text();
+	return false;
+}
 
 bool host_allowed(const std::string &host)
 {
@@ -251,7 +274,8 @@ struct SaphiWait
 // sends no request id of its own.
 template <typename Fetch, typename Wait>
 bool transfer_with_retries(const std::string &host, const std::string &path, Fetch fetch, Wait wait,
-	                       std::string &error, RateGate *shared = nullptr)
+	                       std::string &error, RateGate *shared = nullptr,
+	                       const TrackDownloadPermission *permission = nullptr)
 {
 	RateGate &gate = shared ? *shared : gate_for(host);
 	static std::mutex request_mutex;
@@ -276,6 +300,8 @@ bool transfer_with_retries(const std::string &host, const std::string &path, Fet
 			SaphiWait busy(host == kSaphiHost ? &gate : nullptr);
 			wait(hold);
 		}
+		// Consent can refresh while an earlier file or the rate-limit gate is pending.
+		if (!track_request_allowed(permission, error)) return false;
 		unsigned request;
 		{
 			std::lock_guard<std::mutex> lock(request_mutex);
@@ -415,7 +441,8 @@ std::wstring widen_ascii(const std::string &text)
 }
 
 bool https_get_host(const std::string &host, const std::string &path, size_t max_bytes,
-	                std::vector<unsigned char> &body, std::string &error, HttpOutcome &outcome)
+	                std::vector<unsigned char> &body, std::string &error, HttpOutcome &outcome,
+	                const TrackDownloadPermission *permission)
 {
 	if (!host_allowed(host))
 	{
@@ -423,7 +450,13 @@ bool https_get_host(const std::string &host, const std::string &path, size_t max
 		return false;
 	}
 	const std::string label = host_label(host);
-	HINTERNET session = WinHttpOpen(L"CTR-Decrypted/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+	if (!ap_client_request_path_safe(path))
+	{
+		error = label + " returned an unsafe download path.";
+		return false;
+	}
+	const std::wstring user_agent = widen_ascii(ap_client_user_agent());
+	HINTERNET session = WinHttpOpen(user_agent.c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
 	                                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
 	if (!session)
 	{
@@ -457,7 +490,8 @@ bool https_get_host(const std::string &host, const std::string &path, size_t max
 	                                                    nullptr, WINHTTP_NO_REFERER,
 	                                                    WINHTTP_DEFAULT_ACCEPT_TYPES,
 	                                                    WINHTTP_FLAG_SECURE) : nullptr;
-	bool ok = request && WinHttpSendRequest(request, L"Accept-Encoding: identity\r\n", -1,
+	bool ok = request && track_request_allowed(permission, error) &&
+	          WinHttpSendRequest(request, L"Accept-Encoding: identity\r\n", -1,
 	                                        WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
 	          WinHttpReceiveResponse(request, nullptr);
 	DWORD status = 0;
@@ -625,7 +659,8 @@ bool load_ca_store(asio::ssl::context &context)
 #endif
 
 bool https_get_host(const std::string &host, const std::string &path, size_t max_bytes,
-	                std::vector<unsigned char> &body, std::string &error, HttpOutcome &outcome)
+	                std::vector<unsigned char> &body, std::string &error, HttpOutcome &outcome,
+	                const TrackDownloadPermission *permission)
 {
 	if (!host_allowed(host))
 	{
@@ -633,6 +668,11 @@ bool https_get_host(const std::string &host, const std::string &path, size_t max
 		return false;
 	}
 	const std::string label = host_label(host);
+	if (!ap_client_request_path_safe(path))
+	{
+		error = label + " returned an unsafe download path.";
+		return false;
+	}
 	try
 	{
 		asio::io_context io;
@@ -657,8 +697,9 @@ bool https_get_host(const std::string &host, const std::string &path, size_t max
 		asio::connect(stream.next_layer(), resolver.resolve(host, "443"));
 		stream.handshake(asio::ssl::stream_base::client);
 #endif
-		const std::string request = "GET " + path + " HTTP/1.1\r\nHost: " + host +
-		                            "\r\nUser-Agent: CTR-Decrypted/1.0\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n";
+		const std::string request = "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\n" +
+		                            ap_client_user_agent_header() +
+		                            "\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n";
 #ifdef CTR_CUSTOM_PACKAGES
 		saphi_await(io, asio::async_write(stream, asio::buffer(request), asio::use_future), deadline);
 #else
@@ -701,20 +742,23 @@ bool https_get_host(const std::string &host, const std::string &path, size_t max
 
 // One allow-listed GET with the retry and logging policy above.
 bool https_get_retrying(const std::string &host, const std::string &path, size_t max_bytes,
-	                    std::vector<unsigned char> &body, std::string &error)
+	                    std::vector<unsigned char> &body, std::string &error,
+	                    const TrackDownloadPermission *permission = nullptr)
 {
+	body.clear();
 	return transfer_with_retries(host, path,
 		[&](HttpOutcome &outcome, std::string &failure) {
 			body.clear();
-			return https_get_host(host, path, max_bytes, body, failure, outcome);
+			return https_get_host(host, path, max_bytes, body, failure, outcome, permission);
 		},
-		[](int seconds) { std::this_thread::sleep_for(std::chrono::seconds(seconds)); }, error);
+		[](int seconds) { std::this_thread::sleep_for(std::chrono::seconds(seconds)); }, error, nullptr, permission);
 }
 
 bool https_get(const std::string &path, size_t max_bytes,
-	           std::vector<unsigned char> &body, std::string &error)
+	           std::vector<unsigned char> &body, std::string &error,
+	           const TrackDownloadPermission *permission = nullptr)
 {
-	return https_get_retrying(kSaphiHost, path, max_bytes, body, error);
+	return https_get_retrying(kSaphiHost, path, max_bytes, body, error, permission);
 }
 
 // The same GET on another allow-listed host: the Decrypted track and racer
@@ -816,6 +860,8 @@ struct MediaFile
 {
 	std::string path;
 	size_t size = 0;
+	bool current = false;
+	std::string version;
 };
 
 // One file in Saphi's listing for a track. `prefix` is the track's own
@@ -845,60 +891,25 @@ bool find_media(const nlohmann::json &root, const std::string &prefix, const std
 			continue;
 		media.path = path;
 		media.size = static_cast<size_t>(size);
+		media.current = row.contains("is_current") && row["is_current"] == true;
+		media.version = row.contains("version") && row["version"].is_string() ? row["version"].get<std::string>() : "";
 		matches++;
 	}
 	return matches == 1;
 }
 
 #ifdef CTR_CUSTOM_PACKAGES
-// The track's own music for the LEV just picked: Saphi's one current .sca whose
-// version is the LEV's. More than one, none, another version or a file past the
-// .sca cap means no music, never an error: the race plays its fallback music.
-// `lev_id` is the registry's LEV download id, 0 to take the LEV by `version`.
-constexpr size_t kScaMax = 1024 * 1024;
-bool find_music(const nlohmann::json &root, const std::string &prefix, const std::string &version,
-	            int lev_id, MediaFile &media, int &media_id)
+bool fetch_saphi_music(const CustomSaphiMedia &media, std::vector<unsigned char> &bytes,
+                      const TrackDownloadPermission &permission)
 {
-	std::string lev_version = version;
-	if (!root.contains("data") || !root["data"].is_array())
-		return false;
-	if (lev_id > 0)
-	{
-		lev_version.clear();
-		for (const auto &row : root["data"])
-			if (row.is_object() && row.contains("type") && row["type"] == "lev" && row.contains("id") &&
-			    row["id"].is_number_integer() && row["id"].get<long long>() == lev_id && row.contains("version") &&
-			    row["version"].is_string())
-				lev_version = row["version"].get<std::string>();
-		if (lev_version.empty())
-			return false;
-	}
-	int matches = 0;
-	for (const auto &row : root["data"])
-	{
-		if (!row.is_object() || !row.contains("type") || !row["type"].is_string() || row["type"] != "sca" ||
-		    !row.contains("is_current") ||
-		    row["is_current"] != true || !row.contains("version") || !row["version"].is_string() ||
-		    row["version"].get<std::string>() != lev_version || !row.contains("id") ||
-		    !row["id"].is_number_integer())
-			continue;
-		const long long id = row["id"].get<long long>();
-		const bool typed = row.contains("download_url") && row["download_url"].is_string() &&
-		                   row.contains("file_size") && row["file_size"].is_number_integer();
-		const std::string path = typed ? row["download_url"].get<std::string>() : std::string();
-		const long long size = typed ? row["file_size"].get<long long>() : 0LL;
-		matches++;
-		if (!typed || id <= 0 || id > 2147483647LL || path != prefix + std::to_string(id) || size <= 0 ||
-		    size > static_cast<long long>(kScaMax))
-		{
-			matches = 2; // a row that cannot be taken counts as ambiguous
-			break;
-		}
-		media.path = path;
-		media.size = static_cast<size_t>(size);
-		media_id = static_cast<int>(id);
-	}
-	return matches == 1;
+	std::string error;
+	CustomMusicSca sca{};
+	// The container can be checked now. Slot allocation still depends on
+	// the HOWL table and banks of the selected race.
+	return media.id && https_get(media.path, CTR_SCA_MAX_BYTES, bytes, error, &permission) &&
+	       bytes.size() == media.bytes && crc32(0, bytes.data(), static_cast<uInt>(bytes.size())) == media.crc32 &&
+	       (!media.sha256[0] || hash_matches(bytes, media.sha256)) &&
+	       CustomMusic_Parse(bytes.data(), bytes.size(), 1u << 16, &sca, nullptr, 0);
 }
 #endif
 
@@ -1072,12 +1083,15 @@ void worker(std::string package_root, std::string api_url, std::string version,
 	        std::string lev_hash, std::string vrm_hash,
 	        uint32_t lev_pin, uint32_t vrm_pin, std::string tracks, int lev_id, int vrm_id,
 	        std::string seed_uuid, std::string seed_title, std::string seed_author, unsigned int seed_laps,
-	        int relic_sapphire, int relic_gold, int relic_platinum)
+	        int relic_sapphire, int relic_gold, int relic_platinum, std::string seed_key, std::string permission_key)
 {
 	const bool pinned = !tracks.empty();
+	const TrackDownloadPermission permission{ap_track_saphi_id_from_url(api_url.c_str()), 0,
+	                                         AP_TRACK_PERMISSION_UNKNOWN, permission_key.c_str()};
 #ifndef CTR_CUSTOM_PACKAGES
 	(void)seed_uuid; (void)seed_title; (void)seed_author; (void)seed_laps;
 	(void)relic_sapphire; (void)relic_gold; (void)relic_platinum;
+	(void)seed_key;
 #endif
 	try
 	{
@@ -1089,7 +1103,7 @@ void worker(std::string package_root, std::string api_url, std::string version,
 		set_state(AP_CT_DOWNLOAD_RUNNING, "Contacting Project Saphi...");
 		std::vector<unsigned char> metadata;
 		std::string error;
-		if (!https_get(api_path, kMetadataMax, metadata, error))
+		if (!https_get(api_path, kMetadataMax, metadata, error, &permission))
 			throw std::runtime_error(error);
 		nlohmann::json root = nlohmann::json::parse(metadata.begin(), metadata.end());
 		MediaFile lev;
@@ -1103,13 +1117,13 @@ void worker(std::string package_root, std::string api_url, std::string version,
 		std::vector<unsigned char> lev_bytes;
 		std::vector<unsigned char> vrm_bytes;
 		set_state(AP_CT_DOWNLOAD_RUNNING, "Downloading the LEV from Project Saphi...");
-		if (!https_get(lev.path, kTrackFileMax, lev_bytes, error) || lev_bytes.size() != lev.size)
+		if (!https_get(lev.path, kTrackFileMax, lev_bytes, error, &permission) || lev_bytes.size() != lev.size)
 			throw std::runtime_error(error.empty() ? "The Saphi LEV download was incomplete." : error);
 		if (!hash_matches(lev_bytes, lev_hash))
 			throw std::runtime_error("The downloaded LEV does not match the pinned file. Nothing was installed.");
 
 		set_state(AP_CT_DOWNLOAD_RUNNING, "Downloading the VRM from Project Saphi...");
-		if (!https_get(vrm.path, kTrackFileMax, vrm_bytes, error) || vrm_bytes.size() != vrm.size)
+		if (!https_get(vrm.path, kTrackFileMax, vrm_bytes, error, &permission) || vrm_bytes.size() != vrm.size)
 			throw std::runtime_error(error.empty() ? "The Saphi VRM download was incomplete." : error);
 		if (!hash_matches(vrm_bytes, vrm_hash))
 			throw std::runtime_error("The downloaded VRM does not match the pinned file. Nothing was installed.");
@@ -1124,31 +1138,34 @@ void worker(std::string package_root, std::string api_url, std::string version,
 			if (tracks.size() < 8 || tracks.compare(tracks.size() - 7, 7, "/tracks"))
 				throw std::runtime_error("The shared package store path is invalid");
 			const std::string packageTitle = CustomPackage_ValidateTitle(seed_title.data(), seed_title.size()) ? seed_title : key;
-			// The track's own music rides along when Saphi lists one for this
-			// LEV. Music is optional: a missing, odd or failed .sca installs
-			// the track without it (the race then plays its fallback music).
+			// Match the catalogue importer: current track files can use
+			// the single current SCA, which is versioned independently.
+			// Historical seed pairs retain their exact-version music match.
 			std::vector<unsigned char> sca_bytes;
 			int sca_id = 0;
-			try
+			const int saphi_track = ap_track_saphi_id_from_url(api_url.c_str());
+			const bool current_pair = lev.current && vrm.current && lev.version == vrm.version;
+			const auto sca = lev.version.empty() ? CustomSaphiMedia{} :
+				CustomSaphi_SelectMusic(root["data"], saphi_track, 2, current_pair ? nullptr : lev.version.c_str());
+			if (sca.id)
 			{
-				MediaFile sca;
-				std::string sca_error;
-				if (find_music(root, api_path + "/", version, lev_id, sca, sca_id))
-				{
-					set_state(AP_CT_DOWNLOAD_RUNNING, "Downloading the track's music from Project Saphi...");
-					if (!https_get(sca.path, kScaMax, sca_bytes, sca_error) || sca_bytes.size() != sca.size)
-						sca_bytes.clear();
-				}
-			}
-			catch (const std::exception &)
-			{
-				sca_bytes.clear(); // a malformed music row costs the music only
+				set_state(AP_CT_DOWNLOAD_RUNNING, "Downloading the track's music from Project Saphi...");
+				if (fetch_saphi_music(sca, sca_bytes, permission)) sca_id = sca.id;
+				else sca_bytes.clear();
 			}
 			nlohmann::json files = nlohmann::json::array({
 				{{"role", "lev"}, {"path", "original/track.lev"}, {"sha256", lev_hash}, {"bytes", lev_bytes.size()}},
 				{{"role", "vrm"}, {"path", "original/track.vrm"}, {"sha256", vrm_hash}, {"bytes", vrm_bytes.size()}}});
-			const std::string source = nlohmann::json({{"schema_version", 1}, {"provider", "ctr-seed"},
-				{"track_key", key}, {"author", seed_author}}).dump();
+			nlohmann::json seed_source = {{"schema_version", 1}, {"provider", "ctr-seed"},
+				{"track_key", seed_key}, {"author", seed_author}};
+			// A4-74: what a later permission decision is matched on.
+			if (saphi_track)
+			{
+				seed_source["saphi_track_id"] = saphi_track;
+				if (const int author_id = ap_track_consent_saphi_author(saphi_track))
+					seed_source["saphi_author_id"] = author_id;
+			}
+			const std::string source = seed_source.dump();
 			std::string settings;
 			std::string relicTargets;
 			if (seed_laps >= 1 && seed_laps <= 7)
@@ -1278,9 +1295,36 @@ int start_worker(const char *package_root, const char *download_api_url, const c
 	             uint32_t lev_bytes, uint32_t vrm_bytes, const char *tracks, int lev_id = 0, int vrm_id = 0,
 	             const char *seed_uuid = nullptr, const char *seed_title = nullptr,
 	             const char *seed_author = nullptr, unsigned int seed_laps = 0,
-	             int relic_sapphire = 0, int relic_gold = 0, int relic_platinum = 0)
+	             int relic_sapphire = 0, int relic_gold = 0, int relic_platinum = 0,
+	             const char *seed_key = nullptr)
 {
 	DownloadState &shared = download_state();
+	// A4-74: every Saphi download this worker makes (Current Seed, the
+	// compiled Baby T Park profile, the legacy entry points) needs the track
+	// author's yes. Unknown and deny both refuse, before anything changes.
+	// The identity is the one the This Seed row used: the Saphi track id and
+	// the package folder, which is the room's track key (ap_hooks_seed_content.c).
+	std::string folder_key;
+	if (package_root)
+	{
+		const char *slash = std::strrchr(package_root, '/');
+#ifdef _WIN32
+		const char *back = std::strrchr(package_root, '\\');
+		if (back && (!slash || back > slash)) slash = back;
+#endif
+		folder_key = slash ? slash + 1 : package_root;
+		if (!ap_seed_folder_safe(folder_key.c_str())) folder_key.clear();
+	}
+	const TrackDownloadPermission permission{ap_track_saphi_id_from_url(download_api_url), 0,
+	                                         AP_TRACK_PERMISSION_UNKNOWN, folder_key.c_str()};
+	if (!permission.allowed())
+	{
+		std::lock_guard<std::mutex> lock(shared.mutex);
+		if (shared.state == AP_CT_DOWNLOAD_RUNNING) return 0;
+		shared.state = AP_CT_DOWNLOAD_FAILED;
+		shared.detail = ap_track_permission_text();
+		return 0;
+	}
 	{
 		std::lock_guard<std::mutex> lock(shared.mutex);
 		if (shared.state == AP_CT_DOWNLOAD_RUNNING)
@@ -1295,7 +1339,8 @@ int start_worker(const char *package_root, const char *download_api_url, const c
 		            std::string(tracks ? tracks : ""), lev_id, vrm_id,
 		            std::string(seed_uuid ? seed_uuid : ""), std::string(seed_title ? seed_title : ""),
 		            std::string(seed_author ? seed_author : ""), seed_laps,
-		            relic_sapphire, relic_gold, relic_platinum).detach();
+		            relic_sapphire, relic_gold, relic_platinum, std::string(seed_key ? seed_key : ""),
+		            std::move(folder_key)).detach();
 		return 1;
 	}
 	catch (const std::exception &e)
@@ -1371,16 +1416,27 @@ extern "C" int ap_custom_track_download_start_shared(const char *tracks_dir, con
     const char *title, const char *author, unsigned int laps,
     int relic_sapphire, int relic_gold, int relic_platinum,
     const char *lev_sha256, uint32_t lev_bytes, const char *vrm_sha256, uint32_t vrm_bytes,
-    int saphi_track_id, int lev_download_id, int vrm_download_id)
+    int saphi_track_id, int lev_download_id, int vrm_download_id, const char *content_key)
 {
 #ifndef CTR_CUSTOM_PACKAGES
     (void)tracks_dir; (void)package_root; (void)download_api_url; (void)revision; (void)uuid;
     (void)title; (void)author; (void)laps; (void)relic_sapphire; (void)relic_gold; (void)relic_platinum;
     (void)lev_sha256; (void)lev_bytes; (void)vrm_sha256; (void)vrm_bytes;
     (void)saphi_track_id; (void)lev_download_id; (void)vrm_download_id;
+    (void)content_key;
     return 0;
 #else
     char api[96];
+    // A package folder may include its version. Identity comes from slot_data.
+    if (!content_key || !*content_key || std::strlen(content_key) > 64) return 0;
+    bool dash = true;
+    for (const unsigned char *p = reinterpret_cast<const unsigned char *>(content_key); *p; ++p)
+    {
+        if (*p == '-' && !dash) dash = true;
+        else if ((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9')) dash = false;
+        else return 0;
+    }
+    if (dash || 9 + std::strlen(content_key) + (revision ? std::strlen(revision) : 0) > 64) return 0;
     if (!tracks_dir || !package_root || !revision || !*revision || !uuid || !*uuid ||
         !title || !*title || !author || !*author || laps < 1 || laps > 7 ||
         !lev_sha256 || !vrm_sha256 || !lev_bytes || !vrm_bytes ||
@@ -1395,7 +1451,7 @@ extern "C" int ap_custom_track_download_start_shared(const char *tracks_dir, con
     if (!download_api_url || !*download_api_url) return 0;
     return start_worker(package_root, download_api_url, revision, lev_sha256, vrm_sha256,
                         lev_bytes, vrm_bytes, tracks_dir, lev_download_id, vrm_download_id,
-                        uuid, title, author, laps, relic_sapphire, relic_gold, relic_platinum);
+                        uuid, title, author, laps, relic_sapphire, relic_gold, relic_platinum, content_key);
 #endif
 }
 
@@ -1438,7 +1494,7 @@ SaphiRefreshState &saphi_refresh_state()
     static auto *state = new SaphiRefreshState();
     return *state;
 }
-void saphi_refresh_worker()
+void saphi_refresh_worker(std::string registry_cache)
 {
     CustomSaphiCatalogue *catalogue = nullptr;
     std::string error;
@@ -1477,6 +1533,30 @@ void saphi_refresh_worker()
         char detail[512];
         if (!CustomSaphi_ParseCatalogue(bytes.data(), bytes.size(), &catalogue, detail, sizeof detail))
             throw std::runtime_error(detail);
+        ap_track_registry_refresh(registry_cache.c_str());
+        ap_track_registry_prepare_identity(registry_cache.c_str(), nullptr, nullptr);
+        /* A4-74: a seed or installed package that knows only its Saphi track
+           id is matched to its author through what the catalogue says. */
+        /* The Saphi value of the current revision stands for the track; a
+           track with no current revision teaches its author only. Rows are
+           sorted current first per title, so a current row is noted first. */
+        std::map<int, bool> noted;
+        for (size_t i = 0; i < CustomSaphi_Count(catalogue); i++)
+        {
+            const CustomSaphiRevision *r = CustomSaphi_Row(catalogue, i);
+            if (!r->disabledReason[0])
+            {
+                char lev[65], vrm[65];
+                const auto relic = ap_track_registry_saphi_relic(r->trackID, r->lev.id, r->vrm.id,
+                    r->lev.sha256, r->lev.bytes, r->vrm.sha256, r->vrm.bytes, lev, vrm);
+                if (relic.laps) CustomSaphi_SetReviewedRace(catalogue, i, relic.laps, relic.ticks, lev, vrm);
+            }
+            if (noted.count(r->trackID) && !r->current) continue;
+            ap_track_consent_note_saphi(r->trackID, r->authorID,
+                                        r->current ? r->saphiPermission : CUSTOM_SAPHI_PERMISSION_UNKNOWN);
+            if (r->current) noted[r->trackID] = true;
+            else noted.emplace(r->trackID, false);
+        }
     }
     catch (const std::exception &e) { error = e.what(); }
     /* Either source alone is a usable list: one being down hides only its tracks. */
@@ -1502,14 +1582,15 @@ void saphi_refresh_worker()
     state.state = catalogue ? 1 : -2;
 }
 }
-extern "C" int CustomSaphi_StartRefresh(void)
+extern "C" int CustomSaphi_StartRefresh(const char *assets)
 {
+    if (!assets || !*assets || std::strlen(assets) > 31000) return 0;
     auto &state = saphi_refresh_state();
     std::lock_guard<std::mutex> guard(state.mutex);
     if (state.state != -1) return 0;
     state.state = 0;
     state.error.clear();
-    try { std::thread(saphi_refresh_worker).detach(); return 1; }
+    try { std::thread(saphi_refresh_worker, std::string(assets) + "/track-registry-cache.json").detach(); return 1; }
     catch (const std::exception &e) { state.state = -1; state.error = e.what(); return 0; }
 }
 extern "C" int CustomSaphi_PollRefresh(CustomSaphiCatalogue **out, char *error, size_t errorSize)
@@ -1524,6 +1605,146 @@ extern "C" int CustomSaphi_PollRefresh(CustomSaphiCatalogue **out, char *error, 
     if (error && errorSize) std::snprintf(error, errorSize, "%s", state.error.c_str());
     state.state = -1;
     return result;
+}
+
+namespace {
+std::future<int> &saphi_music_job()
+{
+    static auto *job = new std::future<int>();
+    return *job;
+}
+
+struct SaphiMusicRepair
+{
+    std::string store;
+    std::string registryCache;
+    std::vector<CustomSaphiRevision> revisions;
+    bool checkedRegistry = false;
+    int available = 0;
+
+    void ensure_registry()
+    {
+        if (checkedRegistry) return;
+        checkedRegistry = true;
+        const int state = ap_track_registry_status(nullptr, nullptr, 0);
+        if (state == AP_TRACK_REGISTRY_IDLE || state == AP_TRACK_REGISTRY_UNAVAILABLE)
+            ap_track_registry_refresh(registryCache.c_str());
+        while (ap_track_registry_status(nullptr, nullptr, 0) == AP_TRACK_REGISTRY_LOADING)
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+};
+
+void repair_package_music(const CustomPackageStoreEntry *entry, void *context)
+{
+    if (!entry->verified ||
+        (!entry->local.permissionTrackID && !entry->local.trackKey[0])) return;
+    const auto &manifest = entry->manifest;
+    unsigned int levBytes = 0, vrmBytes = 0;
+    for (unsigned int i = 0; i < manifest.count; i++)
+    {
+        const auto &file = manifest.files[i];
+        if (!std::strcmp(file.role, "sca")) return;
+        if (!std::strcmp(file.role, "lev")) levBytes = file.bytes;
+        if (!std::strcmp(file.role, "vrm")) vrmBytes = file.bytes;
+    }
+
+    auto &job = *static_cast<SaphiMusicRepair *>(context);
+    const CustomSaphiRevision *match = nullptr;
+    std::string registryKey;
+    for (const auto &r : job.revisions)
+    {
+        if ((entry->local.permissionTrackID && entry->local.permissionTrackID != r.trackID) ||
+            std::strcmp(entry->local.levSha256, r.lev.sha256) ||
+            std::strcmp(entry->local.vrmSha256, r.vrm.sha256)) continue;
+        ApTrackRegistryMatch alias{};
+        if (std::strcmp(manifest.version, r.version))
+        {
+            // Registry aliases such as a mode suffix still require the
+            // same Saphi track and both exact hosted media identities.
+            job.ensure_registry();
+            if (ap_track_registry_lookup(entry->local.levSha256, levBytes,
+                    entry->local.vrmSha256, vrmBytes, &alias) != AP_TRACK_REGISTRY_MATCH ||
+                std::strcmp(alias.revision, manifest.version) || alias.saphi_track_id != r.trackID ||
+                alias.lev_download_id != r.lev.id || alias.vrm_download_id != r.vrm.id) continue;
+        }
+        if (match && (match->trackID != r.trackID || match->sca.id != r.sca.id)) return;
+        match = &r;
+        registryKey = alias.track_key;
+    }
+    // The resolver can derive a registry key from this Saphi ID. An installed
+    // descriptor's display key must never supply permission for the download.
+    if (!match) return;
+    const TrackDownloadPermission permission{match->trackID, match->authorID, match->saphiPermission,
+                                             registryKey.empty() ? nullptr : registryKey.c_str()};
+    if (!permission.allowed()) return;
+
+    const auto directory = job.store + "/" + entry->pin;
+    char previousSha256[65];
+    const int local = CustomPackage_ReconcileMusic(directory.c_str(), entry->pin,
+        match->sca.bytes, match->sca.sha256, match->sca.id, previousSha256);
+    if (local)
+    {
+        job.available++;
+        return;
+    }
+    std::vector<unsigned char> audio;
+    if (fetch_saphi_music(match->sca, audio, permission) &&
+        CustomPackage_InstallMusic(directory.c_str(), entry->pin,
+            audio.data(), audio.size(), match->sca.sha256, match->sca.id, previousSha256))
+        job.available++;
+}
+
+int want_music_repair(const char *, const CustomPackageManifest *manifest, void *)
+{
+    if (!manifest) return 0;
+    bool saphiSource = false;
+    for (unsigned int i = 0; i < manifest->count; i++)
+    {
+        const auto &file = manifest->files[i];
+        if (!std::strcmp(file.role, "sca")) return 0;
+        if (!std::strcmp(file.role, "presentation") &&
+            (!std::strcmp(file.path, "metadata/seed-source.json") ||
+             !std::strcmp(file.path, "metadata/saphi-source.json"))) saphiSource = true;
+    }
+    return saphiSource;
+}
+}
+
+extern "C" int CustomSaphi_StartMusicRepair(const CustomSaphiCatalogue *catalogue, const char *assets)
+{
+    auto &worker = saphi_music_job();
+    if (!catalogue || !assets || !*assets || std::strlen(assets) > 31000 || worker.valid()) return 0;
+    try
+    {
+        SaphiMusicRepair repair;
+        repair.store = std::string(assets) + "/tracks/packages";
+        repair.registryCache = std::string(assets) + "/track-registry-cache.json";
+        for (size_t i = 0; i < CustomSaphi_Count(catalogue); i++)
+        {
+            auto r = *CustomSaphi_Row(catalogue, i);
+            if (!r.current) r.sca = r.historicalSca;
+            if (!r.disabledReason[0] && r.sca.id && r.lev.sha256[0] && r.vrm.sha256[0] && r.sca.sha256[0])
+                repair.revisions.push_back(r);
+        }
+        if (repair.revisions.empty()) return 0;
+        worker = std::async(std::launch::async, [repair = std::move(repair)]() mutable {
+            CustomPackage_ScanStoreMatching(repair.store.c_str(), want_music_repair,
+                                            repair_package_music, &repair, nullptr, 0);
+            return repair.available;
+        });
+        return 1;
+    }
+    catch (const std::exception &) { return 0; }
+}
+
+extern "C" int CustomSaphi_PollMusicRepair(int *available)
+{
+    auto &worker = saphi_music_job();
+    if (!worker.valid()) return -1;
+    if (!available || worker.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return 0;
+    try { *available = worker.get(); }
+    catch (const std::exception &) { *available = 0; }
+    return 1;
 }
 
 namespace {
@@ -1588,46 +1809,95 @@ void decrypted_install(const CustomSaphiRevision &revision, const std::string &a
         !CustomPackage_InstallAssets(*owned, assets.c_str(), detail, sizeof detail))
         throw std::runtime_error(detail);
 }
-void saphi_install(const CustomSaphiRevision &revision, const std::string &assets, CustomPackageOwned **out, std::string &pin)
+bool saphi_pair_matches(const CustomSaphiRevision &revision, const std::string &lev, uint32_t levBytes,
+                        const std::string &vrm, uint32_t vrmBytes)
+{
+    return lev == revision.lev.sha256 && vrm == revision.vrm.sha256 &&
+        levBytes == revision.lev.bytes && vrmBytes == revision.vrm.bytes;
+}
+/* One Saphi revision fetched, pinned and installed. allowMissingMusic: a Relic
+   companion installs without its optional .sca rather than failing. */
+void saphi_install(CustomSaphiRevision revision, const std::string &assets, CustomPackageOwned **out, std::string &pin,
+                   bool allowMissingMusic = false)
 {
     std::string error;
+    const TrackDownloadPermission permission{revision.trackID, revision.authorID, revision.saphiPermission};
     std::vector<unsigned char> lev, vrm;
     auto fetch = [&](const CustomSaphiMedia &media, std::vector<unsigned char> &bytes) {
         const std::string expected = "/api/v3/tracks/" + std::to_string(revision.trackID) + "/downloads/" + std::to_string(media.id);
         if (!media.bytes || media.bytes > kTrackFileMax || expected != media.path)
             throw std::runtime_error("Selected Saphi revision has no valid download");
-        if (!https_get(kSaphiHost, expected, kTrackFileMax, bytes, error)) throw std::runtime_error(error);
+        if (!https_get(expected, kTrackFileMax, bytes, error, &permission)) throw std::runtime_error(error);
         if (bytes.size() != media.bytes || crc32(0, bytes.data(), static_cast<uInt>(bytes.size())) != media.crc32)
             throw std::runtime_error("Saphi file differs from the selected source revision; refresh and retry");
     };
     fetch(revision.lev, lev); fetch(revision.vrm, vrm);
-    /* The track's own music, when Saphi lists one current .sca. It is
-       pinned like LEV and VRM; the race decides whether it can play it. */
-    std::vector<unsigned char> sca;
-    if (revision.sca.id) fetch(revision.sca, sca);
-    auto levHash = saphi_digest(lev.data(), lev.size(), EVP_sha256());
-    auto vrmHash = saphi_digest(vrm.data(), vrm.size(), EVP_sha256());
-    nlohmann::json files = nlohmann::json::array();
-    files.push_back({{"role","lev"},{"path","original/lev-" + std::to_string(revision.lev.id) + ".lev"},{"sha256",levHash},{"bytes",lev.size()}});
-    nlohmann::json source = {{"schema_version",1},{"provider","projectsaphi"},
-        {"track_id",revision.trackID},{"lev_media_id",revision.lev.id},{"vrm_media_id",revision.vrm.id},
-        {"version",revision.version},{"author",revision.author}};
-    if (!sca.empty()) source["sca_media_id"] = revision.sca.id;
-    std::string presentation = source.dump();
-    files.push_back({{"role","presentation"},{"path","metadata/saphi-source.json"},
-        {"sha256",saphi_digest(presentation.data(),presentation.size(),EVP_sha256())},{"bytes",presentation.size()}});
-    std::string settings;
-    /* Track-level laps are applied only to current source media. An old
-       revision is never silently given today's potentially changed rules. */
-    if (revision.current && revision.sourceLaps >= 1 && revision.sourceLaps <= 127)
-    {
-        settings = nlohmann::json({{"schema_version",1},{"laps",revision.sourceLaps},{"lev_sha256",levHash},{"vrm_sha256",vrmHash}}).dump();
-        files.push_back({{"role","race_settings"},{"path","metadata/race-settings.json"},
-            {"sha256",saphi_digest(settings.data(),settings.size(),EVP_sha256())},{"bytes",settings.size()}});
-    }
-    /* Files stay in role order (the manifest pin is over the sorted list). */
-    if (!sca.empty())
-        files.push_back({{"role","sca"},{"path","original/sca-" + std::to_string(revision.sca.id) + ".sca"},
+        /* The track's own music, when Saphi lists one current .sca. It is
+           pinned like LEV and VRM; the race decides whether it can play it. */
+        std::vector<unsigned char> sca;
+        if (revision.sca.id)
+        {
+            try { fetch(revision.sca, sca); }
+            catch (const std::runtime_error &e)
+            {
+                if (!allowMissingMusic) throw;
+                sca.clear();
+                std::fprintf(stderr, "[CustomTracks] Relic files installed without optional music: %s\n", e.what());
+            }
+        }
+        auto levHash = saphi_digest(lev.data(), lev.size(), EVP_sha256());
+        auto vrmHash = saphi_digest(vrm.data(), vrm.size(), EVP_sha256());
+        if ((revision.lev.sha256[0] && levHash != revision.lev.sha256) ||
+            (revision.vrm.sha256[0] && vrmHash != revision.vrm.sha256))
+            throw std::runtime_error("Saphi file differs from the selected source hash; refresh and retry");
+        const auto reviewed = ap_track_registry_saphi_relic(revision.trackID, revision.lev.id, revision.vrm.id,
+            levHash.c_str(), lev.size(), vrmHash.c_str(), vrm.size());
+        if (reviewed.laps && (reviewed.ticks[0] || !revision.sourceLaps))
+        {
+            revision.sourceLaps = reviewed.laps;
+            revision.reviewedRaceData = 1;
+            std::copy(std::begin(reviewed.ticks), std::end(reviewed.ticks), revision.relicTicks);
+        }
+        nlohmann::json files = nlohmann::json::array();
+        files.push_back({{"role","lev"},{"path","original/lev-" + std::to_string(revision.lev.id) + ".lev"},{"sha256",levHash},{"bytes",lev.size()}});
+        nlohmann::json source = {{"schema_version",1},{"provider","projectsaphi"},
+            {"track_id",revision.trackID},{"lev_media_id",revision.lev.id},{"vrm_media_id",revision.vrm.id},
+            {"version",revision.version},{"author",revision.author}};
+        if (!sca.empty()) source["sca_media_id"] = revision.sca.id;
+        if (revision.reviewedRaceData) source["reviewed_race_data"] = true;
+        /* A4-74: what a later permission decision is matched on. */
+        if (revision.authorID > 0) source["author_id"] = revision.authorID;
+        {
+            char key[65];
+            if (ap_track_registry_key_for_saphi(revision.trackID, key, sizeof key)) source["track_key"] = key;
+        }
+        std::string presentation = source.dump();
+        files.push_back({{"role","presentation"},{"path","metadata/saphi-source.json"},
+            {"sha256",saphi_digest(presentation.data(),presentation.size(),EVP_sha256())},{"bytes",presentation.size()}});
+        std::string settings;
+        /* Track-level laps are applied only to current source media. An old
+           revision is never silently given today's potentially changed rules. */
+        if ((revision.current || revision.relicTicks[0] || revision.reviewedRaceData) &&
+            revision.sourceLaps >= 1 && revision.sourceLaps <= 127)
+        {
+            settings = nlohmann::json({{"schema_version",1},{"laps",revision.sourceLaps},{"lev_sha256",levHash},{"vrm_sha256",vrmHash}}).dump();
+            files.push_back({{"role","race_settings"},{"path","metadata/race-settings.json"},
+                {"sha256",saphi_digest(settings.data(),settings.size(),EVP_sha256())},{"bytes",settings.size()}});
+        }
+        std::string relicTargets;
+        const auto &ticks = revision.relicTicks;
+        if (!settings.empty() && (revision.reviewedRaceData || (revision.lev.sha256[0] && revision.vrm.sha256[0])) &&
+            ticks[0] > ticks[1] && ticks[1] > ticks[2] && ticks[2] > 0)
+        {
+            relicTargets = nlohmann::json({{"schema_version",1},{"laps",revision.sourceLaps},
+                {"lev_sha256",levHash},{"vrm_sha256",vrmHash},{"ticks_per_second",960},
+                {"sapphire",ticks[0]},{"gold",ticks[1]},{"platinum",ticks[2]}}).dump();
+            files.push_back({{"role","relic_targets"},{"path","metadata/relic-targets.json"},
+                {"sha256",saphi_digest(relicTargets.data(),relicTargets.size(),EVP_sha256())},{"bytes",relicTargets.size()}});
+        }
+        /* Files stay in role order (the manifest pin is over the sorted list). */
+        if (!sca.empty())
+            files.push_back({{"role","sca"},{"path","original/sca-" + std::to_string(revision.sca.id) + ".sca"},
             {"sha256",saphi_digest(sca.data(),sca.size(),EVP_sha256())},{"bytes",sca.size()}});
     files.push_back({{"role","vrm"},{"path","original/vrm-" + std::to_string(revision.vrm.id) + ".vrm"},{"sha256",vrmHash},{"bytes",vrm.size()}});
     std::string manifest = nlohmann::json({{"schema_version",1},{"package_uuid",saphi_import_uuid(revision.trackID)},
@@ -1637,16 +1907,19 @@ void saphi_install(const CustomSaphiRevision &revision, const std::string &asset
     std::vector<CustomPackageInput> inputs = {{"lev",lev.data(),lev.size()},{"vrm",vrm.data(),vrm.size()}};
     inputs.push_back({"presentation",presentation.data(),presentation.size()});
     if (!settings.empty()) inputs.push_back({"race_settings",settings.data(),settings.size()});
+    if (!relicTargets.empty()) inputs.push_back({"relic_targets",relicTargets.data(),relicTargets.size()});
     if (!sca.empty()) inputs.push_back({"sca",sca.data(),sca.size()});
     char detail[512];
     if (!CustomPackage_AcquireBuffers(manifest.data(),manifest.size(),pin.c_str(),inputs.data(),inputs.size(),out,detail,sizeof detail))
         throw std::runtime_error(detail);
     if (!CustomPackage_InstallAssets(*out, assets.c_str(), detail, sizeof detail)) throw std::runtime_error(detail);
 }
-void saphi_install_worker(CustomSaphiRevision revision, std::string assets)
+/* The race package (unless `pin` names one already installed), then the
+   Relic companion of a merged mode build. */
+std::string install_one(const CustomSaphiRevision &revision, const std::string &assets, bool allowMissingMusic)
 {
     CustomPackageOwned *owned = nullptr;
-    std::string error, pin;
+    std::string pin;
     try
     {
         if (revision.decrypted)
@@ -1654,28 +1927,111 @@ void saphi_install_worker(CustomSaphiRevision revision, std::string assets)
             decrypted_install(revision, assets, &owned);
             pin = revision.pin;
         }
-        else saphi_install(revision, assets, &owned, pin);
+        else saphi_install(revision, assets, &owned, pin, allowMissingMusic);
     }
-    catch (const std::exception &e) { error = e.what(); }
+    catch (...)
+    {
+        CustomPackage_Free(&owned);
+        throw;
+    }
     CustomPackage_Free(&owned);
+    return pin;
+}
+void saphi_install_worker(CustomSaphiRevision revision, CustomSaphiRevision companion,
+                          std::string assets, std::string pin)
+{
+    std::string error;
+    if (pin.empty())
+    {
+        try { pin = install_one(revision, assets, companion.trackID != 0); }
+        catch (const std::exception &e) { error = e.what(); }
+    }
+    if (companion.trackID)
+    {
+        try { install_one(companion, assets, true); }
+        catch (const std::exception &e)
+        {
+            if (!error.empty()) error += "\n";
+            error += std::string("Relic files unavailable: ") + e.what();
+        }
+    }
     auto &state = saphi_install_state();
     std::lock_guard<std::mutex> guard(state.mutex);
-    state.pin = error.empty() ? pin : "";
+    state.state = pin.empty() ? -2 : 1;
+    state.pin = std::move(pin);
     state.error = error;
-    state.state = error.empty() ? 1 : -2;
 }
 }
-extern "C" int CustomSaphi_StartInstall(const CustomSaphiRevision *revision, const char *assets)
+extern "C" const CustomSaphiRevision *CustomSaphi_FindRelicCompanion(const CustomSaphiCatalogue *catalogue,
+    const CustomSaphiRevision *race)
+{
+    if (!catalogue || !race || race->decrypted || !race->lev.sha256[0] || !race->vrm.sha256[0]) return nullptr;
+    for (const auto &pair : ap_track_mode_pairs())
+    {
+        if (!saphi_pair_matches(*race, pair.race_lev, pair.race_lev_bytes, pair.race_vrm, pair.race_vrm_bytes))
+            continue;
+        const CustomSaphiRevision *match = nullptr;
+        for (size_t i = 0; i < CustomSaphi_Count(catalogue); ++i)
+        {
+            const auto *r = CustomSaphi_Row(catalogue, i);
+            if (r->decrypted || r->trackID != race->trackID || r->disabledReason[0] ||
+                !saphi_pair_matches(*r, pair.relic_lev, pair.relic_lev_bytes, pair.relic_vrm, pair.relic_vrm_bytes))
+                continue;
+            if (r->version == pair.relic_revision) return r;
+            if (!match || (r->current && !match->current)) match = r;
+        }
+        return match;
+    }
+    return nullptr;
+}
+extern "C" int CustomSaphi_StartInstall(const CustomSaphiRevision *revision, const CustomSaphiRevision *companion,
+    const char *assets, const char *installedRacePin)
 {
     if (!revision || !assets || !*assets || std::strlen(assets) > 31000 || revision->disabledReason[0] ||
         !std::memchr(revision->title,0,sizeof revision->title) || !std::memchr(revision->version,0,sizeof revision->version) ||
         !std::memchr(revision->lev.path,0,sizeof revision->lev.path) || !std::memchr(revision->vrm.path,0,sizeof revision->vrm.path) ||
         !std::memchr(revision->sca.path,0,sizeof revision->sca.path)) return 0;
+    /* A4-74: Download, Update and Versions all start here. Only a Saphi track
+       whose author said yes downloads; unknown and deny refuse. The Decrypted
+       catalogue lists only tracks cleared for it. */
+    if (!revision->decrypted &&
+        !TrackDownloadPermission{revision->trackID, revision->authorID, revision->saphiPermission}.allowed())
+        return 0;
     auto &state = saphi_install_state();
     std::lock_guard<std::mutex> guard(state.mutex);
     if (state.state != -1) return 0;
     state.state = 0; state.pin.clear(); state.error.clear();
-    try { std::thread(saphi_install_worker, *revision, std::string(assets)).detach(); return 1; }
+    CustomSaphiRevision secondary{};
+    if (companion && !revision->decrypted && revision->trackID == companion->trackID &&
+        TrackDownloadPermission{companion->trackID, companion->authorID, companion->saphiPermission}.allowed())
+        for (const auto &pair : ap_track_mode_pairs())
+        {
+            if (!saphi_pair_matches(*revision, pair.race_lev, pair.race_lev_bytes, pair.race_vrm, pair.race_vrm_bytes) ||
+                !saphi_pair_matches(*companion, pair.relic_lev, pair.relic_lev_bytes, pair.relic_vrm, pair.relic_vrm_bytes))
+                continue;
+            secondary = *companion;
+            // Legacy pairs can use the current edition's shared source metadata.
+            // Reviewed targets are resolved against exact media IDs after download.
+            if (!secondary.relicTicks[0] && !pair.relic_laps &&
+                revision->current && revision->sourceLaps >= 1 && revision->sourceLaps <= 7)
+            {
+                secondary.sourceLaps = revision->sourceLaps;
+                std::copy(std::begin(pair.targets), std::end(pair.targets), secondary.relicTicks);
+            }
+            break;
+        }
+    try
+    {
+        const std::string pin = installedRacePin ? installedRacePin : "";
+        if (installedRacePin && (!secondary.trackID || pin.size() != 64 ||
+            pin.find_first_not_of("0123456789abcdef") != std::string::npos))
+        {
+            state.state = -1;
+            return 0;
+        }
+        std::thread(saphi_install_worker, *revision, secondary, std::string(assets), pin).detach();
+        return 1;
+    }
     catch (const std::exception &e) { state.state = -1; state.error = e.what(); return 0; }
 }
 extern "C" int CustomSaphi_PollInstall(char pin[65], char *error, size_t errorSize)
@@ -2049,6 +2405,7 @@ extern "C" int NativeTrackPicture_Poll(int *trackID, uint16_t out[NATIVE_TRACK_P
 bool ap_https_get(const char *host, const std::string &path, size_t max_bytes,
                   std::vector<unsigned char> &body, std::string &error)
 {
+	if (host) return https_get_retrying(host, path, max_bytes, body, error);
 	body.clear();
-	return host && https_get_retrying(host, path, max_bytes, body, error);
+	return false;
 }

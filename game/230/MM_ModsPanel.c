@@ -20,6 +20,12 @@ static RECT MM_Mods_RowBox(int row)
     RECT box = {24, 68 + row * 15, 198, 14};
     return box;
 }
+/* The slim scroll bar at the list box's right edge, for a list longer than
+   one seven-row page: the thumb follows the page and the rows it draws. */
+static void MM_Mods_DrawScrollBar(size_t count, size_t first, uint32_t *ot)
+{
+    CTR_MenuDrawScrollBar(222, 66, 7 * 15, (int)count, count - first < 7 ? (int)(count - first) : 7, (int)first, ot);
+}
 static void MM_Mods_DrawBoxes(uint32_t *ot)
 {
     RECT listBox = {20, 64, 206, 108}, detailBox = {235, 64, 252, 108};

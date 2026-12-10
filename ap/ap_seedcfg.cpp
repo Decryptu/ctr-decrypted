@@ -78,7 +78,7 @@ static void ap_cfg_log(const char *fmt, ...)
 // external file after slot_data is parsed. Remember the wire counts here and
 // compare only when that table is read. -1 means this LevelID has no guard.
 static int s_box_warned_count[CTR_CFG_BOX_TRACK_COUNT];
-static unsigned int s_box_parse_revision;
+static unsigned int s_seedcfg_parse_revision;
 // Diagnostic labels only; LevelID remains the wire identity used for policy.
 static const char *const s_box_track_names[CTR_CFG_BOX_TRACK_COUNT] = {
 	"DINGO_CANYON", "DRAGON_MINES", "BLIZZARD_BLUFF", "CRASH_COVE",
@@ -88,9 +88,9 @@ static const char *const s_box_track_names[CTR_CFG_BOX_TRACK_COUNT] = {
 	"SLIDE_COLISEUM", "TURBO_TRACK"
 };
 
-extern "C" unsigned int ctr_cfg_box_placement_revision(void)
+extern "C" unsigned int ctr_cfg_parse_revision(void)
 {
-	return s_box_parse_revision;
+	return s_seedcfg_parse_revision;
 }
 
 // Contract 7e: each retail track has at most 15 authored boxes (AP_BOX_SLOTS_PER_TRACK).
@@ -650,7 +650,7 @@ static int parse_hit_character(const nlohmann::json &j, bool contentPlan = false
 	}
 
 	// content_cups (#133 PR 5b, content plans only): distinct cup name indices
-	// 0..40, each {order: a permutation of 0..15}, at least one.
+	// 0..43, each {order: a permutation of 0..15}, at least one.
 	if (hasContentCups)
 	{
 		const auto &cc = b["content_cups"];
@@ -1469,7 +1469,7 @@ extern "C" const char *ctr_cfg_custom_track_title_ascii(void)
 
 void ap_seedcfg_parse_json(const nlohmann::json &j)
 {
-	s_box_parse_revision++;
+	s_seedcfg_parse_revision++;
     std::memset(&ctr_crystal_checks, 0, sizeof ctr_crystal_checks);
     std::memset(&ctr_cup_sweeps, 0, sizeof ctr_cup_sweeps);
     std::memset(&ctr_wumpa_shop, 0, sizeof ctr_wumpa_shop);
@@ -1659,6 +1659,8 @@ void ap_seedcfg_parse_json(const nlohmann::json &j)
 	ctr_cfg.shop_hints_progression_only = 0;
 	ctr_cfg.trap_display = 0;
 	ctr_cfg.trap_display_salt = 0;
+	ctr_cfg.shop_trap_items = 0;
+	ctr_cfg.shop_trap_items_salt = 0;
 	ctr_cfg.seed_box_locations = 0;
 	// Podium checks -> disabled + all rungs absent (-1) until parsed below.
 	ctr_cfg.podium_enabled = 0;
@@ -1699,8 +1701,20 @@ void ap_seedcfg_parse_json(const nlohmann::json &j)
 	static const char *const kAdditiveContentFields[] = {"reserve_top_up", "spoiler_items", "pad_hints_wait_for_spoiler",
 	                                                    "pad_hints_progression_only", "shop_hints_progression_only",
 	                                                    "pad_approach_hints"};
-	// Trap Display (ruled 2026-11-06) adds two integer fields the same way.
-	static const char *const kAdditiveIntFields[] = {"trap_display", "trap_display_salt"};
+	static const char *const kAdditiveIntFields[] = {"trap_display", "trap_display_salt",
+	                                                "shop_trap_items", "shop_trap_items_salt"};
+	// Character looks (JL2) add one list of item names, present only when the
+	// YAML allows a look. Native reads nothing from it: looks are driven by
+	// received items. It is metadata for trackers and the [AP CFG] log.
+	static const char *const kAdditiveListFields[] = {"character_looks"};
+	auto additive_list = [](const nlohmann::json &v) {
+		if (!v.is_array())
+			return false;
+		for (const auto &e : v)
+			if (!e.is_string())
+				return false;
+		return true;
+	};
 	bool strip_additive = false;
 	if (j.is_object() && j.contains("content_plan") && j.contains("ctr_options") && j["ctr_options"].is_object())
 	{
@@ -1708,6 +1722,8 @@ void ap_seedcfg_parse_json(const nlohmann::json &j)
 			strip_additive |= j["ctr_options"].contains(key) && j["ctr_options"][key].is_boolean();
 		for (const char *key : kAdditiveIntFields)
 			strip_additive |= j["ctr_options"].contains(key) && j["ctr_options"][key].is_number_integer();
+		for (const char *key : kAdditiveListFields)
+			strip_additive |= j["ctr_options"].contains(key) && additive_list(j["ctr_options"][key]);
 	}
 	int content_result;
 	if (strip_additive)
@@ -1718,6 +1734,9 @@ void ap_seedcfg_parse_json(const nlohmann::json &j)
 				content_input["ctr_options"].erase(key);
 		for (const char *key : kAdditiveIntFields)
 			if (content_input["ctr_options"].contains(key) && content_input["ctr_options"][key].is_number_integer())
+				content_input["ctr_options"].erase(key);
+		for (const char *key : kAdditiveListFields)
+			if (content_input["ctr_options"].contains(key) && additive_list(content_input["ctr_options"][key]))
 				content_input["ctr_options"].erase(key);
 		// The stripped flag still has to agree with the plan's reveal items.
 		content_plan::envelope_spoiler_items =
@@ -1740,6 +1759,23 @@ void ap_seedcfg_parse_json(const nlohmann::json &j)
 				           ctr_cfg.shop_hints_progression_only);
 			if (ctr_cfg.pad_approach_hints)
 				ap_cfg_log("[AP CFG] pad_approach_hints=1 -> approaching an open pad hints its open checks once\n");
+			if (j["ctr_options"].contains("character_looks") && j["ctr_options"]["character_looks"].is_array())
+				ap_cfg_log("[AP CFG] character_looks: %d look(s) allowed in the item pool\n",
+				           (int)j["ctr_options"]["character_looks"].size());
+			{
+				const auto &options = j["ctr_options"];
+				auto modeField = options.find("shop_trap_items");
+				auto saltField = options.find("shop_trap_items_salt");
+				long long mode, salt;
+				if (modeField != options.end() && saltField != options.end() &&
+				    hit_int(*modeField, &mode) && mode >= 1 && mode <= 3 &&
+				    hit_int(*saltField, &salt) && salt >= 0 && salt <= 0x7fffffffLL)
+				{
+					ctr_cfg.shop_trap_items = (int)mode;
+					ctr_cfg.shop_trap_items_salt = (unsigned)salt;
+					ap_cfg_log("[AP CFG] shop_trap_items=%d\n", ctr_cfg.shop_trap_items);
+				}
+			}
 			{
 				// Display only, so a value this build does not know shows traps
 				// as traps instead of refusing the room.
@@ -1765,6 +1801,8 @@ void ap_seedcfg_parse_json(const nlohmann::json &j)
 	// One generator row 6: a plan room's race-loss stakes read the exported logic.
 	if (content_result == 2)
 		ap_seedcfg_parse_win_logic(j);
+	if (content_result == 2 && !content_verify::markerless_finish_matches())
+		ap_seedcfg_reject_late("content_plan: markerless finish differs from the exported rules");
 	// One generator row 12: content_result 1 is a room without a content
 	// plan. It comes from v0.2.x, whose reader was deleted with the original
 	// generator. The config stays inactive (schema_version 0) and the slot

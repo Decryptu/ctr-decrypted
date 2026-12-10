@@ -25,6 +25,7 @@
 #ifdef CTR_AP
 #include "../ap/ap_ai_difficulty.h"
 #include "../ap/ap_pauserow.h"
+#include "../ap/ap_kartsetup.h"
 #endif
 
 
@@ -420,14 +421,12 @@ static char *RECTMENU_RowString(int index)
 		return (char *)"ARCHIPELAGO CHAT";
 	if (index == AP_LNG_TRAVEL)
 		return (char *)"TRAVEL";
-	if (index == AP_LNG_AI_DIFFICULTY)
-		return (char *)"AI DIFFICULTY";
-	if (index >= AP_LNG_AI_PRESET && index < AP_LNG_AI_PRESET + AI_DIFF_COUNT)
-		return (char *)s_aiDiffNames[index - AP_LNG_AI_PRESET];
 	if (index == AP_LNG_WUMPA_SHOP)
 		return (char *)"WUMPA SHOP";
 	if (index == AP_LNG_PLAY_SOLO)
 		return (char *)"PLAY SOLO";
+	if (index == AP_LNG_KART_SETUP)
+		return (char *)"KART SETUP";
 #endif
 	return GAME_LANGUAGE_STRINGS[index];
 }
@@ -737,11 +736,9 @@ s32 RECTMENU_ProcessInput(struct RectMenu *m)
 			button = sdata->AnyPlayerTap;
 		}
 #ifdef CTR_AP
-		// A4-14's AP selector uses the shared AP convention. Other RectMenus
-		// retain retail input: Cross/Circle confirm, Triangle/Start go back here.
-		if ((m->rows && m->rows[0].stringIndex == AP_LNG_AI_PRESET) ||
-		    (m->stringIndexTitle == LNG_CHOOSE_RACE_TYPE && !(m->state & MENU_CANT_GO_BACK)))
-		{
+	// The race-type selector uses the shared AP Back convention.
+	if (m->stringIndexTitle == LNG_CHOOSE_RACE_TYPE && !(m->state & MENU_CANT_GO_BACK))
+	{
 			if (button & BTN_START)
 				button |= BTN_TRIANGLE;
 			button &= ~(BTN_START | BTN_SQUARE_one);
@@ -835,6 +832,8 @@ void RECTMENU_ProcessState(void)
 	// The map owns input while open, preventing focus/inspect/back from
 	// also selecting Resume, Quit or another underlying pause-menu row.
 	if (AP_TrackerMenuFrame()) return;
+	// In-race Kart Setup (2026-11-18) owns the race pause menu the same way.
+	if (AP_KartSetupMenuFrame()) return;
 	// The #249 Wumpa Shop page owns input and drawing the same way.
 	if (AP_WumpaShopMenuFrame()) return;
 	// A room-link prompt on the settled main menu owns input the same way

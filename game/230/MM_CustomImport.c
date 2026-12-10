@@ -21,19 +21,36 @@
    track with one goes into solo/tracks, so the Play Solo Custom Tracks page
    lists it at once. A track without laps goes into solo/needs-laps: the page
    lists it too and asks the player for its laps first. */
+/* The package uuid in a descriptor's JSON ("uuid":"<36 characters>"), or "". */
+static void MM_CustomImport_DescriptorUuid(const char *json, char out[37])
+{
+    const char *at = strstr(json, "\"uuid\":\"");
+    out[0] = '\0';
+    if (at && strlen(at + 8) >= 37 && at[8 + 36] == '"')
+        snprintf(out, 37, "%.36s", at + 8);
+}
+
 static int MM_CustomImport_KeepSoloDescriptors(void)
 {
     static char json[16384];
     char contentId[65], revision[65];
-    static char kept[CTR_XDELTA_ITEM_MAX][65];
+    /* PS2: what was recorded, by key, version and package uuid: two slots
+       may share a key and version, and only the one that published may
+       retire its old copy's entry. */
+    static struct { char key[65], revision[65], uuid[37]; } kept[CTR_XDELTA_ITEM_MAX];
     int i, j, needsLaps, count = XdeltaImport_InstalledDescriptorCount(), ok = 1, keptCount = 0;
     for (i = 0; i < count; i++)
         if (XdeltaImport_InstalledDescriptor(i, contentId, revision, json, sizeof json, &needsLaps))
         {
-            int recorded = needsLaps ? AP_Solo_RecordTrackNeedsLaps(contentId, revision, json)
-                                     : AP_Solo_RecordTrackDescriptor(contentId, revision, json);
+            int recorded = AP_Solo_RecordImportedTrack(contentId, revision, json, needsLaps);
             ok &= recorded;
-            if (recorded && keptCount < CTR_XDELTA_ITEM_MAX) snprintf(kept[keptCount++], 65, "%s", contentId);
+            if (recorded && keptCount < CTR_XDELTA_ITEM_MAX)
+            {
+                snprintf(kept[keptCount].key, sizeof kept[keptCount].key, "%s", contentId);
+                snprintf(kept[keptCount].revision, sizeof kept[keptCount].revision, "%s", revision);
+                MM_CustomImport_DescriptorUuid(json, kept[keptCount].uuid);
+                keptCount++;
+            }
         }
         else ok = 0;
     /* An old slot-titled copy the install replaced (A3-20) stops listing its track. */
@@ -42,9 +59,11 @@ static int MM_CustomImport_KeepSoloDescriptors(void)
     {
         char oldKey[65], newKey[65], newRevision[65], uuid[37];
         if (!XdeltaImport_ReplacedCopy(i, oldKey, revision, uuid, newKey, newRevision)) continue;
-        /* The old key lists the track until the new one does. */
+        /* The old key lists the track until the new copy (same package) does. */
         for (j = 0; j < keptCount; j++)
-            if (!strcmp(kept[j], newKey)) { ok &= AP_Solo_RetireReplacedTrack(oldKey, revision, uuid, newKey, newRevision); break; }
+            if (!strcmp(kept[j].key, newKey) && !strcmp(kept[j].revision, newRevision) &&
+                (!kept[j].uuid[0] || !strcmp(kept[j].uuid, uuid)))
+            { ok &= AP_Solo_RetireReplacedTrack(oldKey, revision, uuid, newKey, newRevision); break; }
         if (j == keptCount) ok = 0;
     }
     return ok && XdeltaImport_InstalledDescriptorCount() > 0;
@@ -184,6 +203,7 @@ static unsigned MM_CustomImport_SkippedTracks(void)
     return n;
 }
 
+
 static void MM_CustomImport_Proc(uint32_t *ot, struct GamepadBuffer *pad)
 {
     int tapped = pad->buttonsTapped;
@@ -290,6 +310,7 @@ static void MM_CustomImport_Proc(uint32_t *ot, struct GamepadBuffer *pad)
             XdeltaImport_DiscardScan();
             s_importAuto = 0;
             s_importStage = IMPORT_CHOOSE;
+            if (state == 1) MM_CustomImport_Rescan();
             snprintf(s_importMessage, sizeof s_importMessage, "Import cancelled.");
             OtherFX_Play(2, 1);
         }
@@ -322,7 +343,7 @@ static void MM_CustomImport_Proc(uint32_t *ot, struct GamepadBuffer *pad)
                 if (skipped)
                 {
                     size_t used = strlen(s_importMessage);
-                    snprintf(s_importMessage + used, sizeof s_importMessage - used, " Not imported: %u (not a race track, the same track twice, or failed checks).", skipped);
+                    snprintf(s_importMessage + used, sizeof s_importMessage - used, " Not imported: %u.", skipped);
                 }
                 {
                     const int replaced = XdeltaImport_ReplacedCount(), kept = XdeltaImport_KeptOldCopies();
@@ -384,6 +405,7 @@ static void MM_CustomImport_Proc(uint32_t *ot, struct GamepadBuffer *pad)
             s_importStage = IMPORT_CHOOSE;
             s_importRow = 0;
             s_importMessage[0] = 0;
+            MM_CustomImport_Rescan();
             OtherFX_Play(2, 1);
             return;
         }
@@ -475,6 +497,7 @@ static void MM_CustomImport_Proc(uint32_t *ot, struct GamepadBuffer *pad)
             }
             if (row == s_importRow) CTR_Box_DrawClearBox(&box, &sdata->menuRowHighlight_Normal, TRANS_50_DECAL, ot, &GAME_TRACKER->backBuffer->primMem);
         }
+        MM_Mods_DrawScrollBar(count, first, ot);
         if (s_importStage == IMPORT_CHOOSE && s_importRow > 0)
         {
             /* The full file name and what this patch did before. */
@@ -525,6 +548,7 @@ static void MM_CustomImport_Proc(uint32_t *ot, struct GamepadBuffer *pad)
                                                 item->nameSource == XDELTA_NAME_DESCRIPTOR ? "Name from the pack" :
                                                 item->nameSource == XDELTA_NAME_KNOWN ? "Name of a known track" :
                                                 item->nameSource == XDELTA_NAME_TESTER ? "Name from tester feedback" :
+                                                item->nameSource == XDELTA_NAME_REGISTRY ? "Name from the track registry" :
                                                 item->nameSource == XDELTA_NAME_EDITED ? "Name typed by you" :
                                                 "Placeholder name: SELECT to rename") : item->reason, MODS_PANEL_X, layout.reasonY, MODS_PANEL_W,
                                layout.reasonLines, WHITE, ot);

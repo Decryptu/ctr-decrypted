@@ -194,6 +194,13 @@ void cseq_opcode_from06and07(struct SongSeq *seq)
 	}
 }
 
+// Some custom songs reference a program their pack omits. Skip that voice.
+static int cseq_has_sample(const struct SongSeq *seq, unsigned int index)
+{
+	return (seq->flags & 4) ? index < sdata->ptrCseqHeader->numShortSamples :
+		seq->instrumentID < sdata->ptrCseqHeader->numLongSamples;
+}
+
 void cseq_opcode05_noteon(struct SongSeq *seq)
 {
 	u8 *currNote;
@@ -219,6 +226,11 @@ void cseq_opcode05_noteon(struct SongSeq *seq)
 	}
 
 	currNote = seq->currNote;
+
+	if (!cseq_has_sample(seq, currNote[1]))
+	{
+		return;
+	}
 
 	howl_InitChannelAttr_Music(seq, &attr, currNote[1], currNote[2]);
 

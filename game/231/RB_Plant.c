@@ -1,5 +1,9 @@
 #include <common.h>
 
+#ifdef CTR_CUSTOM_TRACKS
+#include <platform/native_custom_tracks.h>
+#endif
+
 // budget: 2584
 
 enum PlantAnim
@@ -403,7 +407,15 @@ void RB_Plant_LInB(struct Instance *inst)
 	plantBounds.max.z = 0x1e0;
 	plantBounds.min.z = 0;
 
+#ifdef CTR_CUSTOM_TRACKS
+	// A custom LEV can have count > 0 with no ST1_SPAWN entry (NULL, or cleared at
+	// load because the pointer map leaves it out; policy header decision 6).
+	// Without one the object keeps its defaults.
+	if (CustomTrackPolicy_St1EntryPresent(PSX_GET(GAME_TRACKER->level1->ptrSpawnType1)->count, ST1_SPAWN,
+	                                  (const u32 *)ST1_GETPOINTERS(PSX_GET(GAME_TRACKER->level1->ptrSpawnType1))))
+#else
 	if (PSX_GET(GAME_TRACKER->level1->ptrSpawnType1)->count > 0)
+#endif
 	{
 		// Level metadata supplies each plant's cycle delay and track side.
 		plantID = inst->name[strlen(inst->name) - 1] - '0';

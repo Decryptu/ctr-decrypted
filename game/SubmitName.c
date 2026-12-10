@@ -1,4 +1,14 @@
 #include <common.h>
+#include "../ap/ap_name_entry_held_logic.h"
+
+#ifdef CTR_NATIVE
+int kbCurr = 0;
+int kbPrev = 0;
+// Pad buttons that confirm or cancel name entry: Circle/Cross (pick), Triangle/
+// Square (backspace) and Start (cancel).
+#define NAME_ENTRY_PAD_KEYS (BTN_CIRCLE | BTN_CROSS_one | BTN_TRIANGLE | BTN_SQUARE_one | BTN_START)
+static struct AP_NEH_Guard nameEntryHeld;
+#endif
 // NOTE(aalhendi): Each mask excludes only dead caller registers at its binding site.
 #define SUBMIT_NAME_SAVE_SCRATCHES     "$2", "$3", "$4", "$8"
 #define SUBMIT_NAME_Y_SCRATCHES        "$2", "$3", "$7"
@@ -109,13 +119,18 @@ void SubmitName_RestoreName(s16 submitNameMode)
 
 		gGT->typeCursorPosition = cursor;
 	}
+
+#ifdef CTR_NATIVE
+	// A4-87b: every caller opens name entry here. Whatever confirm or cancel
+	// input is held now is ignored until released once.
+	AP_NEH_Arm(&nameEntryHeld, (unsigned)sdata->buttonHeldPerPlayer[0], NAME_ENTRY_PAD_KEYS, NikoGetEnterKey(),
+	           NikoGetEscapeKey());
+#endif
 }
 
 // CTR_NATIVE adds host keyboard shortcuts before the retail input path.
 
 #ifdef CTR_NATIVE
-int kbCurr = 0;
-int kbPrev = 0;
 void SubmitName_UseKeyboard(int key)
 {
 	kbCurr = key;
@@ -469,6 +484,16 @@ s16 SubmitName_DrawMenu(u16 string)
 	tap = SUBMIT_NAME_TAPS[0];
 
 #ifdef CTR_NATIVE
+	// A4-87b: inputs held from before name entry opened do nothing until
+	// they are released once.
+	int enterHeld = NikoGetEnterKey();
+	int ignoreKeys;
+	{
+		unsigned tapBits = (unsigned)tap;
+		ignoreKeys = AP_NEH_Filter(&nameEntryHeld, (unsigned)sdata->buttonHeldPerPlayer[0], enterHeld,
+		                           NikoGetEscapeKey(), &tapBits);
+		tap = (int)tapBits;
+	}
 	// NOTE(aalhendi): native keyboard shortcut; retail input remains gamepad-driven.
 
 	if (kbCurr != kbPrev)
@@ -507,8 +532,8 @@ s16 SubmitName_DrawMenu(u16 string)
 			tap = BTN_CIRCLE;
 		}
 
-		// Escape
-		if (kbCurr == 41)
+		// Escape (not while it is still held from before the open)
+		if (kbCurr == 41 && !(ignoreKeys & 2))
 		{
 			cursorPosition = SUBMIT_NAME_CURSOR_CANCEL;
 			tap = BTN_CIRCLE;
@@ -532,7 +557,7 @@ s16 SubmitName_DrawMenu(u16 string)
 	kbPrev = kbCurr;
 
 	// Press Enter
-	if (NikoGetEnterKey())
+	if (enterHeld && !(ignoreKeys & 1))
 	{
 		cursorPosition = SUBMIT_NAME_CURSOR_SAVE;
 		tap = BTN_CIRCLE;

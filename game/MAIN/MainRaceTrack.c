@@ -9,6 +9,7 @@
 #include <platform/native_custom_identity.h>
 #include <platform/native_custom_state_identity.h>
 #include <platform/native_custom_records.h>
+#include <platform/native_custom_tracks_policy.h>
 CTR_STATIC_ASSERT(sizeof(((struct GameTracker *)0)->lapTime) / sizeof(int) == CTR_OFFLINE_MAX_LAPS);
 
 // A package chosen on the Arcade or Time Trial custom
@@ -20,6 +21,10 @@ static int MainRaceTrack_OfflineModeOf(u32 gameMode1, u32 gameMode2, int numPlay
 {
 	if (numPlayers < 1 || numPlayers > 4 || (gameMode2 & CUP_ANY_KIND))
 		return 0;
+	if ((gameMode1 & RELIC_RACE) && numPlayers == 1 &&
+	    !(gameMode1 & (ADVENTURE_MODE | ADVENTURE_CUP | ADVENTURE_ARENA | TIME_TRIAL | ARCADE_MODE |
+	                   BATTLE_MODE | CRYSTAL_CHALLENGE)))
+		return CTR_OFFLINE_MODE_RELIC;
 	if (((gameMode1 & ARCADE_MODE) || numPlayers >= 2) &&
 	    !(gameMode1 & (ADVENTURE_MODE | ADVENTURE_CUP | ADVENTURE_ARENA | TIME_TRIAL | BATTLE_MODE)))
 		return CTR_OFFLINE_MODE_ARCADE;
@@ -54,6 +59,7 @@ static int MainRaceTrack_OfflinePendingRaceMode(void)
 
 static const char *MainRaceTrack_OfflineModeName(int mode)
 {
+	if (mode == CTR_OFFLINE_MODE_RELIC) return "Relic Race";
 	return mode == CTR_OFFLINE_MODE_TIME_TRIAL ? "Time Trial"
 	       : mode == CTR_OFFLINE_MODE_ARCADE   ? "Arcade"
 	                                           : "another mode";
@@ -81,6 +87,20 @@ static void MainRaceTrack_OfflineTraceText(char *out, size_t size)
 int MainRaceTrack_OfflineCustomLoad(void)
 {
 	return CustomOffline_RuntimeServing(sdata->gGT->levelID, MainRaceTrack_OfflineSingleRaceMode());
+}
+
+int MainRaceTrack_OfflineNavIdentity(unsigned char uuid[16], unsigned int *revision)
+{
+	struct CustomStateIdentity identity;
+
+	if (!MainRaceTrack_OfflineCustomLoad())
+		return 0;
+	CustomOffline_RuntimeStateIdentity(&identity);
+	if (identity.kind != CTR_CUSTOM_STATE_PACKAGE || !CustomTrackPolicy_ParseNavUuid(identity.uuid, uuid))
+		return 0;
+
+	*revision = CustomTrackPolicy_NavRevision(identity.levSha256);
+	return *revision != 0;
 }
 
 // Engine hooks for the custom runtime. They hand it the engine's race mode
@@ -185,15 +205,16 @@ int MainRaceTrack_CustomRecordKey(struct CustomRecordKey *key)
 	       CustomRecords_MakeKey(key, id.uuid, id.levSha256, id.vrmSha256, (unsigned int)CustomOffline_RuntimeLaps());
 }
 
-// The running package's title in banner form, or NULL outside a custom race.
+// The running package's full UTF-8 title, or NULL outside a custom race.
+// UI_TrackName adapts it to the byte-oriented game font.
 const char *MainRaceTrack_OfflineCustomTitle(void)
 {
-	static char s_title[32];
+	static char s_title[641];
 	struct CustomPackageManifest manifest;
 
 	if (!MainRaceTrack_OfflineCustomLoad() || !CustomOffline_RuntimeManifest(&manifest))
 		return NULL;
-	CustomIdentity_BannerName(s_title, sizeof s_title, manifest.title);
+	snprintf(s_title, sizeof s_title, "%s", manifest.title);
 	return s_title;
 }
 #endif
@@ -212,6 +233,12 @@ void MainRaceTrack_StartLoad(s16 levelID)
 	howl_StopAudio(1, 0, 0);
 
 	ElimBG_Deactivate(sdata->gGT);
+
+#ifdef CTR_AP
+	// A4-58: the hub save box (green menu, profile page, shop page, icon
+	// thread) closes before the hub's pools are rebuilt.
+	AP_HubSaveBoxCloseForLoad();
+#endif
 
 #ifdef CTR_CUSTOM_PACKAGES
 	if (MainRaceTrack_OfflineRefuseLoad(levelID))
@@ -234,9 +261,17 @@ void MainRaceTrack_RequestLoad(s16 levelID)
 	struct GameTracker *gt = GAME_TRACKER;
 
 #ifdef CTR_AP
-	AP_CupSweepOnLoadRequested(levelID);
+    AP_CupSweepOnLoadRequested(levelID);
+#ifdef CTR_CUSTOM_PACKAGES
+	if (levelID == MAIN_MENU_LEVEL && CustomOffline_RuntimeMode() == CTR_OFFLINE_MODE_RELIC)
+	{
+		sdata->Loading.OnBegin.RemBitsConfig0 |= RELIC_RACE;
+		if (sdata->mainMenuState == MAIN_MENU_CHARACTERS || sdata->mainMenuState == MAIN_MENU_TRACK_SELECT)
+			sdata->Loading.OnBegin.AddBitsConfig0 |= ARCADE_MODE;
+	}
+#endif
 #ifdef CTR_CUSTOM_TRACKS
-	AP_ContentCupOnLoadRequested(levelID); // #133 PR 5
+    AP_ContentCupOnLoadRequested(levelID); // #133 PR 5
 #endif
 #endif
 #ifdef CTR_CUSTOM_PACKAGES

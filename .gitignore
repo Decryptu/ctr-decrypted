@@ -11,12 +11,18 @@
 # User-supplied retail game files. Commit descriptors and hashes, never binaries.
 # The one exception is the bundled custom track, which is redistributable.
 /assets/*
+!/assets/track_fill/
+/assets/track_fill/**/*
+!/assets/track_fill/*/
+!/assets/track_fill/*/*.json
 !/assets/tracks/
 /assets/tracks/*
 !/assets/tracks/cortex-vortex/
 !/assets/tracks/cortex-vortex/CVortex Arcade All.lev
 !/assets/tracks/cortex-vortex/CVortex Arcade All.vrm
 !/assets/tracks/cortex-vortex/CVortex Arcade All.sca
+!/assets/tracks/cortex-vortex/CVortex Relic.lev
+!/assets/tracks/cortex-vortex/CVortex Relic.vrm
 !/assets/tracks/cortex-vortex/CVortex Picture.ctp
 
 # Local matching experiments and caches.

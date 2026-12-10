@@ -144,7 +144,8 @@ static void AP_UpdateDraw(const char *title, const char *l1, const char *l2, con
 
 	DecalFont_DrawLineOT((char *)title, 0x100, 0x50, FONT_SMALL, JUSTIFY_CENTER | ORANGE, ot);
 	if (l1)
-		DecalFont_DrawLineOT((char *)l1, 0x100, 0x60, FONT_SMALL, JUSTIFY_CENTER | WHITE, ot);
+		DecalFont_DrawLineBox(l1, 0x100, 0x60, bg.w - 24, FONT_SMALL, JUSTIFY_CENTER | WHITE,
+		                      TEXT_MARQUEE, TEXT_SLOT_UPDATE, ot);
 	if (l2)
 		DecalFont_DrawLineOT((char *)l2, 0x100, 0x6E, FONT_SMALL, JUSTIFY_CENTER | WHITE, ot);
 	if (l3)
@@ -192,7 +193,7 @@ int AP_UpdateMenuFrame(void)
 	struct GameTracker *gGT = sdata->gGT;
 	char tag[32];
 	char title[64];
-	char line[48];
+	char line[128]; // "You have <build label>." must fit a long dev label: the box scrolls it
 	int permille = -1;
 	int tap;
 	int status;

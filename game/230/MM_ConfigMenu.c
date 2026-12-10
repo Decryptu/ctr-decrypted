@@ -1,9 +1,11 @@
 #include <common.h>
 #include <stdio.h>
+#include <ctr_menu_scrollbar.h>
 #include <ctr_menu_ux.h>
 #include <platform/native_menu.h>
 #include <ctr_menu_pages.h>
 #include <ctr_menu_strings.h>
+#include <ctr_options_help.h>
 #include <platform/native_renderer.h> // NativeRenderer_CaptureWindowGeometry, ahead of the NativeConfig_Save calls below
 #include <platform/native_controls.h> // the Controls page (MM_ControlsConfig.c)
 #include <platform/native_screen_filter.h> // the Screen Filter row
@@ -13,8 +15,19 @@
 // Platform_InputRawGamepadButtons: physical-pad-only button mask, used by the
 // connection manager's controller commit / cancel (not in common.h's platform set).
 #include <platform/native_input.h>
+#include "../../ap/ap_race_attempt_logic.h"
+#include "../../ap/ap_net.h"
+#if !defined(CTR_AP_AUTHORING)
+#include "../../ap/ap_save_room.h"
+static int s_settingsRoomRow = -1;
+static struct RectMenu *s_roomReturn;
+static int s_roomEditing;
+static int s_roomDraftOnly;
+static void SaveRoom_PickSolo(const char *id, const char *name, const char *seed);
+#endif
 #include "../../ap/ap_boxes.h"             // AP_Boxes_ColourRowState: the Item Box Colours row
 #include "../../ap/ap_box_colour_logic.h"  // AP_BOX_COLOUR_ROW_SEED_OFF
+#include "../../ap/ap_looks.h"             // Joe Look row (character looks)
 #ifdef CTR_CUSTOM_TRACKS
 #include <platform/native_assets.h>
 #include <platform/native_custom_track_manager.h>
@@ -145,24 +158,9 @@ static const ConfigEntry *Section_Entry(int sec, int row)
 
 static int s_currentSection = -1; // -1 = section selector, 0+ = submenu
 
-// A page with more rows than fit above the two help lines (0xB8) scrolls: nine
-// rows from CONFIG_ROW_START_Y show at a time. The Archipelago page has eleven
-// config rows since Item Feed (2026-11-03), twelve with Room links.
-#define CONFIG_PAGE_WINDOW 9
+// Compact spacing keeps all current options visible above the help footer.
+#define CONFIG_PAGE_WINDOW CTR_MENU_PAGE_VISIBLE_ROWS
 static int s_configTop;
-static void Config_DrawScrollIndicator(int top, int pageRows, uint32_t *ot)
-{
-	if (pageRows > CONFIG_PAGE_WINDOW)
-	{
-		char range[64];
-		int last = top + CONFIG_PAGE_WINDOW;
-		if (last > pageRows) last = pageRows;
-		snprintf(range, sizeof range, "%d-%d/%d  %s", top + 1, last, pageRows,
-		         top == 0 ? "DOWN: MORE" : last == pageRows ? "UP: MORE" : "UP/DOWN: MORE");
-		DecalFont_DrawLineOT(range, 0x100, 0x30, FONT_SMALL, JUSTIFY_CENTER | WHITE, ot);
-	}
-}
-
 static void Config_KeepInView(int selected, int pageRows)
 {
 	if (selected < s_configTop)
@@ -186,6 +184,37 @@ static void Config_KeepInView(int selected, int pageRows)
 // Visible rows on a scrolling Controls screen. One fewer than
 // CTR_MENU_PAGE_VISIBLE_ROWS, as in Expanded, so the last row clears the panel edge.
 #define CONFIG_MAX_VISIBLE_ROWS 10
+// The slim scroll bar every scrolling menu list draws on its right edge. The
+// track is the row highlight's blue, the thumb the white of the volume slider's
+// bar, both from the existing menu palette. Nothing is drawn unless `total` rows
+// do not fit in `visible`; `top` is the first row shown.
+#define CTR_SCROLLBAR_W         4
+#define CTR_SCROLLBAR_MIN_THUMB 8
+static void CTR_MenuDrawScrollBar(int x, int y, int h, int total, int visible, int top, uint32_t *ot)
+{
+	int thumbY, thumbH;
+	struct PrimMem *primMem = &GAME_TRACKER->backBuffer->primMem;
+	if (!CTR_ScrollBarThumb(total, visible, top, h, CTR_SCROLLBAR_MIN_THUMB, &thumbY, &thumbH))
+		return;
+	RECT track = {x, y, CTR_SCROLLBAR_W, h};
+	CTR_Box_DrawClearBox(&track, &sdata->menuRowHighlight_Normal, TRANS_50_DECAL, ot, primMem);
+	RECT thumb = {x, y + thumbY, CTR_SCROLLBAR_W, thumbH};
+	CTR_Box_DrawSolidBox(&thumb, (Color *)(data.Options_VolumeSlider_Colors + 0xc), ot, primMem);
+}
+
+// The Options page: beside the nine rows, right of the row highlight.
+static void Config_DrawScrollBar(int top, int pageRows, uint32_t *ot)
+{
+	CTR_MenuDrawScrollBar(0x1EA, CTR_MenuOptionRowY(pageRows, 0) - 2, CONFIG_PAGE_WINDOW * CTR_MenuOptionRowSpacing(pageRows), pageRows,
+	                      CONFIG_PAGE_WINDOW, top, ot);
+}
+
+static void Config_DrawOptionHighlight(uint32_t *ot, int y)
+{
+	RECT sel = {0x24, y - 2, 0x1C8, 0x0C};
+	CTR_Box_DrawClearBox(&sel, &sdata->menuRowHighlight_Normal, TRANS_50_DECAL, ot, &GAME_TRACKER->backBuffer->primMem);
+}
+
 // Frames a held Left/Right waits before it steps again (Config_UpdateSlider's cadence),
 // counted at 30 FPS and doubled by FPS_DOUBLE in 60 FPS mode.
 #define CONFIG_STEP_REPEAT_FRAMES 3
@@ -251,6 +280,20 @@ static int Config_IsControlsSection(int sec)
 	return sec >= 0 && sec < s_numSections && strcmp(s_sectionName[sec], CTR_MENU_PAGE_CONTROLS) == 0;
 }
 
+static void Config_DrawHelpLines(const char *first, const char *second, uint32_t *ot)
+{
+	DecalFont_DrawLineOT((char *)first, 0x100, 0xB8, FONT_SMALL, JUSTIFY_CENTER | WHITE, ot);
+	if (second && second[0])
+		DecalFont_DrawLineOT((char *)second, 0x100, 0xC6, FONT_SMALL, JUSTIFY_CENTER | WHITE, ot);
+}
+
+static void Config_DrawHelp(const char *key, uint32_t *ot)
+{
+	const CtrOptionsHelp *help = CTR_OptionsHelpFor(key);
+	if (help)
+		Config_DrawHelpLines(help->first, help->second, ot);
+}
+
 #include "MM_ControlsConfig.c"
 
 static int Config_IsBackupsSection(int sec)
@@ -266,6 +309,84 @@ struct RectMenu g_configMenu = {
 	.state = EXECUTE_FUNCPTR | DISABLE_INPUT_ALLOW_FUNCPTRS,
 	.funcPtr = MM_MenuProc_Config,
 };
+
+static struct RectMenu *s_configParent;
+static struct RectMenu *s_configChild;
+#ifdef CTR_AP
+static int s_configDifficultyEdited;
+#endif
+
+static int Config_FromHub(void)
+{
+	return s_configParent == &data.menuAdvHub;
+}
+
+static int Config_HubSectionLocked(int sec)
+{
+#if defined(CTR_AP) && defined(CTR_CUSTOM_TRACKS)
+	return Config_FromHub() && sec == s_customContentSection;
+#else
+	(void)sec;
+	return 0;
+#endif
+}
+
+void MM_ConfigOpen(struct RectMenu *parent)
+{
+#if defined(CTR_AP) && !defined(CTR_AP_AUTHORING)
+	s_settingsRoomRow = -1;
+	s_roomReturn = NULL;
+	s_roomDraftOnly = 0;
+#endif
+	s_configParent = parent;
+	s_configChild = NULL;
+#ifdef CTR_AP
+	s_configDifficultyEdited = 0;
+#endif
+	s_currentSection = -1;
+	s_configTop = 0;
+	g_configMenu.rowSelected = 0;
+	sdata->ptrDesiredMenu = &g_configMenu;
+}
+
+static void Config_OpenChild(struct RectMenu *child)
+{
+	s_configChild = child;
+	sdata->ptrDesiredMenu = child;
+}
+
+int MM_ConfigIsChild(const struct RectMenu *child)
+{
+	return s_configChild != NULL && s_configChild == child;
+}
+
+int MM_ConfigReturnFromChild(struct RectMenu *child)
+{
+	if (s_configChild != child)
+		return 0;
+	s_configChild = NULL;
+	sdata->ptrDesiredMenu = &g_configMenu;
+	return 1;
+}
+
+int MM_ConfigOwnsPauseInput(void)
+{
+	return sdata->ptrActiveMenu == &g_configMenu || sdata->ptrDesiredMenu == &g_configMenu;
+}
+
+static void Config_Close(void)
+{
+	NativeRenderer_CaptureWindowGeometry();
+	NativeConfig_Save();
+	NativeControls_Save();
+#ifdef CTR_AP
+	if (!Config_FromHub() || s_configDifficultyEdited)
+		AP_AiDifficultyCommit();
+#endif
+	sdata->ptrDesiredMenu = Config_FromHub() ? MainFreeze_GetMenuPtr() : &D230.menuMainMenu;
+	s_configParent = NULL;
+	RECTMENU_ClearInput();
+}
 
 static void Config_UpdateSlider(const struct GamepadBuffer *pad, const int rowSelected,
                               const int localRow, int *value, const int min, const int max, const int step)
@@ -371,14 +492,10 @@ static int Aspect_Index(int value)
 }
 
 #ifdef CTR_AP
-// DeathLink ladder (CFG_ENUM): follow the seed option / force off / force a
-// tier. 1/2/3/4 are the CTR_DL_MASK_RESET / CTR_DL_ANY_HIT / CTR_DL_RACE_LOSS /
-// CTR_DL_WEAPON_HIT tier values themselves (ap_deathlink.h), so every in-game
-// layer is directly selectable. Edits apply live: ap_deathlink.c re-reads the preference every
-// frame and syncs the connection tag itself, so this row needs no menu-exit hook.
-static const int   s_dlinkValues[] = {-1, 0, 1, 2, 3, 4};
-static const char *s_dlinkNames[]  = {"SEED", "OFF", "MASK RESET", "ANY HIT", "RACE LOSS",
-	"WEAPON HIT"};
+// Leave a saved legacy ANY HIT value intact until the player edits it,
+// because it still selects the legacy fall-and-hit send mask.
+static const int s_dlinkValues[] = {-1, CTR_DL_OFF, CTR_DL_MASK_RESET, CTR_DL_RACE_LOSS, CTR_DL_WEAPON_HIT};
+static const char *const s_dlinkNames[] = {"SEED", "OFF", "MASK RESET", "RACE LOSS", "WEAPON HIT"};
 #define DLINK_COUNT ((int)(sizeof(s_dlinkValues) / sizeof(s_dlinkValues[0])))
 
 // DeathLink send trigger rows (CFG_ENUM): follow the seed / force off / force on.
@@ -390,8 +507,24 @@ static const char *s_dlSendNames[]  = {"SEED", "OFF", "ON"};
 // 1 and 0 are the AP_RS_SELECTOR_ALWAYS / AP_RS_SELECTOR_PRODUCTIVE values;
 // AP_RaceTypeSelectorSetting reads the row at every plan pad entry.
 static const int   s_raceMenuValues[] = {-1, 1, 0};
-static const char *s_raceMenuNames[]  = {"SEED", "ALWAYS", "PRODUCTIVE"};
+static const char *s_raceMenuNames[]  = {"SEED", "ALWAYS", "ONLY IF USEFUL"};
 #define RACEMENU_COUNT ((int)(sizeof(s_raceMenuValues) / sizeof(s_raceMenuValues[0])))
+
+// Boss Music (A4-61): the boss banks / the venue's own music in boss races and
+// boss cup legs. 0 and 1 are AP_BOSS_MUSIC_BOSS_THEME / AP_BOSS_MUSIC_TRACK
+// (ap/ap_boss_music_logic.h); Music_AsyncParseBanks reads the row at every
+// level load, so a change applies to the next race.
+static const int   s_bossMusicValues[] = {0, 1};
+static const char *s_bossMusicNames[]  = {"BOSS THEME", "TRACK"};
+#define BOSSMUSIC_COUNT ((int)(sizeof(s_bossMusicValues) / sizeof(s_bossMusicValues[0])))
+
+static int BossMusic_Index(int value)
+{
+	for (int i = 0; i < BOSSMUSIC_COUNT; i++)
+		if (s_bossMusicValues[i] == value)
+			return i;
+	return 0; // out-of-range persisted value renders and steps as BOSS THEME
+}
 
 static int RaceMenu_Index(int value)
 {
@@ -410,6 +543,8 @@ static const char *s_trapDurationNames[]  = {"10 SEC", "15 SEC", "20 SEC", "25 S
 
 static int Dlink_Index(int value)
 {
+	if (value == CTR_DL_ANY_HIT)
+		value = CTR_DL_MASK_RESET;
 	for (int i = 0; i < DLINK_COUNT; i++)
 		if (s_dlinkValues[i] == value)
 			return i;
@@ -452,7 +587,46 @@ static void Config_ImportVoices(void)
 
 // CFG_ENUM dispatch: each enum entry owns a ladder; picked by the field the
 // entry edits (pointer identity, no string compare).
-static const char *Enum_Label(const ConfigEntry *e)
+#ifdef CTR_AP
+static const int s_itemFeedValues[] = { AP_ITEM_FEED_ALL, AP_ITEM_FEED_IMPORTANT, AP_ITEM_FEED_OFF };
+static const char *const s_itemFeedNames[] = { "ALL", "IMPORTANT", "OFF" };
+
+static int ItemFeed_Index(int value)
+{
+	for (int i = 0; i < 3; ++i)
+		if (s_itemFeedValues[i] == value)
+			return i;
+	return 0;
+}
+#endif
+
+#ifdef CTR_AP
+static int Config_IsSeedRow(const ConfigEntry *e)
+{
+	return e->valuePtr == &g_config.deathLink || e->valuePtr == &g_config.raceTypeSelector
+	       || IsDlSendField(e->valuePtr);
+}
+
+static APDeathLinkState Config_SeedDeathLink(void)
+{
+	return AP_DeathLinkResolve(ctr_cfg.death_link, ctr_cfg.death_link_send, -1, -1, -1, -1);
+}
+
+static const char *Config_SeedValue(const ConfigEntry *e)
+{
+	if (e->valuePtr == &g_config.raceTypeSelector)
+		return s_raceMenuNames[RaceMenu_Index(AP_RaceTypeSelectorSetting())];
+
+	const APDeathLinkState seed = Config_SeedDeathLink();
+	if (e->valuePtr == &g_config.deathLink)
+		return s_dlinkNames[Dlink_Index(seed.recv)];
+	const int trigger = e->valuePtr == &g_config.dlSendFall ? AP_DL_TRIG_FALL
+	                  : e->valuePtr == &g_config.dlSendHit ? AP_DL_TRIG_HIT : AP_DL_TRIG_LOSS;
+	return (seed.send & trigger) ? "ON" : "OFF";
+}
+#endif
+
+static const char *Enum_Label(const ConfigEntry *e, char *buf, size_t bufSize)
 {
 	if (e->valuePtr == &g_config.aiRacers)
 	{
@@ -482,16 +656,37 @@ static const char *Enum_Label(const ConfigEntry *e)
 	if (e->valuePtr == &g_config.pgxp)
 		return s_pgxpNames[Pgxp_Index(*(int *)e->valuePtr)];
 #ifdef CTR_AP
+	if (e->valuePtr == &g_config.itemFeed)
+		return s_itemFeedNames[ItemFeed_Index(*(int *)e->valuePtr)];
+	if (Config_IsSeedRow(e) && *(const int *)e->valuePtr == -1 && ctr_cfg_active())
+	{
+		if (e->valuePtr == &g_config.deathLink && Config_SeedDeathLink().recv == CTR_DL_OFF)
+		{
+			// A local send override can force receiving even in a room with DeathLink off.
+			const int effective = AP_DeathLinkRowValue(-1);
+			if (effective != -1)
+				return s_dlinkNames[Dlink_Index(effective)];
+		}
+		snprintf(buf, bufSize, "SEED: %s", Config_SeedValue(e));
+		return buf;
+	}
 	if (e->valuePtr == &g_config.deathLink)
-		return s_dlinkNames[Dlink_Index(AP_DeathLinkRowValue(*(int *)e->valuePtr))];
+		return s_dlinkNames[Dlink_Index(*(int *)e->valuePtr)];
 	if (IsDlSendField((const int *)e->valuePtr))
 		return s_dlSendNames[DlSend_Index(*(int *)e->valuePtr)];
 	if (e->valuePtr == &g_config.trapDuration)
 		return s_trapDurationNames[TrapDuration_Index(*(int *)e->valuePtr)];
 	if (e->valuePtr == &g_config.raceTypeSelector)
 		return s_raceMenuNames[RaceMenu_Index(*(int *)e->valuePtr)];
+	if (e->valuePtr == &g_config.bossMusic)
+		return s_bossMusicNames[BossMusic_Index(*(int *)e->valuePtr)];
+	if (AP_LooksIsRowValue((const int *)e->valuePtr))
+		return AP_LooksRowLabel((const int *)e->valuePtr);
 #endif
-	return AiDiff_Label(*(int *)e->valuePtr);
+	(void)buf;
+	(void)bufSize;
+	const char *difficulty = AiDiff_Label(*(int *)e->valuePtr);
+	return strcmp(difficulty, "VANILLA") == 0 ? "ORIGINAL" : difficulty;
 }
 
 static void Enum_Step(const ConfigEntry *e, int dir)
@@ -579,6 +774,17 @@ static void Enum_Step(const ConfigEntry *e, int dir)
 		return;
 	}
 #ifdef CTR_AP
+	if (e->valuePtr == &g_config.itemFeed)
+	{
+		const int before = *(int *)e->valuePtr;
+		int index = ItemFeed_Index(*(int *)e->valuePtr) + dir;
+		if (index < 0) index = 0;
+		if (index > 2) index = 2;
+		*(int *)e->valuePtr = s_itemFeedValues[index];
+		if (before != AP_ITEM_FEED_IMPORTANT && s_itemFeedValues[index] == AP_ITEM_FEED_IMPORTANT)
+			AP_FeedDiscardUnimportant();
+		return;
+	}
 	if (e->valuePtr == &g_config.deathLink)
 	{
 		int i = Dlink_Index(*(int *)e->valuePtr) + dir;
@@ -619,8 +825,31 @@ static void Enum_Step(const ConfigEntry *e, int dir)
 		*(int *)e->valuePtr = s_trapDurationValues[i];
 		return;
 	}
+	if (e->valuePtr == &g_config.bossMusic)
+	{
+		int i = BossMusic_Index(*(int *)e->valuePtr) + dir;
+		if (i < 0)
+			i = 0;
+		if (i > BOSSMUSIC_COUNT - 1)
+			i = BOSSMUSIC_COUNT - 1;
+		*(int *)e->valuePtr = s_bossMusicValues[i];
+		return;
+	}
+	// Joe Look: ORIGINAL, then the looks this seed delivered (ap/ap_looks.c).
+	if (AP_LooksIsRowValue((const int *)e->valuePtr))
+	{
+		AP_LooksRowStep((int *)e->valuePtr, dir);
+		return;
+	}
 #endif
-	AiDiff_Step((int *)e->valuePtr, dir);
+	int *difficulty = (int *)e->valuePtr;
+#ifdef CTR_AP
+	int before = *difficulty;
+#endif
+	AiDiff_Step(difficulty, dir);
+#ifdef CTR_AP
+	s_configDifficultyEdited |= *difficulty != before;
+#endif
 }
 
 // Cross/Circle on an enum row: the next value, wrapping from the last back to
@@ -640,12 +869,6 @@ static void Enum_Advance(const ConfigEntry *e)
 // a label of a dozen characters takes about 155 of them. 20 keeps a long value
 // clear of the longest label this menu has.
 #define CFG_STRING_INLINE_MAX 20
-
-static void Config_DrawHelpLines(const char *first, const char *second, uint32_t *ot)
-{
-	DecalFont_DrawLineOT((char *)first, 0x100, 0xB8, FONT_SMALL, JUSTIFY_CENTER | WHITE, ot);
-	DecalFont_DrawLineOT((char *)second, 0x100, 0xC6, FONT_SMALL, JUSTIFY_CENTER | WHITE, ot);
-}
 
 static enum NativeFakeCrashStatus s_fakeCrashStatus;
 static int s_fakeCrashChecked;
@@ -674,31 +897,35 @@ static void Config_DrawFakeCrashHelp(uint32_t *ot)
 
 #ifdef CTR_AP
 // The Item Box Colours row is the player's opt-out of the seed's item box
-// colours. While a loaded seed has them off, it reads "OFF (SEED)" in grey and
-// takes no input: a player can turn colours off, never on. While Spoiler Items
-// (#459) still holds the colours behind AP Box Colours, the row stays editable
-// (#459 ruling, 2026-10-28): it reads "ON (LOCKED)" or "OFF", and an OFF set early
-// keeps the boxes pink after the item arrives.
-static int Config_RowLockedBySeed(const ConfigEntry *e)
+// colours: a seed with them off, or no AP boxes, greys it out; while Spoiler
+// Items still holds the colours it stays editable and reads "ON UNTIL ITEM".
+static int Config_BoxColourState(const ConfigEntry *e)
 {
-	return e->valuePtr == &g_config.itemBoxColours && AP_Boxes_ColourRowState() == AP_BOX_COLOUR_ROW_SEED_OFF;
+	return e->valuePtr == &g_config.itemBoxColours ? AP_Boxes_ColourRowState() : AP_BOX_COLOUR_ROW_PLAYER;
 }
 
-// A Play Solo session has no other players: the DeathLink rows read "OFF (SOLO)" in
+static int Config_BoxColourUnavailable(const ConfigEntry *e)
+{
+	const int state = Config_BoxColourState(e);
+	return state == AP_BOX_COLOUR_ROW_SEED_OFF || state == AP_BOX_COLOUR_ROW_NO_BOXES;
+}
+
+// A Play Solo session has no other players: the DeathLink rows read "OFF IN SOLO" in
 // grey and take no input. Their saved values stay for multiworld rooms.
 static int Config_RowLockedBySolo(const ConfigEntry *e)
 {
 	return (e->valuePtr == &g_config.deathLink || IsDlSendField((const int *)e->valuePtr)) && AP_Solo_SessionOwnsConnection();
 }
 
-static int Config_RowLockedByItem(const ConfigEntry *e)
+static int Config_RowLockedByHub(const ConfigEntry *e)
 {
-	return e->valuePtr == &g_config.itemBoxColours && AP_Boxes_ColourRowState() == AP_BOX_COLOUR_ROW_ITEM_LOCKED;
+	return Config_FromHub() && e->valuePtr == &g_config.boxAuthor;
 }
+#endif
 
-// Two help lines under the page for the selected row, in the footer style the
-// Connection page uses. Only rows that need explaining have one. Each line fits
-// the panel (33 characters at FONT_SMALL).
+// Two help lines under the page for the selected row. Rows with a live state
+// (voices, racers) are written here; every other row reads its text from the
+// shared table (ctr_options_help.h), keyed by the config key.
 static void Config_DrawRowHelp(const ConfigEntry *e, uint32_t *ot)
 {
 	const char *first = 0;
@@ -750,39 +977,6 @@ static void Config_DrawRowHelp(const ConfigEntry *e, uint32_t *ot)
 		first = "Start races with this HUD.";
 		second = "Triangle changes it in a race.";
 	}
-	if (e->valuePtr == &g_config.itemBoxColours)
-	{
-		if (Config_RowLockedByItem(e))
-		{
-			first = "Pink until AP Box Colours.";
-			second = "Set OFF to keep them pink.";
-		}
-		else if (Config_RowLockedBySeed(e))
-		{
-			first = "This seed turned box colours off.";
-			second = "All AP item boxes stay pink.";
-		}
-		else
-		{
-			first = "Purple progression, blue useful,";
-			second = "cyan filler, salmon trap.";
-		}
-	}
-	if (Config_RowLockedBySolo(e))
-	{
-		first = "No other players in solo.";
-		second = "DeathLink stays off.";
-	}
-	if (e->valuePtr == &g_config.raceTypeSelector)
-	{
-		first = "When race pads ask which race.";
-		second = "SEED uses the seed's setting.";
-	}
-	if (e->valuePtr == &g_config.itemFeed)
-	{
-		first = "Items sent and received,";
-		second = "shown at the bottom left.";
-	}
 	if (e->valuePtr == &g_config.driftRing)
 	{
 		first = "Circular drift ring near the kart.";
@@ -803,11 +997,58 @@ static void Config_DrawRowHelp(const ConfigEntry *e, uint32_t *ot)
 		first = "Reward late/perfect drift boosts.";
 		second = "Auto-disabled in Time Trial.";
 	}
-	if (first == 0)
+	if (first != 0)
+	{
+		Config_DrawHelpLines(first, second, ot);
 		return;
-	Config_DrawHelpLines(first, second, ot);
+	}
+
+	const char *key = e->key;
+	const char *status = NULL;
+#ifdef CTR_AP
+	switch (Config_BoxColourState(e))
+	{
+	case AP_BOX_COLOUR_ROW_SEED_OFF:
+		key = "box_seed_off";
+		break;
+	case AP_BOX_COLOUR_ROW_NO_BOXES:
+		key = "box_no_boxes";
+		break;
+	case AP_BOX_COLOUR_ROW_ITEM_LOCKED:
+		key = "box_item_locked";
+		break;
+	}
+	if (AP_LooksIsRowValue((const int *)e->valuePtr) && !AP_LooksRowHasChoice((const int *)e->valuePtr))
+		key = "look_joe_no_choice";
+	if (Config_RowLockedByHub(e))
+		key = "box_author_hub";
+	if (e->valuePtr == &g_config.itemFeed && g_config.itemFeed == AP_ITEM_FEED_OFF)
+		key = "feed_off";
+	if (Config_RowLockedBySolo(e))
+		key = "dl_solo";
+	else if (Config_IsSeedRow(e))
+	{
+		const int followsSeed = *(const int *)e->valuePtr == -1;
+		if (followsSeed && !ctr_cfg_active())
+			key = "seed_prompt";
+		else if (followsSeed && e->valuePtr == &g_config.deathLink && AP_DeathLinkRowValue(-1) != -1 &&
+		         Config_SeedDeathLink().recv == CTR_DL_OFF)
+			status = "dl_forced_receive";
+		else if (IsDlSendField(e->valuePtr))
+		{
+			if (g_config.deathLink == CTR_DL_OFF)
+				status = "dl_send_master_off";
+			else if (followsSeed && g_config.deathLink > CTR_DL_OFF && g_config.deathLink <= CTR_DL_WEAPON_HIT)
+				status = "dl_send_local_mode";
+		}
+	}
+#endif
+	const CtrOptionsHelp *help = CTR_OptionsHelpFor(key);
+	if (help)
+		Config_DrawHelpLines(help->first, status ? CTR_OptionsHelpFor(status)->first : help->second, ot);
 }
 
+#ifdef CTR_AP
 // Room links (issue #334): which program opens ctr-ap:// links from a room
 // page. An action row after the Archipelago page's config rows, where
 // registration exists (Windows only for 0.2.1; never in the box authoring
@@ -821,7 +1062,7 @@ static int Config_LinkRow(int sec, int numRows)
 
 static void Config_DrawLinkRow(int y, int labelX, int valueX, uint32_t *ot)
 {
-	DecalFont_DrawLineOT("Room links", labelX, y, FONT_SMALL, ORANGE, ot);
+	DecalFont_DrawLineOT("Open Room Links", labelX, y, FONT_SMALL, Config_FromHub() ? GRAY : ORANGE, ot);
 	DecalFont_DrawLineOT((char *)AP_LinkRegStatusText(), valueX, y, FONT_SMALL, JUSTIFY_RIGHT | WHITE, ot);
 }
 
@@ -841,27 +1082,28 @@ static int Config_AuthorRow(int sec, int numRows)
 
 static void Config_DrawAuthorRow(int y, int labelX, int valueX, uint32_t *ot)
 {
-	DecalFont_DrawLineOT("Box Author Mode", labelX, y, FONT_SMALL, ORANGE, ot);
+	DecalFont_DrawLineOT("Box Author Mode", labelX, y, FONT_SMALL, Config_FromHub() ? GRAY : ORANGE, ot);
 	DecalFont_DrawLineOT(AP_Author_Enabled() ? "ON" : "OFF", valueX, y, FONT_SMALL, JUSTIFY_RIGHT | WHITE, ot);
 }
 #endif
 
-static void Config_DrawValue(const ConfigEntry *e, const int valueX, int y, uint32_t *ot, char *buf, int editing)
+static void Config_DrawValue(const ConfigEntry *e, const int valueX, int y, uint32_t *ot, char *buf, size_t bufSize, int editing)
 {
 #ifdef CTR_AP
-	if (Config_RowLockedBySeed(e))
+	const int boxState = Config_BoxColourState(e);
+	if (Config_BoxColourUnavailable(e))
 	{
-		DecalFont_DrawLineOT("OFF (SEED)", valueX, y, FONT_SMALL, JUSTIFY_RIGHT | GRAY, ot);
+		DecalFont_DrawLineOT(boxState == AP_BOX_COLOUR_ROW_NO_BOXES ? "NO AP BOXES" : "OFF BY SEED", valueX, y, FONT_SMALL, JUSTIFY_RIGHT | GRAY, ot);
 		return;
 	}
 	if (Config_RowLockedBySolo(e))
 	{
-		DecalFont_DrawLineOT("OFF (SOLO)", valueX, y, FONT_SMALL, JUSTIFY_RIGHT | GRAY, ot);
+		DecalFont_DrawLineOT("OFF IN SOLO", valueX, y, FONT_SMALL, JUSTIFY_RIGHT | GRAY, ot);
 		return;
 	}
-	if (Config_RowLockedByItem(e))
+	if (boxState == AP_BOX_COLOUR_ROW_ITEM_LOCKED)
 	{
-		DecalFont_DrawLineOT(*(bool *)e->valuePtr ? "ON (LOCKED)" : "OFF", valueX, y, FONT_SMALL, JUSTIFY_RIGHT | WHITE, ot);
+		DecalFont_DrawLineOT(*(bool *)e->valuePtr ? "ON UNTIL ITEM" : "OFF", valueX, y, FONT_SMALL, JUSTIFY_RIGHT | WHITE, ot);
 		return;
 	}
 #endif
@@ -885,12 +1127,15 @@ static void Config_DrawValue(const ConfigEntry *e, const int valueX, int y, uint
 		const char *label = *(bool *)e->valuePtr ? "ON" : "OFF";
 		if (e->valuePtr == &g_config.cameraFar) label = g_config.cameraFar ? "FAR" : "NEAR";
 		if (e->valuePtr == &g_config.hudSpeedometer) label = g_config.hudSpeedometer ? "SPEEDOMETER" : "MAP";
+#ifdef CTR_AP
+		if (e->valuePtr == &g_config.deviceAwareLabels) label = *(bool *)e->valuePtr ? "MATCH PAD" : "PLAYSTATION";
+#endif
 		DecalFont_DrawLineOT((char *)label,
 			valueX, y, FONT_SMALL, JUSTIFY_RIGHT | WHITE, ot);
 	}
 	else if (e->type == CFG_ENUM)
 	{
-		DecalFont_DrawLineOT((char *)Enum_Label(e),
+		DecalFont_DrawLineOT((char *)Enum_Label(e, buf, bufSize),
 			valueX, y, FONT_SMALL, JUSTIFY_RIGHT | WHITE, ot);
 	}
 	else if (e->type == CFG_STRING)
@@ -915,7 +1160,10 @@ static void Config_DrawValue(const ConfigEntry *e, const int valueX, int y, uint
 		if (editing && (FPS_HALF(sdata->frameCounter) & 0x10)) // ~2 Hz blink
 			buf[n++] = '_';
 		if (n == 0 && !editing)
-			buf[n++] = '-';
+		{
+			DecalFont_DrawLineOT("SLOT NAME", valueX, y, FONT_SMALL, JUSTIFY_RIGHT | WHITE, ot);
+			return;
+		}
 		buf[n] = '\0';
 
 		DecalFont_DrawLineOT(buf, valueX, y, FONT_SMALL, JUSTIFY_RIGHT | WHITE, ot);
@@ -981,9 +1229,8 @@ static int  s_connPadPrev = 0;   // previous frame's physical-pad mask, for edge
 
 // Render a CFG_STRING value into out: masked (one '*' per char) for the password,
 // plain otherwise, with a blinking trailing cursor while this row is being edited.
-static void Conn_FormatValue(const ConfigEntry *e, int masked, int editing, char *out, int outCap)
+static void Conn_FormatValue(const char *src, int masked, int editing, char *out, int outCap)
 {
-	const char *src = (const char *)e->valuePtr;
 	int n = 0;
 
 	if (src[0] == '\0' && !editing)
@@ -1009,37 +1256,53 @@ static void Conn_FormatValue(const ConfigEntry *e, int masked, int editing, char
 // This mirrors the font's white fill / black outline contrast and stays visible
 // across both the yellow selection bar and the menu background art. Do not use
 // the font's `_` glyph: its baseline is not visible on this small-font row.
-static void Conn_DrawSlotCaseMarks(const char *slot, int valueX, int y, uint32_t *ot)
+static void Conn_DrawSlotCaseMarks(const char *slot, int valueX, int y, int shift, int visibleWidth, uint32_t *ot)
 {
 	struct GameTracker *gGT = sdata->gGT;
 	const int charWidth = data.font_charPixWidth[FONT_SMALL];
+	int marks = 0;
+	for (int i = 0; slot[i]; i++)
+	{
+		if (!CTR_MenuSlotCharNeedsCaseMark((unsigned char)slot[i])) continue;
+		int x = valueX + DecalFont_GetLineWidthStrlen((char *)slot, i, FONT_SMALL) - shift;
+		int left = x < valueX ? valueX : x;
+		int right = x + charWidth - 1 > valueX + visibleWidth ? valueX + visibleWidth : x + charWidth - 1;
+		if (right > left) marks++;
+	}
+	uintptr_t cursor = (uintptr_t)gGT->backBuffer->primMem.cursor;
+	uintptr_t guard = (uintptr_t)gGT->backBuffer->primMem.guardEnd;
+	size_t bytes = (size_t)marks * (sizeof(LINE_F2) + sizeof(POLY_F4));
+	if (cursor > guard || bytes > guard - cursor) return;
 
 	for (int i = 0; slot[i] != '\0'; i++)
 	{
 		if (CTR_MenuSlotCharNeedsCaseMark((unsigned char)slot[i]))
 		{
+			int x = valueX + DecalFont_GetLineWidthStrlen((char *)slot, i, FONT_SMALL) - shift;
+			int left = x < valueX ? valueX : x;
+			int right = x + charWidth - 1 > valueX + visibleWidth ? valueX + visibleWidth : x + charWidth - 1;
+			if (right <= left) continue;
 			LINE_F2 *line = gGT->backBuffer->primMem.cursor;
 			POLY_F4 *stroke = (POLY_F4 *)(line + 1);
-			int x = valueX + DecalFont_GetLineWidthStrlen((char *)slot, i, FONT_SMALL);
 
 			// Link the white center first. OT insertion is LIFO, so the black backing
 			// linked afterward is drawn first and the white line lands on top.
 			CtrGpu_WriteColorCode(&line->r0, *data.ptrColor[WHITE]);
-			line->x0 = x + 1;
+			line->x0 = left;
 			line->y0 = y + 9;
-			line->x1 = x + charWidth - 2;
+			line->x1 = right;
 			line->y1 = y + 9;
 			addLineF2(ot, line);
 
 			CtrGpu_WriteColorCode(&stroke->r0, 0);
 			setPolyF4(stroke);
-			stroke->x0 = x;
+			stroke->x0 = left;
 			stroke->y0 = y + 8;
-			stroke->x1 = x + charWidth - 1;
+			stroke->x1 = right;
 			stroke->y1 = y + 8;
-			stroke->x2 = x;
+			stroke->x2 = left;
 			stroke->y2 = y + 11;
-			stroke->x3 = x + charWidth - 1;
+			stroke->x3 = right;
 			stroke->y3 = y + 11;
 			AddPrim(ot, stroke);
 
@@ -1087,8 +1350,13 @@ static int TextEdit_Update(void)
 		}
 		else // Enter -> persist the edited value
 		{
+#if !defined(CTR_AP_AUTHORING)
+			if (!s_roomEditing)
+#endif
+			{
 			NativeRenderer_CaptureWindowGeometry();
 			NativeConfig_Save();
+			}
 		}
 		NativeText_End();
 		s_connEditing = 0;
@@ -1117,15 +1385,46 @@ static void TextEdit_Begin(const ConfigEntry *e, int row, int rowY)
 // centred rows, broken at spaces (the v0.2.x room refusal needs both). A word too
 // wide for the panel is cut, and text past the last row ends in "...". The second
 // row is the edit hint's while a row is being edited.
-static void Conn_DrawLongStatus(const char *status, int labelY, int valueX, int rowSpacing, uint32_t *ot)
+static const char *Conn_RoomVersionDivider(const char *status)
 {
-	const int rows = s_connEditing ? 1 : 2;
+	if (strncmp(status, "Error: GENERATED WITH ", 22) == 0 || strncmp(status, "Error: ROOM BUILD ", 18) == 0)
+		return strstr(status, ". THIS BUILD ");
+	return NULL;
+}
+
+static void Conn_DrawVersionLine(const char *start, int length, const char *shortLabel, int y, uint32_t *ot)
+{
+	char line[128], shorter[64];
+	char *text = line;
+	snprintf(line, sizeof line, "%.*s", length, start);
+	if (DecalFont_GetLineWidth(line, FONT_SMALL) > CONN_STATUS_LINE_WIDTH)
+	{
+		char *version = strrchr(line, ' ');
+		if (version)
+		{
+			snprintf(shorter, sizeof shorter, "%s%s", shortLabel, version + 1);
+			text = DecalFont_GetLineWidth(shorter, FONT_SMALL) <= CONN_STATUS_LINE_WIDTH ? shorter : version + 1;
+		}
+	}
+	DecalFont_DrawLineOT(text, 0x100, y, FONT_SMALL, JUSTIFY_CENTER | WHITE, ot);
+}
+
+static void Conn_DrawLongStatus(const char *status, int labelY, int valueX, int rowSpacing, int rows,
+	const char *versionDivider, uint32_t *ot)
+{
 	int row;
 
 	if (strncmp(status, "Error: ", 7) == 0)
 	{
 		DecalFont_DrawLineOT((char *)"Error:", valueX, labelY, FONT_SMALL, WHITE, ot);
 		status += 7;
+	}
+	if (versionDivider)
+	{
+		const char *reader = versionDivider + 2;
+		Conn_DrawVersionLine(status, (int)(versionDivider - status + 1), "ROOM ", labelY + rowSpacing, ot);
+		Conn_DrawVersionLine(reader, (int)strlen(reader), "CLIENT ", labelY + 2 * rowSpacing, ot);
+		return;
 	}
 	for (row = 0; row < rows && *status != '\0'; row++)
 	{
@@ -1168,6 +1467,7 @@ static void TextEdit_DrawHint(int y, uint32_t *ot)
 #if !defined(CTR_AP_AUTHORING)
 #include "MM_Solo.c" // #89 Play Solo pages, opened from the Connection page
 #define CONN_SOLO_ROWS 1
+#include "MM_SaveRoomSettings.c"
 
 // Play Solo opened from the title screen's PLAY SOLO row (decision 30): the
 // options menu opens on the Connection page with Play Solo already open, and
@@ -1177,6 +1477,7 @@ static int s_soloFromTitle;
 void MM_Solo_OpenFromTitle(void)
 {
 	int sec;
+	MM_ConfigOpen(&D230.menuMainMenu);
 	if (s_numSections == 0)
 		BuildSectionMap();
 	for (sec = 0; sec < s_numSections; sec++)
@@ -1196,11 +1497,7 @@ static void MM_Solo_ReturnToTitle(struct RectMenu *menu)
 	s_soloFromTitle = 0;
 	menu->rowSelected = 0;
 	s_currentSection = -1;
-	NativeRenderer_CaptureWindowGeometry();
-	NativeConfig_Save();
-	NativeControls_Save();
-	AP_AiDifficultyCommit();
-	sdata->ptrDesiredMenu = &D230.menuMainMenu;
+	Config_Close();
 }
 #else
 #define CONN_SOLO_ROWS 0
@@ -1209,16 +1506,19 @@ static int MM_Solo_ConsumesBack(void) { return 0; }
 
 static void MM_ConfigProc_Connection(struct RectMenu *menu, uint32_t *ot, struct GamepadBuffer *pad)
 {
-	char buf[160];
-	const int sec = s_currentSection;
-	const int numStrings = s_sectionCount[sec]; // uri / slot / password
-	const int numRows = numStrings + 1 + CONN_SOLO_ROWS; // + Connect (+ Play Solo)
-
 	int soloClosed = 0;
 #if !defined(CTR_AP_AUTHORING)
 	// Play Solo owns the whole page while one of its pages is open.
 	{
 		const int solo = MM_Solo_Frame(ot, pad);
+		const int requestedRow = AP_SaveRoom_TakePlayRequest();
+		if (requestedRow >= 0)
+		{
+			s_soloFromTitle = 0;
+			s_roomReturn = NULL;
+			SelectProfile_OpenBound(requestedRow);
+			return;
+		}
 		if (solo == 1)
 			return;
 		soloClosed = (solo == 2);
@@ -1230,11 +1530,20 @@ static void MM_ConfigProc_Connection(struct RectMenu *menu, uint32_t *ot, struct
 			return;
 		}
 	}
-#endif
+	if (!Config_FromHub()) AP_LinkRegNoticeFrame();
+	SaveRoom_Frame(menu, ot, pad, soloClosed);
+#else
+	char buf[160];
+	const int sec = s_currentSection;
+	const int numStrings = s_sectionCount[sec];
+	const int numRows = numStrings + 1;
+	const char *helpKey = NULL;
+	const int canConnect = !Config_FromHub() && g_config.uri[0] && g_config.slot[0];
 
 	// The Room links row lives on Options > Archipelago; this page only keeps
 	// the one-time notice for when another program owns room links (#334).
-	AP_LinkRegNoticeFrame();
+	if (!Config_FromHub())
+		AP_LinkRegNoticeFrame();
 
 	const int justResolved = TextEdit_Update();
 
@@ -1242,6 +1551,8 @@ static void MM_ConfigProc_Connection(struct RectMenu *menu, uint32_t *ot, struct
 	// suppressed: text mode owns input.
 	if (!s_connEditing && !justResolved && !soloClosed)
 	{
+		if (pad->buttonsTapped & (BTN_UP | BTN_DOWN))
+			DecalFont_ResetLineBox(TEXT_SLOT_CONNECTION);
 		if ((pad->buttonsTapped & BTN_UP) != 0)
 		{
 			menu->rowSelected = (menu->rowSelected > 0) ? menu->rowSelected - 1 : numRows - 1;
@@ -1252,7 +1563,7 @@ static void MM_ConfigProc_Connection(struct RectMenu *menu, uint32_t *ot, struct
 			menu->rowSelected = (menu->rowSelected < numRows - 1) ? menu->rowSelected + 1 : 0;
 			OtherFX_Play(0, 1);
 		}
-		if ((pad->buttonsTapped & (BTN_CROSS | BTN_CIRCLE)) != 0)
+		if (!Config_FromHub() && (pad->buttonsTapped & (BTN_CROSS | BTN_CIRCLE)) != 0)
 		{
 			OtherFX_Play(1, 1);
 			if (menu->rowSelected < numStrings)
@@ -1264,7 +1575,8 @@ static void MM_ConfigProc_Connection(struct RectMenu *menu, uint32_t *ot, struct
 			{
 				// Connect action: re-dial with the saved connection settings.
 				// A running solo session ends first (AP_Net_Reconnect).
-				AP_Net_Reconnect(g_config.uri, g_config.slot, g_config.password);
+				if (canConnect)
+					AP_Net_Reconnect(g_config.uri, g_config.slot, g_config.password);
 			}
 #if !defined(CTR_AP_AUTHORING)
 			else
@@ -1291,14 +1603,32 @@ static void MM_ConfigProc_Connection(struct RectMenu *menu, uint32_t *ot, struct
 		int masked = (strcmp(e->key, "password") == 0);
 		int editing = (s_connEditing && s_connEditRow == j);
 
-		DecalFont_DrawLineOT((char *)e->label, labelX, y, FONT_SMALL, ORANGE, ot);
-		Conn_FormatValue(e, masked, editing, buf, sizeof buf);
-		DecalFont_DrawLineOT(buf, valueX, y, FONT_SMALL, WHITE, ot);
-		if (strcmp(e->key, "slot") == 0)
-			Conn_DrawSlotCaseMarks((const char *)e->valuePtr, valueX, y, ot);
+		DecalFont_DrawLineOT((char *)e->label, labelX, y, FONT_SMALL, Config_FromHub() ? GRAY : ORANGE, ot);
+		const int isSlot = e->valuePtr == g_config.slot;
+		const char *source = (const char *)e->valuePtr;
+		Conn_FormatValue(source, masked, editing, buf, sizeof buf);
+		const int width = CONN_ROW_X + CONN_ROW_W - valueX - 8;
+		const int selected = j == menu->rowSelected;
+		int start = 0;
+		/* While typing, keep the cursor visible at the end. */
+		while (editing && buf[start] && DecalFont_GetLineWidthStrlen(buf + start, -1, FONT_SMALL) > width)
+			start++;
+		void *valueBegin = sdata->gGT->backBuffer->primMem.cursor;
+		DecalFont_DrawLineBox(buf + start, valueX, y, width, FONT_SMALL, WHITE,
+		    selected && !editing ? TEXT_MARQUEE : TEXT_ELLIPSIS, TEXT_SLOT_CONNECTION, ot);
+		if (isSlot && sdata->gGT->backBuffer->primMem.cursor != valueBegin)
+		{
+			int shift = selected && !editing ? DecalFont_LineBoxOffset(buf, width, FONT_SMALL, TEXT_SLOT_CONNECTION) : 0;
+			int markWidth = width;
+			if (!selected && DecalFont_GetLineWidth(buf, FONT_SMALL) > width)
+				markWidth = DecalFont_GetLineWidthStrlen(buf,
+				    DecalFont_LineBoxPrefixLen(buf, width, FONT_SMALL), FONT_SMALL);
+			Conn_DrawSlotCaseMarks(source + start, valueX, y, shift, markWidth, ot);
+		}
 
 		if (j == menu->rowSelected)
 		{
+			helpKey = e->key;
 			RECT sel = {CONN_ROW_X, y - 2, CONN_ROW_W, CONN_ROW_H};
 			CTR_Box_DrawClearBox(&sel, &sdata->menuRowHighlight_Normal, TRANS_50_DECAL, ot, &GAME_TRACKER->backBuffer->primMem);
 		}
@@ -1307,9 +1637,10 @@ static void MM_ConfigProc_Connection(struct RectMenu *menu, uint32_t *ot, struct
 	// Connect action row.
 	{
 		int y = startY + numStrings * rowSpacing;
-		DecalFont_DrawLineOT("Connect", labelX, y, FONT_SMALL, ORANGE, ot);
+		DecalFont_DrawLineOT("Connect", labelX, y, FONT_SMALL, canConnect ? ORANGE : GRAY, ot);
 		if (menu->rowSelected == numStrings)
 		{
+			helpKey = canConnect ? "connect" : "connect_missing_settings";
 			RECT sel = {0x30, y - 2, 0x1B0, 0x0C};
 			CTR_Box_DrawClearBox(&sel, &sdata->menuRowHighlight_Normal, TRANS_50_DECAL, ot, &GAME_TRACKER->backBuffer->primMem);
 		}
@@ -1319,10 +1650,11 @@ static void MM_ConfigProc_Connection(struct RectMenu *menu, uint32_t *ot, struct
 	// Play Solo row (#89), in the spare line between Connect and Status.
 	{
 		int y = startY + (numStrings + 1) * rowSpacing;
-		DecalFont_DrawLineOT(AP_Solo_SessionState() == AP_SOLO_SESSION_LIVE ? "Play Solo (connected)" : "Play Solo",
-			labelX, y, FONT_SMALL, ORANGE, ot);
+		DecalFont_DrawLineOT(AP_Solo_SessionState() == AP_SOLO_SESSION_LIVE ? "Play Solo - Connected" : "Play Solo",
+			labelX, y, FONT_SMALL, Config_FromHub() ? GRAY : ORANGE, ot);
 		if (menu->rowSelected == numStrings + 1)
 		{
+			helpKey = "play_solo";
 			RECT sel = {0x30, y - 2, 0x1B0, 0x0C};
 			CTR_Box_DrawClearBox(&sel, &sdata->menuRowHighlight_Normal, TRANS_50_DECAL, ot, &GAME_TRACKER->backBuffer->primMem);
 		}
@@ -1333,14 +1665,45 @@ static void MM_ConfigProc_Connection(struct RectMenu *menu, uint32_t *ot, struct
 	// beside the label; anything longer than fits there (the unreachable-host
 	// line, a wordy slot refusal) is centred on the next line instead, where the
 	// full panel width is available, rather than running off the right edge.
+	const char *status = AP_Net_StatusLine();
+	const char *versionDivider = Conn_RoomVersionDivider(status);
+	const int editWithRoomVersions = s_connEditing && versionDivider != NULL;
 	{
 		int y = startY + (numStrings + 2) * rowSpacing;
-		const char *status = AP_Net_StatusLine();
 		DecalFont_DrawLineOT("Status", labelX, y, FONT_SMALL, ORANGE, ot);
 		if ((int)strlen(status) > CONN_STATUS_INLINE_MAX)
-			Conn_DrawLongStatus(status, y, valueX, rowSpacing, ot);
+			Conn_DrawLongStatus(status, y, valueX, rowSpacing, s_connEditing && !editWithRoomVersions ? 1 : 2,
+				versionDivider, ot);
 		else
 			DecalFont_DrawLineOT((char *)status, valueX, y, FONT_SMALL, WHITE, ot);
+	}
+
+	// A room launched from a link or ap-config.txt can be connected without
+	// saved settings. Keep the editable fields honest and show the live room
+	// separately. The two lines are above the edit hints and version notice.
+	if (!s_connEditing && (!g_config.uri[0] || !g_config.slot[0]) &&
+	    ap_net_is_connected() && (int)strlen(status) <= CONN_STATUS_INLINE_MAX)
+	{
+		const int liveValueX = 0xD8;
+		const int liveWidth = CONN_ROW_X + CONN_ROW_W - liveValueX - 8;
+		int y = startY + (numStrings + 3) * rowSpacing;
+		if (ap_net_room_endpoint(buf, sizeof buf))
+		{
+			DecalFont_DrawLineOT("Live Server", labelX, y, FONT_SMALL, ORANGE, ot);
+			DecalFont_DrawLineBox(buf, liveValueX, y, liveWidth, FONT_SMALL, WHITE,
+			                     TEXT_ELLIPSIS, TEXT_SLOT_CONNECTION, ot);
+		}
+		y += rowSpacing;
+		if (ap_net_slot_name(buf, sizeof buf))
+		{
+			DecalFont_DrawLineOT("Live Slot", labelX, y, FONT_SMALL, ORANGE, ot);
+			DecalFont_DrawLineBox(buf, liveValueX, y, liveWidth, FONT_SMALL, WHITE,
+			                     TEXT_ELLIPSIS, TEXT_SLOT_CONNECTION, ot);
+			const int visible = DecalFont_GetLineWidth(buf, FONT_SMALL) <= liveWidth ? liveWidth
+			                    : DecalFont_GetLineWidthStrlen(buf,
+			                        DecalFont_LineBoxPrefixLen(buf, liveWidth, FONT_SMALL), FONT_SMALL);
+			Conn_DrawSlotCaseMarks(buf, liveValueX, y, 0, visible, ot);
+		}
 	}
 
 	// Pair-version update notice (issue #150) -- the persistent surface, below the
@@ -1348,12 +1711,13 @@ static void MM_ConfigProc_Connection(struct RectMenu *menu, uint32_t *ot, struct
 	// line (row 6) and of the edit hint below (row 7), and the last line lands on
 	// 0xC8, still inside the panel. Self-gates: nothing is drawn and no space is
 	// taken unless the connected seed was built by a newer pair.
-	AP_DrawConnUpdateNotice(ot, 0x100, startY + (numStrings + 5) * rowSpacing, rowSpacing);
+	if (Config_FromHub())
+		Config_DrawHelp("connection_hub", ot);
+	else if (!editWithRoomVersions)
+		AP_DrawConnUpdateNotice(ot, 0x100, startY + (numStrings + 5) * rowSpacing, rowSpacing);
 
-	// Use the same bottom footer position as the Options version to explain the
-	// case markers at their point of use. A newer-version notice owns this area
-	// when armed and takes priority over the static hint.
-	if (!AP_ConnUpdateNoticeActive())
+	// Notices take priority over help when they share the page footer.
+	if (!Config_FromHub() && !AP_ConnUpdateNoticeActive() && !editWithRoomVersions)
 	{
 		const char *noticeFirst;
 		const char *noticeSecond;
@@ -1369,16 +1733,16 @@ static void MM_ConfigProc_Connection(struct RectMenu *menu, uint32_t *ot, struct
 			DecalFont_DrawLineOT((char *)noticeSecond, 0x100, startY + (numStrings + 6) * rowSpacing,
 				FONT_SMALL, JUSTIFY_CENTER | ORANGE, ot);
 		}
-		else
-			DecalFont_DrawLineOT((char *)CTR_MenuSlotCaseHint(),
-				0x100, 0xC0, FONT_SMALL, JUSTIFY_CENTER | WHITE, ot);
+		else if (!s_connEditing && helpKey)
+			Config_DrawHelp(helpKey, ot);
 	}
 
 	// Drawn as a footer rather than on the row itself: the text value is
 	// left-justified and grows rightward as it is typed, so there is no space
 	// left on the row to put it.
 	if (s_connEditing)
-		TextEdit_DrawHint(startY + (numStrings + 4) * rowSpacing, ot);
+		TextEdit_DrawHint(startY + (numStrings + (editWithRoomVersions ? 5 : 4)) * rowSpacing, ot);
+#endif
 }
 
 #if !defined(CTR_AP_AUTHORING)
@@ -1615,22 +1979,31 @@ static void MM_MenuProc_Config(struct RectMenu *menu)
 		{
 			Config_ImportVoices();
 			s_fakeCrashChecked = 0;
+#if defined(CTR_AP) && !defined(CTR_AP_AUTHORING)
+			if (s_roomReturn)
+			{
+				if (s_roomDraftOnly)
+				{
+					SaveRoom_FinishDraft(NULL);
+					return;
+				}
+				sdata->ptrDesiredMenu = s_roomReturn;
+				s_roomReturn = NULL;
+				RECTMENU_ClearInput();
+				return;
+			}
+			s_settingsRoomRow = -1;
+#endif
 			if (inControls)
 				NativeControls_Save();
 			menu->rowSelected = s_currentSection;
 			s_currentSection = -1;
+			return;
 		}
 		else
 		{
-			NativeRenderer_CaptureWindowGeometry();
-			NativeConfig_Save();
-			NativeControls_Save();
-#ifdef CTR_AP
-			// Persist the AI-difficulty value to the per-slot data-storage override
-			// (no-op if not connected), alongside the config.ini write above.
-			AP_AiDifficultyCommit();
-#endif
-			sdata->ptrDesiredMenu = &D230.menuMainMenu;
+			Config_Close();
+			return;
 		}
 	}
 
@@ -1673,7 +2046,8 @@ static void MM_MenuProc_Config(struct RectMenu *menu)
 		const int textBusy = TextEdit_Update() || s_connEditing;
 		const int linkRow = Config_LinkRow(sec, numRows);
 		const int authorRow = Config_AuthorRow(sec, numRows);
-		if (linkRow >= 0)
+		const int hintsRow = Config_FromHub() && strcmp(s_sectionName[sec], "Gameplay") == 0 ? numRows : -1;
+		if (linkRow >= 0 && !Config_FromHub())
 			AP_LinkRegPageFrame();
 #else
 #ifdef CTR_CUSTOM_PACKAGES
@@ -1689,8 +2063,9 @@ static void MM_MenuProc_Config(struct RectMenu *menu)
 		const int textBusy = 0;
 		const int linkRow = -1;
 		const int authorRow = -1;
+		const int hintsRow = -1;
 #endif
-		const int pageRows = numRows + (linkRow >= 0 ? 1 : 0) + (authorRow >= 0 ? 1 : 0);
+		const int pageRows = numRows + (linkRow >= 0) + (authorRow >= 0) + (hintsRow >= 0);
 
 		if (!textBusy)
 		{
@@ -1716,7 +2091,7 @@ static void MM_MenuProc_Config(struct RectMenu *menu)
 			AP_Author_MenuLeave();
 		// One action per frame on the row: Cross (below) wins over Left/Right,
 		// so a single frame can never be the refusal and the second press.
-		if (menu->rowSelected == authorRow && (pad->buttonsTapped & (BTN_CROSS | BTN_CIRCLE)) == 0)
+		if (!Config_FromHub() && menu->rowSelected == authorRow && (pad->buttonsTapped & (BTN_CROSS | BTN_CIRCLE)) == 0)
 		{
 			if ((pad->buttonsTapped & BTN_LEFT) != 0)
 			{
@@ -1738,15 +2113,26 @@ static void MM_MenuProc_Config(struct RectMenu *menu)
 			OtherFX_Play(1, 1);
 			const ConfigEntry *e = selEntry;
 #ifdef CTR_AP
+			if (menu->rowSelected == hintsRow)
+			{
+				Config_OpenChild(&D232.menuHintMenu);
+				return;
+			}
 #ifdef AP_AUTHOR_SESSION_SWITCH
 			if (e == NULL && menu->rowSelected == authorRow)
-				AP_Author_MenuPress(!AP_Author_Enabled());
+			{
+				if (!Config_FromHub())
+					AP_Author_MenuPress(!AP_Author_Enabled());
+			}
 			else
 #endif
 			if (e == NULL)
-				AP_LinkRegAction(); // Room links: use this client for ctr-ap:// links, or stop
-			else if (Config_RowLockedBySeed(e))
-				; // the seed has item box colours off: nothing to toggle
+			{
+				if (!Config_FromHub())
+					AP_LinkRegAction();
+			}
+			else if (Config_BoxColourUnavailable(e) || Config_RowLockedByHub(e))
+				; // this room cannot use the row
 			else if (Config_RowLockedBySolo(e))
 				; // no DeathLink in a solo session: nothing to toggle
 			else
@@ -1760,7 +2146,7 @@ static void MM_MenuProc_Config(struct RectMenu *menu)
 #ifdef CTR_AP
 			else if (e->type == CFG_STRING)
 				TextEdit_Begin(e, menu->rowSelected,
-					CONN_ROW_START_Y + (menu->rowSelected - s_configTop) * CONN_ROW_SPACING - 2);
+					CTR_MenuOptionRowY(pageRows, menu->rowSelected - s_configTop) - 2);
 #endif
 		}
 
@@ -1769,7 +2155,7 @@ static void MM_MenuProc_Config(struct RectMenu *menu)
 		{
 			const ConfigEntry *e = selEntry;
 #ifdef CTR_AP
-			if (e != NULL && e->type == CFG_BOOL && !Config_RowLockedBySeed(e))
+			if (e != NULL && e->type == CFG_BOOL && !Config_BoxColourUnavailable(e) && !Config_RowLockedByHub(e))
 #else
 			if (e != NULL && e->type == CFG_BOOL)
 #endif
@@ -1829,12 +2215,12 @@ static void MM_MenuProc_Config(struct RectMenu *menu)
 		DecalFont_DrawLineOT((char *)s_sectionName[sec],
 			0x100, 0x18, FONT_BIG, JUSTIFY_CENTER | ORANGE, ot);
 
-		int labelX = 0x38;
-		int valueX = 0x1DC;
-		int startY = 0x3C;
-		int rowSpacing = 0x0E;
+		const int labelX = CTR_MENU_OPTION_LABEL_X;
+		const int valueX = CTR_MENU_OPTION_VALUE_X;
+		const int startY = CTR_MenuOptionRowY(pageRows, 0);
+		const int rowSpacing = CTR_MenuOptionRowSpacing(pageRows);
 
-		Config_DrawScrollIndicator(s_configTop, pageRows, ot);
+		Config_DrawScrollBar(s_configTop, pageRows, ot);
 
 		for (int j = s_configTop; j < numRows && j < s_configTop + CONFIG_PAGE_WINDOW; j++)
 		{
@@ -1847,30 +2233,32 @@ static void MM_MenuProc_Config(struct RectMenu *menu)
 #endif
 
 #ifdef CTR_AP
-			DecalFont_DrawLineOT((char *)e->label, labelX, y, FONT_SMALL, Config_RowLockedBySolo(e) ? GRAY : ORANGE, ot);
+			const int locked = Config_RowLockedBySolo(e) || Config_RowLockedByHub(e) || Config_BoxColourUnavailable(e);
+			DecalFont_DrawLineOT((char *)e->label, labelX, y, FONT_SMALL, locked ? GRAY : ORANGE, ot);
 #else
 			DecalFont_DrawLineOT((char *)e->label, labelX, y, FONT_SMALL, ORANGE, ot);
 #endif
-			Config_DrawValue(e, valueX, y, ot, buf, editing);
+			Config_DrawValue(e, valueX, y, ot, buf, sizeof buf, editing);
 
 			if (j == menu->rowSelected)
-			{
-				RECT sel = {0x30, y - 2, 0x1B0, 0x0C};
-				CTR_Box_DrawClearBox(&sel, &sdata->menuRowHighlight_Normal, TRANS_50_DECAL, ot, &GAME_TRACKER->backBuffer->primMem);
-			}
+				Config_DrawOptionHighlight(ot, y);
 		}
 		if (onFakeCrash)
 			Config_DrawFakeCrashHelp(ot);
 #ifdef CTR_AP
+		if (hintsRow >= 0 && hintsRow >= s_configTop && hintsRow < s_configTop + CONFIG_PAGE_WINDOW)
+		{
+			int y = startY + (hintsRow - s_configTop) * rowSpacing;
+			DecalFont_DrawLineOT("Replay Aku Aku Hints", labelX, y, FONT_SMALL, ORANGE, ot);
+			if (menu->rowSelected == hintsRow)
+				Config_DrawOptionHighlight(ot, y);
+		}
 		if (linkRow >= 0 && linkRow >= s_configTop && linkRow < s_configTop + CONFIG_PAGE_WINDOW)
 		{
 			int y = startY + (linkRow - s_configTop) * rowSpacing;
 			Config_DrawLinkRow(y, labelX, valueX, ot);
 			if (menu->rowSelected == linkRow)
-			{
-				RECT sel = {0x30, y - 2, 0x1B0, 0x0C};
-				CTR_Box_DrawClearBox(&sel, &sdata->menuRowHighlight_Normal, TRANS_50_DECAL, ot, &GAME_TRACKER->backBuffer->primMem);
-			}
+				Config_DrawOptionHighlight(ot, y);
 		}
 
 		if (authorRow >= 0 && authorRow >= s_configTop && authorRow < s_configTop + CONFIG_PAGE_WINDOW)
@@ -1878,10 +2266,7 @@ static void MM_MenuProc_Config(struct RectMenu *menu)
 			int y = startY + (authorRow - s_configTop) * rowSpacing;
 			Config_DrawAuthorRow(y, labelX, valueX, ot);
 			if (menu->rowSelected == authorRow)
-			{
-				RECT sel = {0x30, y - 2, 0x1B0, 0x0C};
-				CTR_Box_DrawClearBox(&sel, &sdata->menuRowHighlight_Normal, TRANS_50_DECAL, ot, &GAME_TRACKER->backBuffer->primMem);
-			}
+				Config_DrawOptionHighlight(ot, y);
 		}
 
 		if (s_connEditing)
@@ -1889,15 +2274,33 @@ static void MM_MenuProc_Config(struct RectMenu *menu)
 #ifdef AP_AUTHOR_SESSION_SWITCH
 		else if (menu->rowSelected == authorRow)
 		{
-			const char *first, *second;
-			AP_Author_MenuHelp(&first, &second);
-			Config_DrawHelpLines(first, second, ot);
+			if (Config_FromHub())
+				Config_DrawHelp("box_author_hub", ot);
+			else
+			{
+				const char *first, *second;
+				AP_Author_MenuHelp(&first, &second);
+				Config_DrawHelpLines(first, second, ot);
+			}
 		}
 #endif
 		else if (menu->rowSelected == linkRow)
-			Config_DrawHelpLines("Which program opens room links.", AP_LinkRegActionHint(), ot);
+		{
+			if (Config_FromHub())
+				Config_DrawHelp("room_links_hub", ot);
+			else
+				Config_DrawHelpLines(CTR_OptionsHelpFor("room_links")->first, AP_LinkRegActionHint(), ot);
+		}
+		else if (menu->rowSelected == hintsRow)
+			Config_DrawHelp("replay_hints", ot);
 		else if (!onFakeCrash && numRows > 0 && menu->rowSelected < numRows)
 			Config_DrawRowHelp(Section_Entry(sec, menu->rowSelected), ot);
+		if (strcmp(s_sectionName[sec], "DeathLink and Traps") == 0)
+		{
+			const CtrOptionsHelp *help = CTR_OptionsHelpFor("deathlink_page");
+			DecalFont_DrawLineOT((char *)help->first, 0x100, 0x92, FONT_SMALL, JUSTIFY_CENTER | WHITE, ot);
+			DecalFont_DrawLineOT((char *)help->second, 0x100, 0xA0, FONT_SMALL, JUSTIFY_CENTER | WHITE, ot);
+		}
 		} // end generic (non-Connection) section
 #elif defined(CTR_CUSTOM_PACKAGES)
 		} // end generic (non-Custom Content) section
@@ -1917,9 +2320,15 @@ static void MM_MenuProc_Config(struct RectMenu *menu)
 			OtherFX_Play(0, 1);
 		}
 
-		if ((pad->buttonsTapped & (BTN_CROSS | BTN_CIRCLE)) != 0)
+		if (!Config_HubSectionLocked(menu->rowSelected) && (pad->buttonsTapped & (BTN_CROSS | BTN_CIRCLE)) != 0)
 		{
 			OtherFX_Play(1, 1);
+			if (strcmp(s_sectionName[menu->rowSelected], CTR_MENU_PAGE_SOUND) == 0)
+			{
+				data.menuRacingWheelConfig.rowSelected = 8;
+				Config_OpenChild(&data.menuRacingWheelConfig);
+				return;
+			}
 			s_currentSection = menu->rowSelected;
 			menu->rowSelected = 0;
 #ifdef AP_AUTHOR_SESSION_SWITCH
@@ -1937,24 +2346,23 @@ static void MM_MenuProc_Config(struct RectMenu *menu)
 		for (int i = 0; i < s_numSections; i++)
 		{
 			int y = startY + i * spacing;
-			int color = ORANGE;
+			int color = Config_HubSectionLocked(i) ? GRAY : ORANGE;
 #if defined(CTR_AP) && defined(CTR_CUSTOM_TRACKS)
-			if (i == s_customContentSection && AP_CustomContentRequired())
+			if (color != GRAY && i == s_customContentSection && AP_CustomContentRequired())
 				color = RED;
 #endif
 			DecalFont_DrawLineOT((char *)s_sectionName[i], labelX, y, FONT_SMALL, color, ot);
 			if (i == menu->rowSelected)
-			{
-				RECT sel = {0x30, y - 2, 0x1B0, 0x0C};
-				CTR_Box_DrawClearBox(&sel, &sdata->menuRowHighlight_Normal, TRANS_50_DECAL, ot, &GAME_TRACKER->backBuffer->primMem);
-			}
+				Config_DrawOptionHighlight(ot, y);
 		}
 
 #ifdef CTR_AP
 		// Keep the tester-visible pair identity available in-game, without using a
 		// main-menu row or colliding with the denser section submenus.
-		DecalFont_DrawLineOT("CTR Decrypted " CTR_AP_VERSION,
-			0x100, 0xC0, FONT_SMALL, JUSTIFY_CENTER | WHITE, ot);
+		if (Config_HubSectionLocked(menu->rowSelected))
+			Config_DrawHelpLines("Return to the main menu", "to manage custom tracks.", ot);
+		else
+			DecalFont_DrawLineOT("CTR Decrypted " CTR_AP_VERSION, 0x100, 0xC0, FONT_SMALL, JUSTIFY_CENTER | WHITE, ot);
 #endif
 	}
 
