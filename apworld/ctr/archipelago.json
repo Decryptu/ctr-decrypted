@@ -7,6 +7,5 @@
     "authors": ["Dowlle", "Decrypt"],
     "repo_url": "https://github.com/Decryptu/ctr-decrypted",
     "license": "MIT",
-    "flags": ["supports_deathlink"],
-    "ai_disclosure": "copilot"
+    "flags": ["supports_deathlink"]
 }

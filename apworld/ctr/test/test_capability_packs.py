@@ -585,7 +585,7 @@ class TestStartBootstrap(unittest.TestCase):
             self.assertEqual(sphere0_guard._next_openers(None, FakeState(), 2, pool), ["Red CTR Token"] * 2)
 
     def test_openers_must_fit_in_the_open_checks(self):
-        """Codex review round 1: with two open checks, three copies of A open
+        """With two open checks, three copies of A open
         checks but do not fit; the pair B + C does and must be chosen."""
         from unittest import mock
         from .. import sphere0_guard

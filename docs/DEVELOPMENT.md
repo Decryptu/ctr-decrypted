@@ -116,7 +116,7 @@ python -m http.server -d <tmp>/site
 ```
 
 ## Conventions
-- Commit messages are plain and descriptive. No co-author trailers for tools, and no mention of the tools used, in commits, code or docs. Local tool files (`CLAUDE.md`, `AGENTS.md`, `.claude/`) are in `.git/info/exclude` and never committed.
+- Commit messages are plain and descriptive. No co-author trailers for tools, and no mention of the tools used, in commits, code or docs. Local editor and tool files listed in `.git/info/exclude` are never committed.
 - Credit ported work: `cherry-pick -x` keeps the original commit reference, and README's Credits names each source project. New third-party code gets an entry in `THIRD_PARTY_NOTICES.md`.
 - The world in `apworld/ctr` and the client change together: a slot data or item/location change lands in one commit with the client code that reads it, and stays compatible with the shipped `ctr.apworld`. Releases ship the `ctr.apworld` packed from `apworld/ctr` on the release commit (`release-prepare.yml`, [RELEASING.md](../RELEASING.md)).
 - Our world's `starting_roster` (default `vanilla_eight`) gives the slot the eight retail Adventure racers as starts, so the Adventure garage runs the retail character select (`AP_CharSwap_GarageRacer` allows it when every retail starter is unlocked) and only the other eight racers are items. The test package pins `starting_character_only` as its default because the upstream suite counts 15 unlock items; `test_starting_roster.py` covers the eight-racer roster.
