@@ -6,8 +6,7 @@ Open work only: what is in progress, what is planned, what may come, and what is
 - What the upstream trackers say: [docs/UPSTREAM-ISSUES.md](docs/UPSTREAM-ISSUES.md).
 
 ## In progress
-- Check dowlle's open issues against our build now that the 0.3.0-beta2 client is merged, and update [docs/UPSTREAM-ISSUES.md](docs/UPSTREAM-ISSUES.md): #704 Pinstripe star icon, #677 credits crash, #499 second key requirement, #707 lost checks after a disconnect (likely fixed by their reconnect resend).
-  Not imported until they merge upstream: dowlle's open PRs (recorded AI lap uploads, 2P Adventure co-op, Wumpa World in Arcade, copied box spot files).
+- Not imported until they merge upstream: dowlle's open PRs (recorded AI lap uploads, 2P Adventure co-op, Wumpa World in Arcade, copied box spot files).
 - Converted-track frame budget ([TRACK-CONVERTER.md](docs/TRACK-CONVERTER.md#checks)): reduce CPU terrain-rendering time in dense and open scenes. The target is 60 FPS at 1080p with eight karts, far camera and increased draw distance. Mario Raceway, Rainbow Road, Kalimari Desert and Royal Raceway are the priority cases.
 - macOS on Apple Silicon ([docs/MACOS.md](docs/MACOS.md)): built, packaged as an app, assembled into releases and updated like the other targets. Not yet checked: the in-game update on a Mac, which needs two releases that carry macOS; check it on the first update after the first release with macOS. Until that release, the Windows exe runs under CrossOver/Wine with GL 3.x (ctr-native #20, #33).
 - Follow-ups from the 0.3.0-beta2 client merge:

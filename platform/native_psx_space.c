@@ -12,11 +12,24 @@ _Static_assert(CTR_PSX_SPACE_BYTES < 0x7fffffffu, "PSX addresses must stay below
 _Alignas(4096) u8 gPsxSpace[CTR_PSX_SPACE_BYTES];
 const u32 gPsxSpaceBytes = CTR_PSX_SPACE_BYTES;
 
+#if defined(__GNUC__) || defined(__clang__)
+#define PSX_SPACE_CALLER ((intptr_t)__builtin_return_address(0))
+#else
+#include <intrin.h>
+#define PSX_SPACE_CALLER ((intptr_t)_ReturnAddress())
+#endif
+
 void PsxSpace_Outside(const void *host)
 {
-	char message[160];
-	snprintf(message, sizeof message, "A pointer outside PSX space (%p, space %p..%p) was stored in disc-format data.",
-	         host, (void *)gPsxSpace, (void *)&gPsxSpace[CTR_PSX_SPACE_BYTES]);
+	// Both offsets are relative to this function, so `nm` on the executable
+	// names the stored object and the code that stored it despite ASLR.
+	char message[256];
+	intptr_t self = (intptr_t)(void *)&PsxSpace_Outside;
+	snprintf(message, sizeof message,
+	         "A pointer outside PSX space (%p, space %p..%p) was stored in disc-format data. "
+	         "Pointer at PsxSpace_Outside%+ld, stored from PsxSpace_Outside%+ld.",
+	         host, (void *)gPsxSpace, (void *)&gPsxSpace[CTR_PSX_SPACE_BYTES],
+	         (long)((intptr_t)host - self), (long)(PSX_SPACE_CALLER - self));
 	Platform_Fatal("CTR Native - PSX space", message);
 	abort();
 }

@@ -1,4 +1,7 @@
 #include <common.h>
+#if defined(CTR_NATIVE)
+#include <platform/native_psx_space.h>
+#endif
 
 enum CreditsRuntimeConstants
 {
@@ -73,6 +76,30 @@ void CS_Credits_DestroyCreditGhost(void)
 	MEMPACK_ClearHighMem();
 }
 
+#if defined(CTR_NATIVE)
+// A model's header pointer is a PSX address, and creditsBSS is a host global
+// outside PSX space, so on native the ghost model copies and their headers live
+// in a PSX-space block instead of creditsBSS's retail fields.
+struct CsCreditsGhostStore
+{
+	struct Model models[CS_CREDITS_GHOST_COUNT];
+	struct ModelHeader headers[CS_CREDITS_GHOST_COUNT][2];
+};
+static struct CsCreditsGhostStore *s_ghostStore;
+
+static struct CsCreditsGhostStore *CS_Credits_GhostStore(void)
+{
+	if (s_ghostStore == NULL)
+		s_ghostStore = PsxSpace_Alloc(sizeof(*s_ghostStore));
+	return s_ghostStore;
+}
+#define CS_CREDITS_GHOST_MODEL(index) (&CS_Credits_GhostStore()->models[index])
+#define CS_CREDITS_GHOST_HEADERS(index) (CS_Credits_GhostStore()->headers[index])
+#else
+#define CS_CREDITS_GHOST_MODEL(index) (&creditsBSS.creditsObj.creditGhostModelCopies[index])
+#define CS_CREDITS_GHOST_HEADERS(index) (creditsBSS.creditsObj.creditGhostHeaders[index])
+#endif
+
 void CS_Credits_AnimateCreditGhost(struct Instance *dst, struct Instance *src, s16 index)
 {
 	s16 scale;
@@ -103,10 +130,17 @@ void CS_Credits_AnimateCreditGhost(struct Instance *dst, struct Instance *src, s
 	if (dst->model == NULL)
 		dst->flags |= HIDE_MODEL;
 	dst->alphaScale = (index + 1) * CS_CREDITS_GHOST_ALPHA_STEP;
-	dst->model = &creditsBSS.creditsObj.creditGhostModelCopies[index];
+	dst->model = CS_CREDITS_GHOST_MODEL(index);
 	*dst->model = *src->model;
-	PSX_SET(dst->model->headers, creditsBSS.creditsObj.creditGhostHeaders[index]);
+	PSX_SET(dst->model->headers, CS_CREDITS_GHOST_HEADERS(index));
 	count = src->model->numHeaders;
+#if defined(CTR_NATIVE)
+	if (count > 2)
+	{
+		count = 2;
+		dst->model->numHeaders = count;
+	}
+#endif
 	if (count > 0)
 	{
 		i = 0;

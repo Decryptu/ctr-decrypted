@@ -70,6 +70,9 @@ Not a source: kkv0n/Gasmox-Launcher, a C# launcher for OnlineCTR in DuckStation;
 
 **Open bugs:**
 - #499: vanilla unlock requirements ignore the stage-2 key count. Fixed in our apworld (PR #154).
+- #677: crash in the Cortex credits. Fixed here: the ghost trail stored creditsBSS's host address in a PSX model-header pointer; on native its copies now live in PSX space (`CS_Credits_AnimateCreditGhost`, `tools/test-credits-dancer-null-production.py`). Check with `devrun.ps1 -Exe build-ap\ctr_native_ap.exe -Track -1 -Frames 40000 -Env @{CTR_DEV_ENDING=1}` (and `=2`).
+- #704: Pinstripe's map star icon. Fixed here: a beaten boss shows a still red star (`AH_MAP_BOSS_ITEM_COMPLETE` in `AH_Map.c`).
+- #707: checks lost after a disconnect. Covered by the held-check resend on reconnect (`tools/test-held-checks.cpp`).
 - #484: white noise in the hub after winning a race. Not reproduced here (`audio_noise.py`); an `F7` capture right after hearing it would show the cause.
 - #466: progressive stats bar doesn't match items. Fixed in client `main` (PR #469), which we have.
 - #282: invisible podium racers. Fixed here (Oxide in 1st uses his lose-dance model since his win-dance file is empty; `UI_CupStandings_UpdateCupRanks`, `tools/test-cup-ranks.py`).
