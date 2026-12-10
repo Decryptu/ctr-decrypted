@@ -102,7 +102,7 @@ int AP_ContentCupHitDestination(void)
 {
 	const ctr_content_pad *pad = AP_ContentCupPad();
 	if (!pad || AP_ContentGarageCupRunning() >= 0) return -1;
-	return pad->gem_cup ? pad->gem_cup : CTR_CFG_HIT_CONTENT_CUP_DEST + pad->cup_index;
+	return AP_ContentCupPadHitDestination(pad);
 }
 
 // The running cup leg's index, or -1.
@@ -137,7 +137,7 @@ const char *AP_ContentCupTrackName(void)
 	const ctr_content_pad *pad = AP_ContentCupPad();
 	int leg = AP_ContentCupLeg();
 	const ctr_content_package *pkg;
-	if (!pad || leg < 0 || leg >= AP_CONTENT_CUP_LEGS || pad->legs[leg].retail_id >= 0)
+	if (!pad || leg < 0 || leg >= AP_CONTENT_CUP_LEGS || !ap_content_leg_custom_title(&pad->legs[leg]))
 		return NULL;
 	if (pad->legs[leg].cortex)
 	{
@@ -151,6 +151,57 @@ const char *AP_ContentCupTrackName(void)
 	}
 	pkg = ap_content_plan_package(pad->legs[leg].package_index);
 	return pkg && pkg->display_name[0] ? pkg->display_name : "Custom track";
+}
+
+/* Full UTF-8 title from the active load identity, independent of the legacy
+   loader's width-bounded name. UI_TrackName adapts it to the game font. */
+const char *AP_ContentRaceDisplayName(void)
+{
+	const struct CustomTrackRaceContext *race = CustomTrack_StandaloneContext(sdata->gGT->levelID);
+	const ctr_content_pad *pad;
+	const ctr_content_package *pkg;
+	const char *title = NULL;
+	struct GameTracker *gGT = sdata->gGT;
+	int garage;
+	if (race)
+	{
+		if (race->retail || !ap_content_plan_active() ||
+		    race->seedEpoch != ap_content_plan_epoch()) return NULL;
+		if (race->cortex) return "CORTEX VORTEX";
+		pad = ap_content_plan_pad(race->physicalPad);
+		if (!pad || !pad->occupied || strcmp(pad->entry_id, race->entryID)) return NULL;
+		if (race->cup)
+		{
+			title = AP_ContentCupTrackName();
+			// A generated room title may differ from the package's raw title.
+			if (title && race->leg >= 0 && race->leg < AP_CONTENT_CUP_LEGS)
+			{
+				const ctr_content_pad *track = ap_content_plan_pad(pad->legs[race->leg].track_pad);
+				if (track && track->occupied && !track->cup &&
+				    !strcmp(track->track_id, race->trackID) && track->room_title[0])
+					title = track->room_title;
+			}
+		}
+		else
+		{
+			if (pad->cup || strcmp(pad->track_id, race->trackID)) return NULL;
+			pkg = ap_content_plan_package(pad->package_index);
+			title = pad->room_title[0] ? pad->room_title : (pkg ? pkg->display_name : NULL);
+		}
+	}
+	else if ((garage = CustomTrack_GarageVenueServing(gGT->levelID, gGT->bossID,
+	                                                gGT->gameMode1 & ADVENTURE_BOSS)) >= 0 &&
+	         ap_content_plan_active())
+	{
+		const ctr_content_bosses *b = ap_content_plan_bosses();
+		if (b->venue_cortex[garage]) return "CORTEX VORTEX";
+		pkg = ap_content_plan_package(b->venue_package[garage]);
+		title = pkg && pkg->display_name[0] ? pkg->display_name : "Custom track";
+	}
+	else if (CustomTrack_OxideFinalServing(gGT->levelID, gGT->bossID,
+	                                      gGT->gameMode1 & ADVENTURE_BOSS))
+		return "CORTEX VORTEX";
+	return title;
 }
 
 // The pad the hub return puts the kart on after the cup, or -1.
@@ -260,6 +311,14 @@ int AP_ContentCupFinish(struct GameTracker *gGT, int won)
 		AP_EmitClassCheck(sweep, 0, -1, -1, 1, "[AP CHECK] cup %s Win All Legs location=%ld\n", pad->entry_id, sweep);
 	gGT->podiumRewardID = STATIC_TROPHY;
 	AP_SkipPodium(gGT->podiumRewardID);
+	// A6-77: the podium reuses the Trophy model, so arm its own presentation
+	// with the cup's Win location. Without the latch the podium would draw the
+	// ordinary-Trophy presentation, which interprets the cup's return pad
+	// as a track and can show its unrelated Trophy text. When the local skip
+	// option consumed the podium (reward id now NOFUNC) there is nothing to
+	// present and the latch stays clear.
+	if (gGT->podiumRewardID == STATIC_TROPHY)
+		AP_CupPodiumArm(win);
 	return 1;
 }
 

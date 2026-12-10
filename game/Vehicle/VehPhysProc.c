@@ -901,6 +901,9 @@ itemRollDone:
 		CTR_PSX_LOAD_UNSIGNED_BYTE(normalVecIndex, driver, offsetof(struct Driver, numHeldItems), driver->numHeldItems);
 		// This driver wants to fire a weapon.
 		actionsFlagSetCopy |= ACTION_WEAPON_FIRE_REQUEST;
+#ifdef CTR_AP
+		AP_TrapNoteWeaponRequest(driver);
+#endif
 		if (normalVecIndex != 0)
 		{
 			if (heldItemID == HELD_ITEM_SPRING)

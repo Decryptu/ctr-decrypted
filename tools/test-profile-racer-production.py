@@ -46,6 +46,7 @@ static void RECTMENU_Hide(struct RectMenu *m) { (void)m; }
 '''
 fixture += function("static void SelectProfile_ApplyApRacer(void)")
 fixture += function("void SelectProfile_QueueLoadHub_MenuProc(struct RectMenu *menu)")
+fixture += function("static __inline__ void SelectProfile_LoadAdvSlot(int slot)")
 fixture += function("static __inline__ void SelectProfile_LoadAdvProfile(struct RectMenu *menu)")
 fixture += r'''
 int main(void) {

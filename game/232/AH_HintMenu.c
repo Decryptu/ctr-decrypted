@@ -226,7 +226,8 @@ void AH_HintMenu_MenuProc(struct RectMenu *inputMenu)
 		if (shouldClose || (AH_PAUSE_BUTTON_TAP & AH_HINTMENU_INPUT_CLOSE))
 		{
 			RECTMENU_ClearInput();
-			sdata->ptrDesiredMenu = MainFreeze_GetMenuPtr();
+			if (!MM_ConfigReturnFromChild(menu))
+				sdata->ptrDesiredMenu = MainFreeze_GetMenuPtr();
 		}
 	}
 	else

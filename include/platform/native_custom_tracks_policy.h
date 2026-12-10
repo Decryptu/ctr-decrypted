@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+#define CUSTOM_TRACK_PATH_MAX 512
+
 // Custom-track loader DECISIONS, ruled for the Baby T Park event spike. Each
 // decision's own heading carries its rung, so this line cannot go stale.
 // Deliberately freestanding, exactly like ap_cup_box_policy.h: the gather and
@@ -103,6 +105,17 @@
 //    than replacing it, which is why a call site can swap one for the other
 //    without changing what retail content does.
 //
+//    The predicate can only see NULL, so a hole must arrive as NULL. Motor
+//    Sports Land (St. Patrick's Day Racing, LEV 04cfb25f...) breaks that: its
+//    table says count == 4 but overlaps its own icon array, so entries 1 and 2
+//    are the bytes "map-" and "test", left out of the pointer map and never
+//    relocated. ST1_CAMERA_EOR reads as present and the end-of-race camera
+//    dereferences 0x74736574 when the player finishes. Before relocation a
+//    custom LEV still carries its pointer map, so the loader clears every
+//    entry whose slot the map does not relocate (CustomTrackPolicy_ClearUnmappedSt1).
+//    A slot outside the map is never a pointer, and NULL is the absence every
+//    consumer already handles. Retail relocates every entry, so it is unchanged.
+//
 // 7. IS THERE ROOM FOR ONE MORE PRIMITIVE (rung 2d). The engine gives each
 //    frame a fixed primitive arena whose size is looked up BY LEVEL ID
 //    (data.primMem_SizePerLEV_1P[levelID] << 10, game/MAIN/MainInit.c). A
@@ -165,7 +178,10 @@
 //        1,886,208 of it.
 //      - Nothing downstream stores a primitive offset in 16 bits. PrimMem's own
 //        fields are u32/void*, and the GPU tags carry 24-bit tokens, not
-//        truncated pointers.
+//        truncated pointers. (One 16-bit field did sit downstream of the
+//        arena: the GPU draw split's vertex range, u16 against a 1 << 18
+//        vertex batch. A frame past 65,535 vertices drew garbage until A5-13
+//        widened it; see NativeGpuVertexIndex.)
 //
 //    WHERE IT LIVES NOW. This decision first raised the arena inside MEMPACK,
 //    for served loads and then every 1P load, in custom-track builds only. The
@@ -420,6 +436,20 @@ static int CustomTrackPolicy_HexDigit(unsigned char c)
 	if (c >= 'A' && c <= 'F')
 		return 10 + (c - 'A');
 	return -1;
+}
+
+// The first four bytes of the LEV SHA-256 are interpreted in digest order.
+static inline unsigned int CustomTrackPolicy_NavRevision(const char *levSha)
+{
+	unsigned int revision = 0;
+	for (int i = 0; i < 8; i++)
+	{
+		int digit = CustomTrackPolicy_HexDigit((unsigned char)levSha[i]);
+		if (digit < 0)
+			return 0;
+		revision = (revision << 4) | (unsigned int)digit;
+	}
+	return revision != 0 ? revision : 1;
 }
 
 // Parse the canonical hyphenated UUID text into 16 bytes. Returns 1 only for a
@@ -863,6 +893,8 @@ static int CustomTrackPolicy_RetailPodiumLevelID(const struct CustomTrackFeature
 
 // Can the engine actually run the event race on a track with these measured
 // capabilities? Returns 1 when it can, or 0 with *outWhy set to a short reason.
+// Callers apply it only to a race that grids opponents (Trophy, CTR Challenge,
+// cup legs). Solo races need neither AI paths nor a full starting grid.
 //
 // Only two of the eight measured flags are load-bearing today, and both are
 // hard requirements of the ruled semantics rather than preferences:
@@ -1137,6 +1169,305 @@ static int CustomTrackPolicy_St1EntryPresent(int count, int index, const uint32_
 		return 0;
 
 	return (entries[index] != 0) ? 1 : 0;
+}
+
+static unsigned long CustomTrackPolicy_ReadLe32(const unsigned char *p)
+{
+	return (unsigned long)p[0] | ((unsigned long)p[1] << 8) | ((unsigned long)p[2] << 16) |
+	       ((unsigned long)p[3] << 24);
+}
+
+// The other half of decision 6: zero every SpawnType1 entry that the LEV's own
+// pointer map does not relocate, so CustomTrackPolicy_St1EntryPresent sees it
+// as absent. `file` is a whole LEV subfile as read, BEFORE LOAD_RunPtrMap:
+// [u32 data size][data, Level header at 0][u32 map bytes][u32 offsets]. The
+// Level's ptrSpawnType1 is at data offset 0x134; the table is a count and then
+// that many entries. Only the seven indices the engine reads (ST1_MAP to
+// ST1_CREDITS) are looked at, so a corrupt count cannot reach other data.
+// Returns how many entries were cleared, 0 when the bytes are not that shape
+// (the loader's own checks answer for those). Entries past the end of the data
+// stop the walk; they are not written.
+static int CustomTrackPolicy_ClearUnmappedSt1(unsigned char *file, unsigned long fileBytes)
+{
+	unsigned long dataBytes, mapBytes, st1, count, i, k;
+	const unsigned char *data, *map;
+	int cleared = 0;
+
+	if (file == NULL || fileBytes < 8)
+		return 0;
+	dataBytes = CustomTrackPolicy_ReadLe32(file);
+	if (dataBytes < 0x138 || dataBytes > fileBytes - 8)
+		return 0;
+	data = file + 4;
+	map = data + dataBytes;
+	mapBytes = CustomTrackPolicy_ReadLe32(map);
+	if ((mapBytes & 3) != 0 || mapBytes > fileBytes - 8 - dataBytes)
+		return 0;
+	map += 4;
+
+	st1 = CustomTrackPolicy_ReadLe32(data + 0x134);
+	if (st1 == 0 || st1 > dataBytes - 4)
+		return 0;
+	count = CustomTrackPolicy_ReadLe32(data + st1);
+	if (count > 0x7fffffffuL)
+		return 0;
+	if (count > 7)
+		count = 7;
+
+	for (i = 0; i < count && (dataBytes - st1 - 4) / 4 > i; i++)
+	{
+		unsigned long slot = st1 + 4 + i * 4;
+		unsigned char *entry = file + 4 + slot;
+		int mapped = 0;
+
+		if (CustomTrackPolicy_ReadLe32(entry) == 0)
+			continue;
+		// LOAD_RunPtrMap drops the low two bits of each offset.
+		for (k = 0; k < mapBytes && !mapped; k += 4)
+			mapped = (CustomTrackPolicy_ReadLe32(map + k) & ~3uL) == slot;
+		if (mapped)
+			continue;
+		entry[0] = entry[1] = entry[2] = entry[3] = 0;
+		cleared++;
+	}
+	return cleared;
+}
+
+// The same rule for BSP leaves (A4-39): a leaf's hitbox array pointer at node
+// +0x14 is read by every collision search (COLL_FIXED_BSPLEAF_TestInstance).
+// Coco Team Racing's track 3 (LEV 3e80b473...) has 39 leaves whose field holds
+// a value the pointer map leaves out, so it stays a level offset (0xd7ec) and
+// the first AI kart that searches that leaf faults. On PS1 that read lands in
+// low RAM. Clear every nonzero leaf field the map does not relocate; NULL is
+// the "no hitboxes" every reader handles. `file` is the same pre-map LEV
+// subfile as above: mesh_info at data offset 0, bspRoot at mesh_info +0x18,
+// numBspNodes at +0x1c, 0x20-byte nodes, bit 0 of the u16 flag marks a leaf.
+// One pass over the map marks mapped leaf fields, so the cost is linear in
+// map size; levels past CTR_POLICY_BSP_NODES_MAX nodes are left as they are.
+#define CTR_POLICY_BSP_NODES_MAX 32768ul
+static int CustomTrackPolicy_ClearUnmappedBspHitboxes(unsigned char *file, unsigned long fileBytes)
+{
+	unsigned long dataBytes, mapBytes, mesh, root, nodes, i, k;
+	unsigned char *data;
+	const unsigned char *map;
+	unsigned char mapped[CTR_POLICY_BSP_NODES_MAX / 8];
+	int cleared = 0;
+
+	if (file == NULL || fileBytes < 8)
+		return 0;
+	dataBytes = CustomTrackPolicy_ReadLe32(file);
+	if (dataBytes < 0x20 || dataBytes > fileBytes - 8)
+		return 0;
+	data = file + 4;
+	map = data + dataBytes;
+	mapBytes = CustomTrackPolicy_ReadLe32(map);
+	if ((mapBytes & 3) != 0 || mapBytes > fileBytes - 8 - dataBytes)
+		return 0;
+	map += 4;
+
+	mesh = CustomTrackPolicy_ReadLe32(data);
+	if (mesh == 0 || mesh > dataBytes - 0x20)
+		return 0;
+	root = CustomTrackPolicy_ReadLe32(data + mesh + 0x18);
+	nodes = CustomTrackPolicy_ReadLe32(data + mesh + 0x1c);
+	if (root == 0 || nodes == 0 || nodes > CTR_POLICY_BSP_NODES_MAX || root > dataBytes || nodes > (dataBytes - root) / 0x20)
+		return 0;
+
+	for (i = 0; i < (nodes + 7) / 8; i++)
+		mapped[i] = 0;
+	for (k = 0; k < mapBytes; k += 4)
+	{
+		// LOAD_RunPtrMap drops the low two bits of each offset.
+		unsigned long slot = CustomTrackPolicy_ReadLe32(map + k) & ~3uL;
+		if (slot >= root + 0x14 && slot - root < nodes * 0x20 && (slot - root) % 0x20 == 0x14)
+			mapped[(slot - root) / 0x20 / 8] |= (unsigned char)(1u << ((slot - root) / 0x20 % 8));
+	}
+	for (i = 0; i < nodes; i++)
+	{
+		unsigned char *node = data + root + i * 0x20;
+		if ((node[0] & 1) == 0 || (mapped[i / 8] & (1u << (i % 8))) != 0 || CustomTrackPolicy_ReadLe32(node + 0x14) == 0)
+			continue;
+		node[0x14] = node[0x15] = node[0x16] = node[0x17] = 0;
+		cleared++;
+	}
+	return cleared;
+}
+
+// Camera-search flags (A4-63). CAM_FindClosestQuadblock only takes quadblocks
+// with flag 0x0800, and nothing else in the game reads that flag. The quadblock
+// it finds gives the camera its visible-instance list (CAM.c, cDC->visInstSrc),
+// and that list is the only way placed LEV objects are drawn. Retail sets 0x0800
+// on its ground quads (0x1000). Coco Team Racing's track 6 (LEV 849e675d...)
+// sets it on none of its 7,155 quadblocks, so the list stays NULL and every
+// weapon crate, Wumpa crate, tyre stack, turbo pad model and the finish arch is
+// missing, while their collision stays (the invisible walls). When a level has
+// no 0x0800 quad at all, add it to every ground quad; a level with at least one
+// (every retail track, Coco track 3) is left exactly as it is. `file` is the
+// pre-map LEV subfile: mesh_info at data offset 0, numQuadBlock at +0,
+// ptrQuadBlockArray at +0xc, 0x5c-byte quadblocks, u16 flags at +0x12.
+#define CTR_POLICY_QUAD_CAMERA_SEARCH 0x0800u
+#define CTR_POLICY_QUAD_GROUND        0x1000u
+static int CustomTrackPolicy_AddCameraSearchFlags(unsigned char *file, unsigned long fileBytes)
+{
+	unsigned long dataBytes, mesh, count, quads, i;
+	unsigned char *data;
+	int added = 0;
+
+	if (file == NULL || fileBytes < 8)
+		return 0;
+	dataBytes = CustomTrackPolicy_ReadLe32(file);
+	if (dataBytes < 0x20 || dataBytes > fileBytes - 4)
+		return 0;
+	data = file + 4;
+	mesh = CustomTrackPolicy_ReadLe32(data);
+	if (mesh == 0 || mesh > dataBytes - 0x20)
+		return 0;
+	count = CustomTrackPolicy_ReadLe32(data + mesh);
+	quads = CustomTrackPolicy_ReadLe32(data + mesh + 0xc);
+	if (count == 0 || quads == 0 || quads > dataBytes || count > (dataBytes - quads) / 0x5c)
+		return 0;
+
+	for (i = 0; i < count; i++)
+	{
+		const unsigned char *q = data + quads + i * 0x5c;
+		if (((unsigned)q[0x12] | ((unsigned)q[0x13] << 8)) & CTR_POLICY_QUAD_CAMERA_SEARCH)
+			return 0;
+	}
+	for (i = 0; i < count; i++)
+	{
+		unsigned char *q = data + quads + i * 0x5c;
+		if ((((unsigned)q[0x12] | ((unsigned)q[0x13] << 8)) & CTR_POLICY_QUAD_GROUND) == 0)
+			continue;
+		q[0x13] |= (unsigned char)(CTR_POLICY_QUAD_CAMERA_SEARCH >> 8);
+		added++;
+	}
+	return added;
+}
+
+// Minimap sanity (A4-64). The race HUD draws the minimap from icons 3 and 4 of
+// the level's texture lookup (UI_Map_DrawMap). Every retail minimap, Coco track 3
+// and every community track checked is a grey or white outline: each texel it
+// draws maps to a CLUT colour with equal red, green and blue (37 retail levels,
+// 27 imported custom levels with a minimap; the worst valid one, Motor Sports
+// Land, has 18 of 3,348 texels off-grey in a one-pixel edge column). Coco Team
+// Racing's track 6 (LEV 849e675d...) names hub icons ("map-hub-01/02", 104x40)
+// that its VRM never fills: the texels and both CLUT rows hold road textures, so
+// all 4,160 texels of each half are coloured noise. No file of the mod holds a
+// minimap texture or the standard minimap CLUTs for it.
+//
+// So a custom level whose minimap draws more than 10% off-grey texels in either
+// half does not get the texture drawn. When its ST1 minimap block and lap
+// checkpoints are usable, the HUD draws the checkpoint loop as a white outline
+// through the same projection the racer dots use (UI_Map_GetIconPos), so the
+// dots sit on it; otherwise the minimap is hidden. Retail levels are never
+// checked.
+#define CTR_POLICY_MINIMAP_TEXTURE 0
+#define CTR_POLICY_MINIMAP_OUTLINE 1
+#define CTR_POLICY_MINIMAP_HIDDEN  2
+#define CTR_POLICY_MINIMAP_NONGREY_PERMILLE_MAX 100ul
+
+static int CustomTrackPolicy_Rgb15IsGrey(unsigned colour)
+{
+	unsigned r = colour & 31u, g = (colour >> 5) & 31u, b = (colour >> 10) & 31u;
+	return r == g && g == b;
+}
+
+// The VRAM rectangles one icon samples. `layout` is the 12-byte TextureLayout
+// (u0 v0 clut u1 v1 tpage u2 v2 u3 v3). Texel rect in VRAM halfwords; the CLUT
+// rect is one row of 16 or 256 entries, or none (clutW 0) for a direct-colour
+// page, whose texels are the colours. Returns 0 for the reserved depth 3.
+struct CustomTrackMinimapRects
+{
+	int texX, texY, texW, texH;
+	int clutX, clutY, clutW;
+	int bpp, u0, v0, uw, vh;
+};
+
+static int CustomTrackPolicy_MinimapIconRects(const unsigned char *layout, struct CustomTrackMinimapRects *r)
+{
+	unsigned clut, tpage, umin, umax, vmin, vmax, k;
+	const unsigned char us[4] = {layout[0], layout[4], layout[8], layout[10]};
+	const unsigned char vs[4] = {layout[1], layout[5], layout[9], layout[11]};
+
+	clut = (unsigned)layout[2] | ((unsigned)layout[3] << 8);
+	tpage = (unsigned)layout[6] | ((unsigned)layout[7] << 8);
+	umin = umax = us[0];
+	vmin = vmax = vs[0];
+	for (k = 1; k < 4; k++)
+	{
+		if (us[k] < umin) umin = us[k];
+		if (us[k] > umax) umax = us[k];
+		if (vs[k] < vmin) vmin = vs[k];
+		if (vs[k] > vmax) vmax = vs[k];
+	}
+	r->bpp = (int)((tpage >> 7) & 3u);
+	if (r->bpp > 2)
+		return 0;
+	r->u0 = (int)umin;
+	r->v0 = (int)vmin;
+	r->uw = (int)(umax - umin + 1);
+	r->vh = (int)(vmax - vmin + 1);
+	r->texX = (int)((tpage & 15u) * 64u + umin / (4u >> r->bpp));
+	r->texY = (int)(((tpage >> 4) & 1u) * 256u + vmin);
+	r->texW = (int)(umax / (4u >> r->bpp) - umin / (4u >> r->bpp) + 1);
+	r->texH = r->vh;
+	r->clutX = (int)((clut & 63u) * 16u);
+	r->clutY = (int)(clut >> 6);
+	r->clutW = r->bpp == 0 ? 16 : r->bpp == 1 ? 256 : 0;
+	return 1;
+}
+
+// Count the texels of one icon that draw an off-grey colour. `tex` holds the
+// texel rect row by row (texW halfwords a row), `clut` the CLUT row (unused
+// for a direct-colour page).
+static unsigned long CustomTrackPolicy_MinimapNonGrey(const struct CustomTrackMinimapRects *r, const unsigned short *tex,
+                                                      const unsigned short *clut, unsigned long *total)
+{
+	unsigned long bad = 0;
+	int i, j;
+
+	*total = 0;
+	for (j = 0; j < r->vh; j++)
+	{
+		for (i = 0; i < r->uw; i++)
+		{
+			int per = 4 >> r->bpp; // texels per halfword: 4, 2 or 1
+			int u = r->u0 + i;
+			unsigned w = tex[j * r->texW + (u / per - r->u0 / per)];
+			unsigned colour;
+			if (r->bpp == 0)
+				colour = clut[(w >> ((u % 4) * 4)) & 15u];
+			else if (r->bpp == 1)
+				colour = clut[(w >> ((u % 2) * 8)) & 255u];
+			else
+				colour = w;
+			(*total)++;
+			if (!CustomTrackPolicy_Rgb15IsGrey(colour))
+				bad++;
+		}
+	}
+	return bad;
+}
+
+static int CustomTrackPolicy_MinimapHalfUsable(unsigned long nonGrey, unsigned long total)
+{
+	return total != 0 && nonGrey * 1000ul <= total * CTR_POLICY_MINIMAP_NONGREY_PERMILLE_MAX;
+}
+
+// The checkpoint outline needs a minimap block the racer dots can use
+// (UI_Map_GetIconPos divides by both world ranges) and a loop to draw.
+static int CustomTrackPolicy_MinimapOutlineUsable(int endX, int endY, int startX, int startY, int sizeX, int sizeY, int mode,
+                                                  long checkpoints)
+{
+	return endX > startX && endY > startY && sizeX > 0 && sizeY > 0 && mode >= 0 && mode <= 3 && checkpoints >= 2 &&
+	       checkpoints <= 255;
+}
+
+static int CustomTrackPolicy_MinimapMode(int textureUsable, int outlineUsable)
+{
+	if (textureUsable)
+		return CTR_POLICY_MINIMAP_TEXTURE;
+	return outlineUsable ? CTR_POLICY_MINIMAP_OUTLINE : CTR_POLICY_MINIMAP_HIDDEN;
 }
 
 // Is there room for one more primitive of `primSize` bytes before the frame's

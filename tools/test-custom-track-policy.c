@@ -40,7 +40,10 @@
 //      count thresholds CAM.c used to guard its two cameras with both PASS on
 //      Baby T Park's full-width-with-holes table while the predicate that
 //      replaced them refuses, and that on every retail shape -- arcade and
-//      battle -- the two agree, which is the safety argument for the swap.
+//      battle -- the two agree, which is the safety argument for the swap,
+//   7b. that ST1 entries the pointer map does not relocate are cleared before
+//      relocation (Motor Sports Land's "map-" and "test"), and that retail and
+//      Baby T Park shapes, and bytes that are not a LEV, are left untouched.
 //
 // MUTATION SENSITIVITY. Each redirect term is asserted in a pair of rows that
 // differ in that term alone, so dropping any one of them from
@@ -790,6 +793,379 @@ static void test_st1_entry_present(void)
 }
 
 // ---------------------------------------------------------------------------
+// 9b. ST1 entries outside the pointer map are cleared before relocation.
+// ---------------------------------------------------------------------------
+
+// A LEV subfile as the loader reads it: [u32 data size][data][u32 map
+// bytes][u32 offsets]. The data is big enough for the Level header (whose
+// ptrSpawnType1 is at 0x134) and one table at T_LEV_ST1.
+#define T_LEV_DATA  0x200uL
+#define T_LEV_ST1   0x1c0uL
+#define T_LEV_MAPN  8
+#define T_LEV_BYTES (4 + T_LEV_DATA + 4 + 4 * T_LEV_MAPN)
+
+static void t_put32(unsigned char *p, unsigned long v)
+{
+	p[0] = (unsigned char)v;
+	p[1] = (unsigned char)(v >> 8);
+	p[2] = (unsigned char)(v >> 16);
+	p[3] = (unsigned char)(v >> 24);
+}
+
+static unsigned long t_get32(const unsigned char *p)
+{
+	return (unsigned long)p[0] | ((unsigned long)p[1] << 8) | ((unsigned long)p[2] << 16) | ((unsigned long)p[3] << 24);
+}
+
+// Build a LEV whose table has `count` entries with the given raw values. Slots
+// whose bit is set in `mappedMask` go into the pointer map, plus the header's
+// own ptrSpawnType1 slot. Low bits are set on the header's offset and on the
+// first mapped entry's, as LOAD_RunPtrMap ignores them.
+static void t_build_lev(unsigned char *f, unsigned long count, const unsigned long *values, unsigned mappedMask)
+{
+	unsigned char *d = f + 4, *map = f + 4 + T_LEV_DATA;
+	unsigned long i;
+	int n = 0;
+
+	memset(f, 0, T_LEV_BYTES);
+	t_put32(f, T_LEV_DATA);
+	t_put32(d + 0x134, T_LEV_ST1);
+	t_put32(map + 4 + 4 * n++, 0x134 | 2);
+	t_put32(d + T_LEV_ST1, count);
+	for (i = 0; i < count && i < 15; i++)
+	{
+		t_put32(d + T_LEV_ST1 + 4 + 4 * i, values[i]);
+		if ((mappedMask >> i) & 1)
+		{
+			t_put32(map + 4 + 4 * n, (T_LEV_ST1 + 4 + 4 * i) | (n == 1 ? 1 : 0));
+			n++;
+		}
+	}
+	t_put32(map, 4uL * T_LEV_MAPN);
+}
+
+static unsigned long t_entry(const unsigned char *f, int i)
+{
+	return t_get32(f + 4 + T_LEV_ST1 + 4 + 4 * (unsigned long)i);
+}
+
+// A4-39: BSP leaves whose hitbox array pointer the map leaves out (Coco Team
+// Racing track 3) are cleared before relocation; mapped leaves, empty leaves
+// and branch nodes keep their bytes.
+static void test_bsp_clear_unmapped(void)
+{
+	enum { DATA = 0x200, MESH = 0x40, ROOT = 0x100, NODES = 4, MAPN = 3 };
+	static unsigned char f[4 + DATA + 4 + 4 * MAPN], before[sizeof f];
+	unsigned char *d = f + 4;
+	unsigned long node;
+
+	memset(f, 0, sizeof f);
+	t_put32(f, DATA);
+	t_put32(d, MESH);
+	t_put32(d + MESH + 0x18, ROOT);
+	t_put32(d + MESH + 0x1c, NODES);
+	d[ROOT + 0 * 0x20] = 1; t_put32(d + ROOT + 0 * 0x20 + 0x14, 0x1e0);  // leaf, mapped
+	d[ROOT + 1 * 0x20] = 1; t_put32(d + ROOT + 1 * 0x20 + 0x14, 0xd7ec); // leaf, not mapped
+	d[ROOT + 2 * 0x20] = 1;                                               // leaf, no hitboxes
+	d[ROOT + 3 * 0x20] = 0; t_put32(d + ROOT + 3 * 0x20 + 0x14, 0x0203); // branch: child IDs, not a pointer
+	t_put32(d + DATA, 4 * MAPN);
+	t_put32(d + DATA + 4, 0);                               // mesh_info
+	t_put32(d + DATA + 8, MESH + 0x18);                     // bspRoot
+	t_put32(d + DATA + 12, (ROOT + 0 * 0x20 + 0x14) | 1);   // the low tag bits are ignored
+	memcpy(before, f, sizeof f);
+	expect_int(CustomTrackPolicy_ClearUnmappedBspHitboxes(f, sizeof f), 1, "Coco track 3 shape: one leaf cleared");
+	node = t_get32(d + ROOT + 1 * 0x20 + 0x14);
+	expect_int(node == 0, 1, "the unmapped leaf pointer is NULL");
+	memset(before + 4 + ROOT + 1 * 0x20 + 0x14, 0, 4);
+	expect_int(memcmp(f, before, sizeof f), 0, "and no other byte changes");
+	expect_int(CustomTrackPolicy_ClearUnmappedBspHitboxes(f, sizeof f), 0, "a second pass clears nothing");
+
+	t_put32(d + MESH + 0x1c, (unsigned long)CTR_POLICY_BSP_NODES_MAX + 1);
+	t_put32(d + ROOT + 1 * 0x20 + 0x14, 0xd7ec);
+	expect_int(CustomTrackPolicy_ClearUnmappedBspHitboxes(f, sizeof f), 0, "a node count past the cap is left alone");
+	t_put32(d + MESH + 0x1c, 0x100);
+	expect_int(CustomTrackPolicy_ClearUnmappedBspHitboxes(f, sizeof f), 0, "nodes past the data are left alone");
+	expect_int(CustomTrackPolicy_ClearUnmappedBspHitboxes(f, 7), 0, "a short file is left alone");
+}
+
+// A4-63: Coco Team Racing track 6 (LEV 849e675d...) sets the camera-search
+// flag 0x0800 on none of its 7,155 quadblocks. CAM_FindClosestQuadblock only
+// takes quads with that flag, so the camera never gets a quadblock, its
+// visible-instance list stays NULL and no placed object (crates, tyre stacks,
+// pads, the finish arch) is drawn. Retail sets the flag on its ground quads.
+// The loader adds it to ground quads (0x1000) only when a level has none.
+static unsigned t_quad_flags(const unsigned char *d, unsigned long qa, int i)
+{
+	return (unsigned)d[qa + 0x5c * (unsigned long)i + 0x12] | ((unsigned)d[qa + 0x5c * (unsigned long)i + 0x13] << 8);
+}
+
+static void t_set_quad_flags(unsigned char *d, unsigned long qa, int i, unsigned flags)
+{
+	d[qa + 0x5c * (unsigned long)i + 0x12] = (unsigned char)(flags & 0xff);
+	d[qa + 0x5c * (unsigned long)i + 0x13] = (unsigned char)(flags >> 8);
+}
+
+static void test_camera_search_flags(void)
+{
+	enum { DATA = 0x300, MESH = 0x40, QA = 0x80, NQ = 4 };
+	static unsigned char f[4 + DATA + 4], before[sizeof f];
+	unsigned char *d = f + 4;
+
+	memset(f, 0, sizeof f);
+	t_put32(f, DATA);
+	t_put32(d, MESH);
+	t_put32(d + MESH, NQ);
+	t_put32(d + MESH + 0xc, QA);
+	t_put32(d + DATA, 0); // empty pointer map
+	t_set_quad_flags(d, QA, 0, 0x1000);          // ground
+	t_set_quad_flags(d, QA, 1, 0x2000);          // wall
+	t_set_quad_flags(d, QA, 2, 0x1000 | 0x0001); // ground, other bits kept
+	t_set_quad_flags(d, QA, 3, 0x0000);          // no flags
+	memcpy(before, f, sizeof f);
+	expect_int(CustomTrackPolicy_AddCameraSearchFlags(f, sizeof f), 2, "Coco track 6 shape: both ground quads get the camera flag");
+	expect_int((int)t_quad_flags(d, QA, 0), 0x1800, "ground quad: 0x1000 | 0x0800");
+	expect_int((int)t_quad_flags(d, QA, 1), 0x2000, "wall quad unchanged");
+	expect_int((int)t_quad_flags(d, QA, 2), 0x1801, "other bits of a ground quad kept");
+	expect_int((int)t_quad_flags(d, QA, 3), 0, "flagless quad unchanged");
+	t_set_quad_flags(before + 4, QA, 0, 0x1800);
+	t_set_quad_flags(before + 4, QA, 2, 0x1801);
+	expect_int(memcmp(f, before, sizeof f), 0, "and no other byte changes");
+	expect_int(CustomTrackPolicy_AddCameraSearchFlags(f, sizeof f), 0, "a second pass adds nothing");
+
+	// A level that already has one camera quad (retail, Coco track 3) keeps its flags.
+	t_set_quad_flags(d, QA, 0, 0x1000);
+	t_set_quad_flags(d, QA, 1, 0x2800);
+	t_set_quad_flags(d, QA, 2, 0x1000);
+	expect_int(CustomTrackPolicy_AddCameraSearchFlags(f, sizeof f), 0, "a level with a camera quad is left alone");
+	expect_int((int)t_quad_flags(d, QA, 0), 0x1000, "its ground quads stay without the flag");
+
+	t_set_quad_flags(d, QA, 1, 0x2000);
+	t_put32(d + MESH, 0x100);
+	expect_int(CustomTrackPolicy_AddCameraSearchFlags(f, sizeof f), 0, "quads past the data are left alone");
+	t_put32(d + MESH, NQ);
+	t_put32(d, DATA);
+	expect_int(CustomTrackPolicy_AddCameraSearchFlags(f, sizeof f), 0, "mesh_info past the data is left alone");
+	t_put32(d, MESH);
+	expect_int(CustomTrackPolicy_AddCameraSearchFlags(f, 7), 0, "a short file is left alone");
+	expect_int(CustomTrackPolicy_AddCameraSearchFlags(NULL, sizeof f), 0, "NULL is left alone");
+}
+
+// Minimap sanity (A4-64). A 4-bit minimap half, laid out like the real ones:
+// Coco track 6 names a 104x40 icon at u 112..215, v 48..87 of page x 640 with
+// its CLUT at (704, 215); the bytes there are road texture. Synthetic texels
+// and colours stand in for the third-party data.
+static void t_layout(unsigned char *l, unsigned u0, unsigned v0, unsigned u1, unsigned v1, unsigned clut, unsigned tpage)
+{
+	l[0] = (unsigned char)u0; l[1] = (unsigned char)v0;
+	l[2] = (unsigned char)clut; l[3] = (unsigned char)(clut >> 8);
+	l[4] = (unsigned char)u1; l[5] = (unsigned char)v0;
+	l[6] = (unsigned char)tpage; l[7] = (unsigned char)(tpage >> 8);
+	l[8] = (unsigned char)u0; l[9] = (unsigned char)v1;
+	l[10] = (unsigned char)u1; l[11] = (unsigned char)v1;
+}
+
+static void test_minimap_sanity(void)
+{
+	static unsigned short tex[64 * 256];
+	unsigned short clut[256];
+	unsigned char l[12];
+	struct CustomTrackMinimapRects r;
+	unsigned long total = 0, bad;
+	int i;
+
+	// Geometry of the track 6 icon.
+	t_layout(l, 112, 48, 215, 87, 0x35ec, 0x006a);
+	expect_int(CustomTrackPolicy_MinimapIconRects(l, &r), 1, "a 4-bit icon is checked");
+	expect_int(r.texX, 640 + 28, "texel rect x: page 640 + u 112 / 4");
+	expect_int(r.texY, 48, "texel rect y");
+	expect_int(r.texW, 26, "texel rect width: u 112..215 is 26 halfwords");
+	expect_int(r.texH, 40, "texel rect height");
+	expect_int(r.clutX, 704, "CLUT x");
+	expect_int(r.clutY, 215, "CLUT y");
+	expect_int(r.clutW, 16, "a 4-bit CLUT has 16 entries");
+	expect_int(r.uw * r.vh, 4160, "4,160 texels per half");
+
+	// Retail minimap CLUT (0x8000 x4, 0x7fff x4, 0xa108 x4, 0xc210 x4) with an
+	// outline: every drawn colour is grey, so the half is usable.
+	for (i = 0; i < 16; i++)
+		clut[i] = (unsigned short)(i < 4 ? 0x8000 : i < 8 ? 0x7fff : i < 12 ? 0xa108 : 0xc210);
+	memset(tex, 0, sizeof tex);
+	for (i = 0; i < r.texW; i++)
+		tex[10 * r.texW + i] = 0x5555; // one row of index 5 = white
+	bad = CustomTrackPolicy_MinimapNonGrey(&r, tex, clut, &total);
+	expect_int((int)total, 4160, "every texel of the half is counted");
+	expect_int((int)bad, 0, "a retail-style outline has no off-grey texel");
+	expect_int(CustomTrackPolicy_MinimapHalfUsable(bad, total), 1, "so it is drawn");
+
+	// Track 6: the CLUT row holds texture colours, so every texel is noise.
+	for (i = 0; i < 16; i++)
+		clut[i] = (unsigned short)(0x1000 + i * 0x0421 + 3); // red differs from green
+	for (i = 0; i < 64 * 256; i++)
+		tex[i] = (unsigned short)(0x1234 + i * 7);
+	bad = CustomTrackPolicy_MinimapNonGrey(&r, tex, clut, &total);
+	expect_int((int)bad, 4160, "track 6 shape: all 4,160 texels off-grey");
+	expect_int(CustomTrackPolicy_MinimapHalfUsable(bad, total), 0, "so the texture is not drawn");
+
+	// Motor Sports Land, measured: 18 of 3,348 texels off-grey in one edge column.
+	expect_int(CustomTrackPolicy_MinimapHalfUsable(18, 3348), 1, "Motor Sports Land's edge column keeps its minimap");
+	expect_int(CustomTrackPolicy_MinimapHalfUsable(334, 3348), 1, "just under 10% off-grey is drawn");
+	expect_int(CustomTrackPolicy_MinimapHalfUsable(335, 3348), 0, "just over 10% off-grey is not");
+	expect_int(CustomTrackPolicy_MinimapHalfUsable(0, 0), 0, "an empty icon is not drawn");
+
+	// The grey test ignores the STP bit and needs all three channels equal.
+	expect_int(CustomTrackPolicy_Rgb15IsGrey(0x0000), 1, "transparent black is grey");
+	expect_int(CustomTrackPolicy_Rgb15IsGrey(0xa108), 1, "0xa108 with STP is grey");
+	expect_int(CustomTrackPolicy_Rgb15IsGrey(0x7fff), 1, "white is grey");
+	expect_int(CustomTrackPolicy_Rgb15IsGrey(0x7fdf), 0, "one channel off is not grey");
+
+	// An 8-bit icon: 2 texels per halfword, 256-entry CLUT.
+	t_layout(l, 10, 0, 19, 3, 0x0040, 0x0080 | 0x0003);
+	expect_int(CustomTrackPolicy_MinimapIconRects(l, &r), 1, "an 8-bit icon is checked");
+	expect_int(r.texX, 192 + 5, "8-bit texel x: page 192 + u 10 / 2");
+	expect_int(r.texW, 5, "8-bit width: u 10..19 is 5 halfwords");
+	expect_int(r.clutW, 256, "an 8-bit CLUT has 256 entries");
+	// The widest 8-bit icon, u 0..255, spans the whole 128-halfword page.
+	t_layout(l, 0, 0, 255, 49, 0x0040, 0x0080);
+	expect_int(CustomTrackPolicy_MinimapIconRects(l, &r), 1, "a full-width 8-bit icon is checked");
+	expect_int(r.texW, 128, "full-width 8-bit icon: 128 halfwords");
+	// The widest 4-bit icon spans the 64-halfword page.
+	t_layout(l, 0, 0, 255, 49, 0x0040, 0x0000);
+	expect_int(CustomTrackPolicy_MinimapIconRects(l, &r), 1, "a full-width 4-bit icon is checked");
+	expect_int(r.texW, 64, "full-width 4-bit icon: 64 halfwords");
+	// A direct-colour page: the texels are the colours, no CLUT.
+	t_layout(l, 4, 0, 11, 7, 0, 0x0100 | 0x0002);
+	expect_int(CustomTrackPolicy_MinimapIconRects(l, &r), 1, "a 15-bit icon is checked");
+	expect_int(r.texX, 128 + 4, "15-bit texel x: page 128 + u 4");
+	expect_int(r.texW, 8, "15-bit width: one halfword per texel");
+	expect_int(r.clutW, 0, "a 15-bit icon has no CLUT");
+	for (i = 0; i < 64; i++)
+		tex[i] = (unsigned short)(i < 8 ? 0x7c1f : 0x0000); // first row magenta, rest transparent
+	bad = CustomTrackPolicy_MinimapNonGrey(&r, tex, NULL, &total);
+	expect_int((int)total, 64, "every 15-bit texel is counted");
+	expect_int((int)bad, 8, "the magenta row is off-grey");
+	expect_int(CustomTrackPolicy_MinimapHalfUsable(bad, total), 0, "12.5% off-grey direct colour is not drawn");
+	t_layout(l, 0, 0, 7, 7, 0, 0x0180);
+	expect_int(CustomTrackPolicy_MinimapIconRects(l, &r), 0, "the reserved depth 3 is not checked");
+
+	// Outline: track 6's minimap block (128x50, world X -24675..14280, Z
+	// -14400..23885, mode 0) and 240 checkpoints.
+	expect_int(CustomTrackPolicy_MinimapOutlineUsable(14280, 23885, -24675, -14400, 128, 50, 0, 240), 1,
+	           "track 6's minimap block and checkpoints draw an outline");
+	expect_int(CustomTrackPolicy_MinimapOutlineUsable(14280, 23885, 14280, -14400, 128, 50, 0, 240), 0, "a zero X range would divide by zero");
+	expect_int(CustomTrackPolicy_MinimapOutlineUsable(14280, -14400, -24675, -14400, 128, 50, 0, 240), 0, "a zero Z range would divide by zero");
+	expect_int(CustomTrackPolicy_MinimapOutlineUsable(14280, 23885, -24675, -14400, 0, 50, 0, 240), 0, "no icon width");
+	expect_int(CustomTrackPolicy_MinimapOutlineUsable(14280, 23885, -24675, -14400, 128, 50, 4, 240), 0, "an unknown rotation");
+	expect_int(CustomTrackPolicy_MinimapOutlineUsable(14280, 23885, -24675, -14400, 128, 50, 0, 1), 0, "one checkpoint is no loop");
+	expect_int(CustomTrackPolicy_MinimapOutlineUsable(14280, 23885, -24675, -14400, 128, 50, 0, 256), 0,
+	           "more checkpoints than a u8 next index reaches");
+
+	expect_int(CustomTrackPolicy_MinimapMode(1, 1), CTR_POLICY_MINIMAP_TEXTURE, "a usable texture is always drawn");
+	expect_int(CustomTrackPolicy_MinimapMode(1, 0), CTR_POLICY_MINIMAP_TEXTURE, "even without a usable outline");
+	expect_int(CustomTrackPolicy_MinimapMode(0, 1), CTR_POLICY_MINIMAP_OUTLINE, "track 6: the checkpoint outline replaces the noise");
+	expect_int(CustomTrackPolicy_MinimapMode(0, 0), CTR_POLICY_MINIMAP_HIDDEN, "no texture and no outline: hidden");
+}
+
+static void test_st1_clear_unmapped(void)
+{
+	static unsigned char f[T_LEV_BYTES], before[T_LEV_BYTES];
+	int i;
+
+	// Motor Sports Land, measured: count 4, entry 0 the minimap and entry 3 the
+	// intro camera path are in the map; entries 1 and 2 are the icon name bytes
+	// "map-" and "test", not in it.
+	{
+		const unsigned long msl[4] = { 0xc2fe8, 0x2d70616d, 0x74736574, 0xc8a68 };
+		t_build_lev(f, 4, msl, (1u << 0) | (1u << 3));
+		memcpy(before, f, sizeof f);
+		expect_int(CustomTrackPolicy_ClearUnmappedSt1(f, sizeof f), 2, "Motor Sports Land: two entries cleared");
+		expect_int(t_entry(f, 0) == 0xc2fe8, 1, "the mapped minimap entry is kept");
+		expect_int(t_entry(f, 1) == 0, 1, "\"map-\" in ST1_SPAWN is cleared");
+		expect_int(t_entry(f, 2) == 0, 1, "\"test\" in ST1_CAMERA_EOR is cleared");
+		expect_int(t_entry(f, 3) == 0xc8a68, 1, "the mapped intro camera path is kept");
+		before[4 + T_LEV_ST1 + 8] = before[4 + T_LEV_ST1 + 9] = before[4 + T_LEV_ST1 + 10] = before[4 + T_LEV_ST1 + 11] = 0;
+		before[4 + T_LEV_ST1 + 12] = before[4 + T_LEV_ST1 + 13] = before[4 + T_LEV_ST1 + 14] = before[4 + T_LEV_ST1 + 15] = 0;
+		expect_int(memcmp(f, before, sizeof f), 0, "and no other byte changes");
+
+		// After relocation the engine's guards now refuse the end-of-race camera
+		// and still take the fly-in and the map.
+		{
+			uint32_t rel[4];
+			for (i = 0; i < 4; i++)
+				rel[i] = t_entry(f, i) ? 1u : 0u;
+			expect_int(CustomTrackPolicy_St1EntryPresent(4, T_ST1_CAMERA_EOR, rel), 0, "no end-of-race camera after the clear");
+			expect_int(CustomTrackPolicy_St1EntryPresent(4, T_ST1_CAMERA_PATH, rel), 1, "the fly-in stays");
+			expect_int(CustomTrackPolicy_St1EntryPresent(4, T_ST1_MAP, rel), 1, "the minimap stays");
+		}
+		expect_int(CustomTrackPolicy_ClearUnmappedSt1(f, sizeof f), 0, "a second pass clears nothing");
+	}
+
+	// Retail arcade: every non-NULL entry is in the map, NULL ST1_SPAWN is not.
+	{
+		const unsigned long retail[4] = { 0x1000, 0, 0x2000, 0x3000 };
+		t_build_lev(f, 4, retail, (1u << 0) | (1u << 2) | (1u << 3));
+		memcpy(before, f, sizeof f);
+		expect_int(CustomTrackPolicy_ClearUnmappedSt1(f, sizeof f), 0, "retail arcade shape: nothing cleared");
+		expect_int(memcmp(f, before, sizeof f), 0, "retail arcade shape: bytes unchanged");
+	}
+
+	// Baby T Park: holes already NULL, the rest mapped.
+	{
+		const unsigned long btp[7] = { 0, 0x1000, 0, 0, 0x2000, 0x3000, 0 };
+		t_build_lev(f, 7, btp, (1u << 1) | (1u << 4) | (1u << 5));
+		memcpy(before, f, sizeof f);
+		expect_int(CustomTrackPolicy_ClearUnmappedSt1(f, sizeof f), 0, "Baby T Park shape: nothing cleared");
+		expect_int(memcmp(f, before, sizeof f), 0, "Baby T Park shape: bytes unchanged");
+	}
+
+	// A count past the seven engine indices: only those seven are touched.
+	{
+		unsigned long junk[10];
+		for (i = 0; i < 10; i++)
+			junk[i] = 0x41414141uL + (unsigned long)i;
+		t_build_lev(f, 10, junk, 0);
+		expect_int(CustomTrackPolicy_ClearUnmappedSt1(f, sizeof f), 7, "only ST1_MAP to ST1_CREDITS are cleared");
+		expect_int(t_entry(f, 7) == 0x41414148uL, 1, "index 7 is left alone");
+	}
+
+	// A table that runs off the end of the data stops there.
+	{
+		const unsigned long one[1] = { 0x5a5a5a5a };
+		t_build_lev(f, 1, one, 0);
+		t_put32(f + 4 + 0x134, T_LEV_DATA - 8); // count, one entry, then the data ends
+		t_put32(f + 4 + T_LEV_DATA - 8, 5);
+		t_put32(f + 4 + T_LEV_DATA - 4, 0x5a5a5a5a);
+		memcpy(before, f, sizeof f);
+		expect_int(CustomTrackPolicy_ClearUnmappedSt1(f, sizeof f), 1, "the one in-bounds entry is cleared");
+		expect_int(memcmp(f + 4 + T_LEV_DATA, before + 4 + T_LEV_DATA, sizeof f - 4 - T_LEV_DATA), 0,
+		           "nothing past the data is written");
+	}
+
+	// Shapes that are not a LEV are refused untouched.
+	{
+		const unsigned long msl[4] = { 0xc2fe8, 0x2d70616d, 0x74736574, 0xc8a68 };
+		t_build_lev(f, 4, msl, 1u);
+		memcpy(before, f, sizeof f);
+		expect_int(CustomTrackPolicy_ClearUnmappedSt1(NULL, sizeof f), 0, "NULL file");
+		expect_int(CustomTrackPolicy_ClearUnmappedSt1(f, 7), 0, "shorter than two words");
+		expect_int(CustomTrackPolicy_ClearUnmappedSt1(f, T_LEV_DATA + 4), 0, "no room for the map size");
+		t_put32(f + 4 + T_LEV_DATA, 4uL * T_LEV_MAPN + 4);
+		expect_int(CustomTrackPolicy_ClearUnmappedSt1(f, sizeof f), 0, "map runs past the file");
+		t_put32(f + 4 + T_LEV_DATA, 4uL * T_LEV_MAPN - 2);
+		expect_int(CustomTrackPolicy_ClearUnmappedSt1(f, sizeof f), 0, "map size not a whole number of offsets");
+		t_put32(f + 4 + T_LEV_DATA, 4uL * T_LEV_MAPN);
+		t_put32(f + 4 + 0x134, T_LEV_DATA);
+		expect_int(CustomTrackPolicy_ClearUnmappedSt1(f, sizeof f), 0, "table pointer past the data");
+		t_put32(f + 4 + 0x134, 0);
+		expect_int(CustomTrackPolicy_ClearUnmappedSt1(f, sizeof f), 0, "no table");
+		t_put32(f + 4 + 0x134, T_LEV_ST1);
+		t_put32(f + 4 + T_LEV_ST1, 0xffffffffuL);
+		expect_int(CustomTrackPolicy_ClearUnmappedSt1(f, sizeof f), 0, "negative count");
+		t_put32(f + 4 + T_LEV_ST1, 4);
+		expect_int(memcmp(f, before, sizeof f), 0, "refusals write nothing");
+	}
+}
+
+// ---------------------------------------------------------------------------
 // 10. Room for one more primitive -- the sky and star clamps.
 // ---------------------------------------------------------------------------
 
@@ -1504,6 +1880,10 @@ static void test_nav_uuid_parse(void)
 	for (i = 0; i < CTR_CT_NAV_UUID_BYTES; i++)
 		expect_int((int)out[i], (int)babyT[i], "uppercase UUID byte");
 
+	expect_int(CustomTrackPolicy_NavRevision("3aB41239ffffffff") == 0x3ab41239u, 1, "revision uses four digest bytes in order");
+	expect_int(CustomTrackPolicy_NavRevision("00000000ffffffff"), 1, "zero digest prefix maps to a nonzero revision");
+	expect_int(CustomTrackPolicy_NavRevision("abcd"), 0, "short digest prefix is refused");
+
 	// An all-zero UUID is a well-formed value. It is not special-cased here:
 	// navIdentityValid is what says whether an identity exists, so the parser
 	// does not need a second way to say "none".
@@ -1556,6 +1936,10 @@ int main(void)
 	test_box_verdict();
 	test_measured_flags();
 	test_st1_entry_present();
+	test_st1_clear_unmapped();
+	test_bsp_clear_unmapped();
+	test_camera_search_flags();
+	test_minimap_sanity();
 	test_prim_fits();
 	test_prim_arena_bytes();
 	test_rendered_slots_fit();

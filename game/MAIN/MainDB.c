@@ -1,4 +1,7 @@
 #include <common.h>
+#if defined(CTR_NATIVE)
+#include "../../platform/native_clip_scratch.h"
+#endif
 
 int MainDB_GetClipSize(u32 levelID, int numPlyrCurrGame)
 {
@@ -29,6 +32,23 @@ int MainDB_GetClipSize(u32 levelID, int numPlyrCurrGame)
 	}
 	CTR_PSX_KEEP_VALUE_RELAXED(clipSize);
 	return clipSize;
+}
+
+// The per-player clip-record entry count the game actually allocates and
+// bounds its writers with. Retail's table above stays as retail computes it;
+// native gives each player an even share of the whole process-owned buffer,
+// which always covers the scaled table (see platform/native_clip_scratch.h).
+// Allocation (MainInit_JitPoolsNew), the checkpoint rebind and the writers'
+// end test must all ask here, never the retail table directly, or the slices
+// and the end test disagree.
+int MainDB_GetClipEntries(u32 levelID, int numPlyrCurrGame)
+{
+#if defined(CTR_NATIVE)
+	(void)levelID;
+	return (int)NativeClipScratch_PlayerEntries((u32)numPlyrCurrGame);
+#else
+	return MainDB_GetClipSize(levelID, numPlyrCurrGame);
+#endif
 }
 
 void MainDB_PrimMem(struct PrimMem *primMem, u32 sizeInput)

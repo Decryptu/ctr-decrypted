@@ -32,7 +32,7 @@ int main(void)
     for (look = AP_PAD_LOOK_CLOSED; look <= AP_PAD_LOOK_DONE; look++) {
         int green = look == AP_PAD_LOOK_OPEN || look == AP_PAD_LOOK_STAGE2_OPEN;
         int done = look == AP_PAD_LOOK_DONE;
-        unsigned rgb = done ? 0x9AA4AEu : green ? 0x70E860u : 0xDA4230u;
+        unsigned rgb = done ? 0x9AA4AEu : green ? 0x70E860u : 0xB85648u;
         unsigned hue = done ? AP_PAD_BEAM_GREY : green ? AP_PAD_BEAM_GREEN : AP_PAD_BEAM_RED;
         unsigned filter = done ? 0 : green ? AP_PAD_BEAM_FILTER : AP_PAD_BEAM_RED_FILTER;
         EXPECT(AP_PadLookRGB(look) == rgb, "three progress colours");
@@ -70,6 +70,7 @@ int main(void)
     EXPECT(AP_PadLookRGB(AP_PAD_LOOK_BOSS_BEATEN)==0xF2C248u && AP_PadLookBeamHue(AP_PAD_LOOK_BOSS_BEATEN)==0, "garage gold retained");
     EXPECT(AP_PadLookBeamHue(AP_PAD_LOOK_NONE)==0 && AP_PadLookRGB(AP_PAD_LOOK_NONE)==0, "vanilla retained");
     EXPECT(AP_PAD_BEAM_FILTER_ALPHA==0xB00, "filter strength retained");
+    EXPECT(AP_PAD_BEAM_RED==0xC03838u && AP_PAD_BEAM_RED_FILTER==0x00C0C0u, "softer red and cyan removal together");
     EXPECT(AP_PadTpageBlend(0x003a,2)==0x005a && AP_PadTpageBlend(0xffff,2)==0xffdf, "only blend bits change");
     printf("%d checks, %d failures\n", checks, fails);
     return fails != 0;
@@ -138,7 +139,7 @@ assert not re.search(r's_apBeamFilter\b', warp), 'no filter pointer table'
 finder = body(warp, 'static struct Instance *AH_WarpPad_ApFilterOf(struct Thread *t)\n{')
 assert 'JitPools.instance.taken.first' in finder and 'it->thread == t' in finder and '"beamFilter"' in finder
 # ...turns with the beam and dies with it.
-tick_spin = warp[warp.index('ConvertRotToMatrix(&warppadObj->slots.inst[WPIS_OPEN_BEAM]->matrix, &warppadObj->spinRot_Beam);'):]
+tick_spin = warp[warp.index('ConvertRotToMatrix(&WP_SLOTS.inst[WPIS_OPEN_BEAM]->matrix, &warppadObj->spinRot_Beam);'):]
 tick_spin = tick_spin[:tick_spin.index('wispRiseRate = FPS_HALF(')]
 assert 'AH_WarpPad_ApFilterOf(t)' in tick_spin and 'ConvertRotToMatrix(&apFilter->matrix, &warppadObj->spinRot_Beam);' in tick_spin
 # A savestate restore can bring back instances that point at copies built
@@ -148,10 +149,9 @@ refresh = body(warp, 'static void AH_WarpPad_ApRefreshCopies(struct GameTracker 
 assert 's_apBeamHueSource[slot][0] == (uintptr_t)retail' in refresh and 'PSX_GET(PSX_GET(retail->headers)[0].ptrCommandList)' in refresh
 assert 'AH_WarpPad_ApHueModel(retail, rgb, slot, use == AP_BEAM_USE_FILTER)' in refresh
 assert 's_apBeam->model[slot].numHeaders = 0;' in refresh
-destroy = body(warp, 'void AH_WarpPad_ThDestroy(struct Thread *t)')
-beam_death = destroy[destroy.index('INSTANCE_Death(instArr[WPIS_OPEN_BEAM]);'):]
-beam_death = beam_death[:beam_death.index('WPIS_OPEN_RING1')]
-assert 'AH_WarpPad_ApFilterOf(t)' in beam_death and 'INSTANCE_Death(apFilter);' in beam_death
+destroy = body(warp, 'void AH_WarpPad_ThDestroy(struct Thread *t)').split('#else')[0]
+assert 'JitPools.instance.taken.first' in destroy
+assert 'inst->thread == t && inst != t->inst' in destroy and 'INSTANCE_Death(inst);' in destroy
 # The wisps take the state wisp model; open and stage 2 open keep apart copies.
 assert 'AH_WarpPad_ApWispModel(wispModel, AP_PadLook(levelID, warppadObj->levelID))' in build
 assert 'INSTANCE_Birth3D(wispModel, "bottomRing", t);' in build
@@ -166,14 +166,14 @@ assert 'use * AP_BEAM_PALETTES + palette' in slot and '#define AP_BEAM_PALETTES 
 assert 'look == AP_PAD_LOOK_DONE ? 2' in slot and 'AP_PAD_LOOK_STAGE2_OPEN) ? 0 : 1' in slot
 assert 'AH_WarpPad_ApCopySlot(AP_BEAM_USE_BEAM, look)' in warp and 'AH_WarpPad_ApCopySlot(AP_BEAM_USE_WISP, look)' in warp
 # The Done branch retains the replay condition and now uses a grey model.
-done_at = build.index('WPIS_CLOSED_X] = newInst;')
-done = build[done_at:build.index('\t\treturn;\n\t}', done_at)]
-assert 'AP_PadDoneBeam(AP_PadLook(levelID, warppadObj->levelID),' in done
-assert 'AP_PadReplayable(levelID, warppadObj->levelID)' in done
+done_at = build.index('int doneBeam = AP_PadDoneBeam(')
+done = build[done_at:build.index('\t\treturn 1;\n\t}', done_at)]
+assert 'AP_PadDoneBeam(AP_PadLook(levelID, levelID),' in done
+assert 'AP_PadReplayable(levelID, levelID)' in done
 assert 'AH_WarpPad_ApBeamModel(gGT->modelPtr[STATIC_BEAM], AP_PAD_LOOK_DONE)' in done
-assert 'INSTANCE_Birth3D(doneBeam, "beam", t);' in done
+assert 'INSTANCE_Birth3D(doneModel, "beam", t);' in done
 assert 'warppadObj->slots.inst[WPIS_OPEN_BEAM] = newInst;' in done
-assert 'colorRGBA' not in done and 'ApWispModel' not in done, 'shaped grey beam, no wisps'
+assert 'colorRGBA' not in done[done.index('if (doneBeam)'):] and 'ApWispModel' not in done, 'shaped grey beam, no wisps'
 assert 'beamFilter' not in done and 'AP_PadLookBeamAlpha(AP_PAD_LOOK_DONE)' in done, 'Done strength, no filter'
 # The rebuild key follows enterability, so a Done pad that stops being enterable
 # while its state stays 5 loses the beam on the next rebuild (A2-45; the A3-12

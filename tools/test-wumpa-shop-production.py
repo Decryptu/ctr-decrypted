@@ -170,8 +170,9 @@ tracker = body(text('ap/ap_tracker.c'), 'static void AP_TrackerDraw(void)')
 check('the tracker hub tab draws the shop line',
       'AP_WumpaShopHubTrackerLine(GEM_STONE_VALLEY+ap_tracker.hub,line,(int)sizeof line)' in tracker)
 tline = body(text('ap/ap_wumpa_shop_ui.c'), 'int AP_WumpaShopHubTrackerLine(')
-check('the shop line tallies the shop page\'s own slot states',
-      'states[k] = AP_WShopSlotState(hub, k);' in tline and 'AP_WumpaShopTallyStates(states, ctr_wumpa_shop.slots)' in tline)
+check('the tracker tallies AP logic for unchecked slots independently of the wallet',
+      'AP_ContentCodeChecked(code)' in tline and 'AP_LocationLogicState(code)' in tline
+      and tline.index('AP_LocationLogicState(code)') < tline.index('ap_net_wumpa_ready()'))
 cfg = text('ap/ap_seedcfg.cpp')
 check('the block parser sits before the plan admission',
       cfg.index('#include "ap_wumpa_shop_parser.hpp"') < cfg.index('#include "ap_content_plan_impl.hpp"'))
@@ -190,9 +191,9 @@ check('the shop name column ends one font-measured character cell before the pri
 check('shop widths come from the engine font function, not a character count',
       'DecalFont_GetLineWidthStrlen((char *)s, len, FONT_SMALL)' in ui and 'strlen(name) > 34' not in row)
 check('the selected row scrolls and the others clip',
-      'AP_TextMarquee(' in row and 'AP_TextClipLen(' in row and row.index('if (selected)') < row.index('AP_TextClipLen('))
+      'DecalFont_DrawLineBox(name,' in row and 'selected ? TEXT_MARQUEE : TEXT_ELLIPSIS' in row)
 check('the marquee restarts when the cursor moves or the page opens',
-      ui.count('ap_wshop.marqueeFrame = 0;') >= 2)
+      ui.count('DecalFont_ResetLineBox(TEXT_SLOT_SHOP);') >= 2)
 
 print('FAILED' if failures else 'all passed')
 sys.exit(1 if failures else 0)

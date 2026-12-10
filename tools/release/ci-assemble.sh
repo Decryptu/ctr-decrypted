@@ -22,7 +22,8 @@ output="$5"
 # One solo runtime per client archive (tools/release/release_policy.py TARGETS).
 for target in windows-x86 linux-x86_64 linux-arm64 macos-arm64; do
 	python tools/solo/build-runtime.py --platform "$target" \
-		--apworld "$apworld" --out "solo-runtimes/$target" --cache solo-runtime-cache
+		--apworld "$apworld" --apworld-source . --apworld-commit HEAD \
+		--out "solo-runtimes/$target" --cache solo-runtime-cache
 done
 
 python3 tools/release/assemble-release.py \
@@ -37,7 +38,7 @@ python3 tools/release/assemble-release.py \
 
 python3 tools/verify-release.py "$output" \
 	--version "v${version#v}" \
-	--pre-sign --require-solo-runtime
+	--pre-sign --require-solo-runtime --apworld-source . --apworld-commit HEAD
 
 # The macOS app was sealed again with the release folder inside: install and
 # start it as a player would.

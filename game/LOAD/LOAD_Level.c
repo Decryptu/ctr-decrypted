@@ -1,4 +1,10 @@
 #include <common.h>
+#ifdef CTR_CUSTOM_TRACKS
+#include <platform/native_custom_tracks.h>
+#endif
+#if defined(CTR_NATIVE) && defined(CTR_INTERNAL)
+#include <platform/native_savestate.h>
+#endif
 
 // NOTE(aalhendi): packID is the other hub's pack, as returned by
 // LOAD_GetAdvPackIndex(). The current hub uses 3 - that index.
@@ -65,6 +71,12 @@ void LOAD_LevelFile(int levelID)
 {
 	struct GameTracker *gGT = GAME_TRACKER;
 
+#ifdef CTR_CUSTOM_TRACKS
+	CustomTrack_ClearResidentSource();
+#endif
+#if defined(CTR_NATIVE) && defined(CTR_INTERNAL)
+	NativeSaveState_BeginLevelLoad();
+#endif
 	// A new level invalidates the previous mask-model hints.
 	sdata->modelMaskHints3D = 0;
 
@@ -74,6 +86,11 @@ void LOAD_LevelFile(int levelID)
 	CTR_PSX_MEMORY_BARRIER();
 
 	gGT->prevLEV = gGT->levelID;
+#ifdef CTR_AP
+	// A4-60c: leaving the hub behind name entry records the garage, so the
+	// adventure starts exactly as it does from the garage.
+	gGT->prevLEV = AP_HubNameEntry_OnLevelFile(gGT->prevLEV, levelID);
+#endif
 	gGT->levelID = levelID;
 
 	// disable all rendering except checkeredFlag

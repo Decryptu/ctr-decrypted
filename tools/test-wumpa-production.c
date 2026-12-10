@@ -5,6 +5,7 @@
 //   cc -m32 -Wall -Wextra -DCTR_NATIVE -DCTR_AP -I ap -I . -I include -o /tmp/test-wumpa-production tools/test-wumpa-production.c -lm
 
 struct sData sdata_static;
+void AP_NavRec_NoteWumpaGrant(int amount) { (void)amount; }
 
 static int onTrack;
 static int modifyCalls;

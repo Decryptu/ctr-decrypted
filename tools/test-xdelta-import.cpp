@@ -15,7 +15,8 @@
 // directory placed after the data (second pass), duplicate pairs; tail
 // cutting; race, arena and other classification with every skip text; the
 // descriptor (titles, laps, relic targets, wrong patch); determinism of pins
-// and hashes; install and reinstall; the package UUID recipe.
+// and hashes; install and reinstall; the package UUID recipe; a level, map
+// and VRM inside one changed disc file; a replaced adventure hub.
 #include "harness-support/posix_compat.h"
 #include "harness-support/posix_links.h"
 #include <utime.h>
@@ -54,10 +55,16 @@ extern "C" int XdeltaImportTest_InstallDescriptors(const XdeltaImportScan *scan,
                                                    const char *assets, int *kept, int *needsLaps, char *note,
                                                    size_t noteSize);
 extern "C" const char *XdeltaImportTest_KnownName(const char *levSha256);
+extern "C" void XdeltaImportTest_HideLev(const char *hash);
 extern "C" const char *XdeltaImportTest_CuratedName(const char *patchSha256, int bigfileIndex);
 extern "C" int XdeltaImport_TestOldCopyState(const XdeltaImportScan *scan, unsigned int item, const char *assets);
 extern "C" void XdeltaImportTest_AddCurated(const char *patchSha256, int bigfileIndex, const char *name);
-extern "C" void XdeltaImportTest_History(const char *assets, const char *sha, char *out, size_t size);
+extern "C" void XdeltaImportTest_AddCuratedFull(const char *patchSha256, int bigfileIndex, const char *name, const char *author, const char *key);
+extern "C" void XdeltaImportTest_ClearCurated();
+extern "C" const char *XdeltaImportTest_CuratedAuthor(const char *patchSha256, int bigfileIndex);
+extern "C" const char *XdeltaImportTest_CuratedKey(const char *patchSha256, int bigfileIndex);
+extern "C" void XdeltaImportTest_History(const char *assets, const char *sha, char *out, size_t size,
+                                        const XdeltaImportSummary *summary = nullptr);
 extern "C" void XdeltaImportTest_PackLabel(const char *stem, char *out, size_t size);
 using Bytes = std::vector<unsigned char>;
 static int checks, failures;
@@ -118,7 +125,7 @@ enum { START = 0x15, FINISH = 0x23, PU_RANDOM = 8, STATIC_TIME1 = 0x5c, STATIC_T
 #define BODY_MODELS 0xa80
 #define BODY_PTRMAP 0x1200
 
-struct LevSpec { bool race = true; bool crystals = false; bool letters = true; bool relic = true; unsigned seed = 1; size_t junk = 0; };
+struct LevSpec { bool race = true; bool crystals = false; bool letters = true; bool relic = true; unsigned seed = 1; size_t junk = 0; bool navigation = true; };
 
 static Bytes make_lev(const LevSpec &s)
 {
@@ -127,7 +134,9 @@ static Bytes make_lev(const LevSpec &s)
     if (s.letters) { models.push_back(LETTER_C); models.push_back(LETTER_T); models.push_back(LETTER_R); }
     if (s.crystals) for (int i = 0; i < 3; i++) models.push_back(CRYSTAL);
     const uint32_t n = (uint32_t)models.size();
-    std::vector<uint32_t> slots = {0x10, 0x14c, 0x188, BODY_NAV, BODY_NAV + 4, BODY_NAV + 8};
+    std::vector<uint32_t> slots = {0x10, 0x14c};
+    if (s.navigation)
+        slots.insert(slots.end(), {0x188, BODY_NAV, BODY_NAV + 4, BODY_NAV + 8});
     for (uint32_t i = 0; i < n; i++) slots.push_back(BODY_INST + i * 0x40 + 0x10);
     const size_t size = 4 + BODY_PTRMAP + 4 + slots.size() * 4;
     Bytes b(size, 0);
@@ -146,9 +155,12 @@ static Bytes make_lev(const LevSpec &s)
     put32(b, 4 + 0x14c, BODY_CHECK);
     if (s.race)
         for (int i = 0; i < 35; i++) { std::memset(&b[4 + BODY_CHECK + i * 12 + 8], 0xff, 4); b[4 + BODY_CHECK + i * 12 + 8] = (unsigned char)((i + 1) % 35); }
-    put32(b, 4 + 0x188, BODY_NAV);
-    const uint32_t heads[] = {0x740, 0x880, 0x9c0};
-    for (int i = 0; i < 3; i++) { put32(b, 4 + BODY_NAV + i * 4, heads[i]); b[4 + heads[i]] = 0xfd; b[4 + heads[i] + 1] = 0xec; b[4 + heads[i] + 2] = 4; }
+    if (s.navigation)
+    {
+        put32(b, 4 + 0x188, BODY_NAV);
+        const uint32_t heads[] = {0x740, 0x880, 0x9c0};
+        for (int i = 0; i < 3; i++) { put32(b, 4 + BODY_NAV + i * 4, heads[i]); b[4 + heads[i]] = 0xfd; b[4 + heads[i] + 1] = 0xec; b[4 + heads[i] + 2] = 4; }
+    }
     put32(b, 4 + BODY_PTRMAP, (uint32_t)slots.size() * 4);
     for (size_t i = 0; i < slots.size(); i++) put32(b, 4 + BODY_PTRMAP + 4 + i * 4, slots[i]);
     put32(b, 4 + 0x1100, s.seed); /* Distinguishes otherwise equal tracks. */
@@ -404,6 +416,8 @@ static ScanResult scan(const std::string &patch, const std::string &disc, const 
     return r;
 }
 
+extern "C" int XdeltaImportTest_RenameWithoutMarker(XdeltaImportScan *, unsigned int, const char *);
+
 static const XdeltaImportItem *item_for(const XdeltaImportSummary *s, int index)
 {
     for (unsigned i = 0; i < s->count; i++) if (s->items[i].bigfileIndex == index) return &s->items[i];
@@ -559,11 +573,10 @@ int main()
     /* Normalization grants no mode capability and cannot repair bad payloads. */
     {
         DiscSpec changed = base;
-        LevSpec spec; spec.seed = 44;
+        LevSpec spec; spec.seed = 44; spec.navigation = false;
         Bytes ordinary = make_lev(spec);
-        put32(ordinary, 4 + 0x188, 0); /* No AI table, TT remains allowed. */
         changed.bigfile[1] = alternate_lev(ordinary);
-        spec.seed = 45; spec.race = false;
+        spec.seed = 45; spec.race = false; spec.navigation = true;
         ordinary = make_lev(spec);
         changed.bigfile[3] = alternate_lev(ordinary);
         spec.seed = 46; spec.race = true;
@@ -698,7 +711,8 @@ int main()
         changed.bigfile.push_back(filler);                     /* 259 */
         CHECK(XdeltaImport_CutVrm(changed.bigfile[237].data(), changed.bigfile[237].size()) != changed.bigfile[237].size(),
               "fixture: VRM with trailing bytes cuts short");
-        ScanResult r = scan(write_file("Following.xdelta", encode(baseDisc, make_disc(changed))), discPath);
+        const std::string followingPatch = write_file("Following.xdelta", encode(baseDisc, make_disc(changed)));
+        ScanResult r = scan(followingPatch, discPath);
         CHECK(r.ok, "following-texture scan succeeds");
         if (r.ok)
         {
@@ -720,14 +734,36 @@ int main()
             CHECK(leader && !std::strcmp(leader->title, "Following track 1") && normalLeader && !std::strcmp(normalLeader->title, "Following track 2") &&
                   normalized && !std::strcmp(normalized->title, "Following track 3") && ordinary && !std::strcmp(ordinary->title, "Following track 4"),
                   "following pairs are numbered after every ordinary pair");
-            CHECK(last && last->offered && !std::strcmp(last->title, "Following track 5") && !std::strcmp(last->trackKey, "following-track-5"),
+            CHECK(last && last->offered && !std::strcmp(last->title, "Following track 6") && !std::strcmp(last->trackKey, "following-track-6"),
                   "a following pair after refused ones takes the next number");
+            if (normalized && last)
+            {
+                XdeltaImportTest_HideLev(normalized->levSha256);
+                ScanResult hidden = scan(followingPatch, discPath);
+                XdeltaImportTest_HideLev("");
+                CHECK(hidden.ok, "the following-texture scan with a hidden LEV succeeds");
+                if (hidden.ok)
+                {
+                    const auto *summary = XdeltaImport_Summary(hidden.scan);
+                    const auto *skip = item_for(summary, 230);
+                    const auto *next = item_for(summary, 257);
+                    CHECK(skip && !skip->offered && !std::strcmp(skip->reason, "This level was left unused in the adventure."),
+                          "a hidden following pair is skipped");
+                    CHECK(next && next->offered && !std::strcmp(next->pin, last->pin),
+                          "a later following pair keeps its package pin");
+                }
+                XdeltaImport_Free(&hidden.scan);
+            }
+            const auto *failed = item_for(s, 242);
+            CHECK(failed && !failed->offered && !std::strcmp(failed->title, "Following track 5") &&
+                  !std::strncmp(failed->reason, "Files failed checks: ", 21),
+                  "a following pair the verifier refuses keeps its number and says why");
             std::vector<int> refusals;
             for (unsigned i = 0; i < s->count; i++)
                 if (!std::strcmp(s->items[i].reason, "No valid preceding texture file")) refusals.push_back(s->items[i].bigfileIndex);
-            CHECK(refusals == std::vector<int>({236, 239, 242, 245, 251, 254}), "deferred refusals keep their diagnostic order");
+            CHECK(refusals == std::vector<int>({236, 239, 245, 251, 254}), "deferred refusals keep their diagnostic order");
             CHECK(line_with(s, "Following track 3") == normalized, "a duplicate following pair is refused, not listed as the same track");
-            for (int slot : {236, 239, 242, 245, 251, 254})
+            for (int slot : {236, 239, 245, 251, 254})
             {
                 const auto *it = item_for(s, slot);
                 CHECK(it && !it->offered && !it->pin[0] && !std::strcmp(it->reason, "No valid preceding texture file") &&
@@ -742,11 +778,11 @@ int main()
             for (unsigned i = 0; i < s->count; i++)
                 if (s->items[i].offered) { offered++; titles.insert(s->items[i].title); }
             CHECK(offered == 5 && titles == std::set<std::string>({"Following track 1", "Following track 2", "Following track 3",
-                                                                    "Following track 4", "Following track 5"}),
-                  "refused following pairs use no track number");
-            /* 237, 243, 246, 248, 249, 255 and seven fillers (232 is in the overlay range):
-               refused pairs give their VRM back. */
-            CHECK(line_with(s, "Other changed files (13)"), "refused following VRMs stay in the other count");
+                                                                    "Following track 4", "Following track 6"}),
+                  "refused following pairs use no track number, except a verifier refusal");
+            /* 237, 246, 248, 249, 255 and seven fillers (232 is in the overlay range):
+               refused pairs give their VRM back; 243 stays with its verifier-refused level. */
+            CHECK(line_with(s, "Other changed files (12)"), "refused following VRMs stay in the other count");
             if (normalized && normalized->offered)
             {
                 const unsigned index = unsigned(normalized - s->items);
@@ -775,6 +811,216 @@ int main()
                     &rows, error, sizeof error);
                 CHECK(rows.size() == 1 && rows[0].local.xdelta, "following pair reloads and verifies");
             }
+        }
+        XdeltaImport_Free(&r.scan);
+    }
+
+    /* A level inside a changed disc file outside BIGFILE: the level with an
+       empty map of its own, its tagged delta map at the next sector, then its
+       VRM at the sector after that. It is offered after every BIGFILE pair
+       and keeps its file and offsets in the provenance. */
+    {
+        auto pad = [](Bytes &b) { b.resize((b.size() + 2047) / 2048 * 2048, 0); };
+        /* Returns the disc file; `normalized` gets the ordinary-map level the importer must build. */
+        auto embedded_file = [&](LevSpec spec, Bytes &normalized, Bytes &vrm, bool withMap, bool withVrm) {
+            normalized = make_lev(spec);
+            const Bytes alt = alternate_lev(normalized);
+            const uint32_t map = NativeLev::word(alt.data());
+            Bytes file(alt.begin(), alt.begin() + 4 + map);
+            NativeLev::append(file, 0); /* Its own map: empty. */
+            pad(file);
+            if (withMap) file.insert(file.end(), alt.begin() + 4 + map, alt.end());
+            pad(file);
+            vrm = make_vrm(spec.seed, 0);
+            if (withVrm) file.insert(file.end(), vrm.begin(), vrm.end());
+            pad(file);
+            file.insert(file.end(), 3000, 0x66); /* Other data the pack keeps after it. */
+            return file;
+        };
+        DiscSpec changed = base;
+        LevSpec spec; spec.seed = 80;
+        Bytes tribalLev, tribalVrm, unused, unusedVrm;
+        changed.files["TRIBAL.BIN"] = embedded_file(spec, tribalLev, tribalVrm, true, true);
+        spec.seed = 81;
+        changed.files["NOMAP.BIN"] = embedded_file(spec, unused, unusedVrm, false, true);
+        spec.seed = 82;
+        changed.files["NOVRM.BIN"] = embedded_file(spec, unused, unusedVrm, true, false);
+        spec.seed = 83;
+        changed.files["PLAIN.BIN"] = make_lev(spec); /* Its own map is not empty: not this shape. */
+        spec.seed = 84; spec.race = false;
+        Bytes arenaLev, arenaVrm;
+        changed.files["SIDE.BIN"] = embedded_file(spec, arenaLev, arenaVrm, true, true);
+        spec.seed = 86; spec.race = true;
+        Bytes lineLev, lineVrm;
+        Bytes line = embedded_file(spec, lineLev, lineVrm, true, true);
+        line[4 + BODY_CHECK + 34 * 12 + 8] = 34;                  /* Checkpoints 0 to 34, the last leads to itself */
+        changed.files["LINE.BIN"] = line;
+        spec.seed = 87;
+        Bytes shortLev, shortVrm;
+        Bytes shortFile = embedded_file(spec, shortLev, shortVrm, true, false);
+        {
+            const uint32_t map = NativeLev::word(shortFile.data());
+            const size_t mapAt = (8 + map + 2047) / 2048 * 2048;
+            const size_t end = NativeLev::tagged_stream_end(shortFile.data(), shortFile.size(), mapAt);
+            shortFile.resize(end); /* The map ends the file: the next sector is past its end. */
+        }
+        changed.files["ZSHORT.BIN"] = shortFile;
+        spec.seed = 85;
+        changed.bigfile[11] = make_lev(spec);                     /* An ordinary BIGFILE track, numbered first */
+        CHECK(XdeltaImport_CutLev(changed.files["TRIBAL.BIN"].data(), changed.files["TRIBAL.BIN"].size()) == 4 + BODY_PTRMAP + 4,
+              "fixture: the cutter alone stops at the level's empty map");
+        const std::string patchPath = write_file("Embedded.xdelta", encode(baseDisc, make_disc(changed)));
+        ScanResult r = scan(patchPath, discPath);
+        CHECK(r.ok, "embedded-level scan succeeds");
+        if (r.ok)
+        {
+            const auto *s = XdeltaImport_Summary(r.scan);
+            const int levIndex = CTR_XDELTA_EMBEDDED_INDEX_BASE + 1;
+            const auto *tribal = item_for(s, levIndex + 8); /* LINE, NOMAP, NOVRM and SIDE sort first. */
+            const auto *ordinary = item_for(s, 11);
+            CHECK(ordinary && ordinary->offered && !std::strcmp(ordinary->title, "Embedded track 1"), "the BIGFILE track keeps its number");
+            CHECK(tribal && tribal->offered && sha_hex(tribalLev) == tribal->levSha256 && sha_hex(tribalVrm) == tribal->vrmSha256 &&
+                  std::strstr(tribal->tags, "Race TT Arcade") && !std::strcmp(tribal->title, "Embedded track 4"),
+                  "a level inside a disc file is offered with its own map and VRM");
+            const auto *lineRow = item_for(s, levIndex);
+            CHECK(lineRow && !lineRow->offered && !std::strcmp(lineRow->title, "Embedded track 2") &&
+                  !std::strcmp(lineRow->reason, "Course has no lap loop: its pack's code ends the race"),
+                  "a disc-file course without a lap loop is refused with its reason");
+            const auto *noMap = item_for(s, levIndex + 2);
+            CHECK(noMap && !noMap->offered && !std::strcmp(noMap->title, "Level in NOMAP.BIN") &&
+                  !std::strcmp(noMap->reason, "Level format not supported: no pointer map after it"),
+                  "a disc-file level without a map after it gets a specific row");
+            const auto *noVrm = item_for(s, levIndex + 4);
+            CHECK(noVrm && !noVrm->offered && !std::strcmp(noVrm->title, "Level in NOVRM.BIN") &&
+                  !std::strcmp(noVrm->reason, "No valid texture file after its map"),
+                  "a disc-file level without a VRM after its map gets a specific row");
+            const auto *shortRow = item_for(s, levIndex + 10);
+            CHECK(shortRow && !shortRow->offered && !std::strcmp(shortRow->title, "Level in ZSHORT.BIN") &&
+                  !std::strcmp(shortRow->reason, "No valid texture file after its map"),
+                  "a map that ends the file is refused without reading past it");
+            const auto *side = item_for(s, levIndex + 6);
+            CHECK(side && !side->offered && !std::strcmp(side->title, "Embedded track 3") &&
+                  !std::strcmp(side->reason, "Not a race track (no lap checkpoints)"),
+                  "a disc-file level takes the same race checks as any entry");
+            const auto *code = line_with(s, "Game code (");
+            CHECK(code && !std::strstr(code->title, "TRIBAL.BIN") && std::strstr(code->title, "LINE.BIN") &&
+                  std::strstr(code->title, "NOMAP.BIN") && std::strstr(code->title, "PLAIN.BIN") && std::strstr(code->title, "+2"),
+                  "only a file whose track is offered leaves the code line");
+            unsigned offered = 0;
+            for (unsigned i = 0; i < s->count; i++) offered += s->items[i].offered;
+            CHECK(offered == 2, "one BIGFILE track and one disc-file track are offered");
+            ScanResult again = scan(patchPath, discPath);
+            const auto *same = again.ok ? item_for(XdeltaImport_Summary(again.scan), levIndex + 8) : nullptr;
+            CHECK(same && tribal && !std::strcmp(same->pin, tribal->pin), "a disc-file track has the same pin on every scan");
+            XdeltaImport_Free(&again.scan);
+            if (tribal && tribal->offered)
+            {
+                const unsigned index = unsigned(tribal - s->items);
+                char error[256];
+                char plan[16384], planKey[65], planRev[65], why[256];
+                CHECK(XdeltaImport_PlanDescriptor(r.scan, index, plan, sizeof plan, planKey, planRev, why, sizeof why) == 0 &&
+                      !std::strcmp(why, "a seed cannot name a track inside a disc file yet"),
+                      "a disc-file track is not planned into a seed descriptor (locator holds 0 to 4095)");
+                CHECK(XdeltaImport_RenameItem(r.scan, index, "Tribal course", error, sizeof error), "disc-file track survives rename");
+                s = XdeltaImport_Summary(r.scan);
+                tribal = item_for(s, levIndex + 8);
+                std::vector<unsigned char> selected(s->count, 0); selected[index] = 1;
+                const std::string assets = root + "/embedded-assets";
+                mkdir(assets.c_str(), 0755);
+                CHECK(XdeltaImport_Install(r.scan, selected.data(), assets.c_str(),
+                                          CTR_XDELTA_INSTALL_PACKAGES | CTR_XDELTA_INSTALL_ROOM, error, sizeof error) == 1,
+                      "disc-file track installs");
+                const std::string folder = assets + "/tracks/packages/" + tribal->pin;
+                const std::string stem = folder + "/original/bigfile-" + std::to_string(levIndex + 8);
+                CHECK(read_file(stem + ".lev") == tribalLev && read_file(stem + ".vrm") == tribalVrm,
+                      "installed files are the joined level and the VRM after its map");
+                const Bytes source = read_file(folder + "/metadata/xdelta-source.json");
+                const auto provenance = nlohmann::json::parse(source.begin(), source.end(), nullptr, false);
+                const Bytes &file = changed.files["TRIBAL.BIN"];
+                CHECK(!provenance.is_discarded() && provenance["bigfile_index"] == levIndex + 8 &&
+                      provenance["lev_normalizer_version"] == 1 && provenance["disc_file"]["path"] == "TRIBAL.BIN" &&
+                      provenance["disc_file"]["sha256"] == sha_hex(file) && provenance["disc_file"]["lev_offset"] == 0 &&
+                      provenance["disc_file"]["map_offset"] == 0x1800 && provenance["disc_file"]["vrm_offset"] == 0x2000 &&
+                      provenance["normalized_lev_sha256"] == sha_hex(tribalLev),
+                      "provenance names the disc file and offsets after a rename");
+                std::vector<CustomPackageStoreEntry> rows;
+                CustomPackage_ScanStore((assets + "/tracks/packages").c_str(),
+                    [](const CustomPackageStoreEntry *e, void *c) { if (e->verified) static_cast<std::vector<CustomPackageStoreEntry> *>(c)->push_back(*e); },
+                    &rows, error, sizeof error);
+                CHECK(rows.size() == 1 && rows[0].local.xdelta && rows[0].local.bigfileIndex == levIndex + 8,
+                      "disc-file track reloads and verifies");
+            }
+        }
+        XdeltaImport_Free(&r.scan);
+    }
+
+    /* Unchanged disc files that start with a level never take one of the
+       eight places a changed file needs. */
+    {
+        DiscSpec before = base;
+        for (int i = 0; i < 8; i++)
+        {
+            LevSpec same; same.seed = 120 + i;
+            Bytes ordinary = make_lev(same);
+            before.files["A" + std::to_string(i) + ".BIN"] = alternate_lev(ordinary); /* Bounded level header */
+        }
+        const Bytes beforeDisc = make_disc(before);
+        DiscSpec after = before;
+        LevSpec spec; spec.seed = 130;
+        Bytes lev = make_lev(spec);
+        const Bytes alt = alternate_lev(lev);
+        const uint32_t map = NativeLev::word(alt.data());
+        Bytes file(alt.begin(), alt.begin() + 4 + map);
+        NativeLev::append(file, 0);
+        file.resize((file.size() + 2047) / 2048 * 2048, 0);
+        file.insert(file.end(), alt.begin() + 4 + map, alt.end());
+        file.resize((file.size() + 2047) / 2048 * 2048, 0);
+        const Bytes vrm = make_vrm(130, 0);
+        file.insert(file.end(), vrm.begin(), vrm.end());
+        after.files["TRACK.BIN"] = file;
+        const std::string disc2 = write_file("base-embedded.bin", beforeDisc);
+        ScanResult r = scan(write_file("Places.xdelta", encode(beforeDisc, make_disc(after))), disc2);
+        CHECK(r.ok, "places scan succeeds");
+        if (r.ok)
+        {
+            const auto *track = item_for(XdeltaImport_Summary(r.scan), CTR_XDELTA_EMBEDDED_INDEX_BASE + 1);
+            CHECK(track && track->offered && sha_hex(lev) == track->levSha256, "eight unchanged level files do not crowd out a changed one");
+        }
+        XdeltaImport_Free(&r.scan);
+    }
+
+    /* A replaced adventure hub (VRM, LEV with an external map, pointer map)
+       gets its own row instead of counting with other files. */
+    {
+        DiscSpec changed = base;
+        while (changed.bigfile.size() < 230) changed.bigfile.push_back(Bytes(10, 0));
+        auto hub = [](unsigned seed, bool goodPtr) {
+            LevSpec s; s.seed = seed; s.race = false; s.relic = false; s.letters = false;
+            const Bytes ordinary = make_lev(s);
+            const uint32_t map = NativeLev::word(ordinary.data());
+            Bytes lev(ordinary.begin(), ordinary.begin() + 4 + map);
+            put32(lev, 0, 0x80000000u | (uint32_t)(lev.size() - 4));
+            Bytes ptr(ordinary.begin() + 4 + map, ordinary.end());
+            if (!goodPtr) put32(ptr, 0, NativeLev::word(ptr.data()) + 4);
+            return std::make_pair(lev, ptr);
+        };
+        auto citadel = hub(90, true);
+        changed.bigfile[212] = make_vrm(90, 0);
+        changed.bigfile[213] = citadel.first;
+        changed.bigfile[214] = citadel.second;
+        auto glacier = hub(91, false);                             /* Pointer map does not match its size */
+        changed.bigfile[210] = glacier.first;
+        changed.bigfile[211] = glacier.second;
+        ScanResult r = scan(write_file("Hub.xdelta", encode(baseDisc, make_disc(changed))), discPath);
+        CHECK(r.ok, "hub scan succeeds");
+        if (r.ok)
+        {
+            const auto *s = XdeltaImport_Summary(r.scan);
+            const auto *row = item_for(s, 213);
+            CHECK(row && !row->offered && !std::strcmp(row->title, "Citadel City hub") &&
+                  !std::strcmp(row->reason, "Adventure hub: not a race track"), "a replaced hub says it is not a race track");
+            CHECK(!item_for(s, 212) && !item_for(s, 214) && !item_for(s, 210), "hub files have one row; a broken map gets none");
+            CHECK(line_with(s, "Other changed files (2)"), "hub files leave the other count, the broken hub stays in it");
         }
         XdeltaImport_Free(&r.scan);
     }
@@ -1011,6 +1257,25 @@ int main()
         CHECK(t7 && !t7->offered && !std::strcmp(t7->reason, "Same track as Pack track 1"), "duplicate pair deduplicated");
         const XdeltaImportItem *t9 = item_for(s, 9);
         CHECK(t9 && t9->offered && !std::strcmp(t9->tags, "Race TT Arcade"), "grown entry offered; moved entries are not changes");
+        XdeltaImportTest_HideLev(sha_hex(cutLev).c_str());
+        ScanResult hidden = scan(patchPath, discPath);
+        XdeltaImportTest_HideLev("");
+        CHECK(hidden.ok, "scan succeeds with one hidden LEV");
+        if (hidden.ok)
+        {
+            const XdeltaImportSummary *hiddenSummary = XdeltaImport_Summary(hidden.scan);
+            for (int index : {1, 7})
+            {
+                const auto *item = item_for(hiddenSummary, index);
+                CHECK(item && !item->offered && !item->pin[0] &&
+                    !std::strcmp(item->reason, "This level was left unused in the adventure."),
+                    "the same LEV is skipped in either slot");
+            }
+            const auto *other = item_for(hiddenSummary, 9);
+            CHECK(other && t9 && other->offered && !std::strcmp(other->pin, t9->pin),
+                  "the next offered track keeps its original package pin");
+        }
+        XdeltaImport_Free(&hidden.scan);
         CHECK(!item_for(s, 11), "unchanged LEV after a moved entry is not offered");
         const XdeltaImportItem *code = line_with(s, "Game code (");
         CHECK(code && !std::strcmp(code->reason, "Code does not run in this client"), "code line");
@@ -1199,7 +1464,7 @@ int main()
             CHECK(e.local.xdelta && !std::strcmp(e.local.patchSha256, s->patchSha256), "store scan reads xdelta provenance");
             if (e.local.bigfileIndex == 1)
             {
-                CHECK(!e.local.relic && !std::strcmp(e.local.relicReason, "No relic times"), "relic needs descriptor times");
+                CHECK(!e.local.relic && !std::strcmp(e.local.relicReason, "No verified lap count"), "relic needs authored laps");
                 CHECK(e.local.ctrChallenge && !e.local.ctrChallengeReason[0], "CTR Challenge from one C, T and R");
             }
             else CHECK(e.local.bigfileIndex == 9 && !e.local.ctrChallenge && !std::strcmp(e.local.ctrChallengeReason, "No CTR letters"),
@@ -1501,8 +1766,9 @@ int main()
             }
         }
         XdeltaImport_Free(&c.scan);
-        /* Two tracks with one track key and version: the first keeps the
-           Play Solo descriptor, the second would replace its file. */
+        /* Two tracks with one track key and version and other files are two
+           builds (PS2): both keep a Play Solo descriptor, the second under
+           its own build file name when the client records it. */
         {
             nlohmann::json same = d;
             same["tracks"]["9"]["track_key"] = "snow-lane-key";
@@ -1522,8 +1788,8 @@ int main()
                 mkdir(twinAssets.c_str(), 0755);
                 CHECK(XdeltaImportTest_InstallDescriptors(twin.scan, sel.data(), twinAssets.c_str(), &kept, nullptr, note,
                                                           sizeof note) == 2 &&
-                      kept == 1 && !std::strcmp(note, "Long Road is not on Play Solo: another track in this patch has the same track key"),
-                      "one descriptor per track key and version");
+                      kept == 2 && !std::strstr(note, "is not on Play Solo"),
+                      "one descriptor per track key, version and files");
             }
             XdeltaImport_Free(&twin.scan);
         }
@@ -1536,6 +1802,39 @@ int main()
                                    "Pack descriptor not used: track_key must be a registry track key"),
               "a track_key that is not a registry key refuses the descriptor");
         XdeltaImport_Free(&k.scan);
+        /* A4-95 review: a descriptor value the package rules refuse (here a version that is not semver)
+           retries the build without the descriptor, and the track key it named must survive that. */
+        {
+            nlohmann::json retry = d;
+            retry["tracks"]["1"] = {{"title", "Retry Lane"}, {"track_key", "retry-lane-key"}, {"version", "1"}};
+            text = retry.dump();
+            write_file("Pack.ctrpack.json", Bytes(text.begin(), text.end()));
+            ScanResult rr = scan(patchPath, discPath);
+            CHECK(rr.ok, "A4-95 scan with a descriptor version the package rules refuse");
+            const XdeltaImportItem *r1 = rr.ok ? item_for(XdeltaImport_Summary(rr.scan), 1) : nullptr;
+            CHECK(r1 && r1->offered && !std::strcmp(r1->title, "Retry Lane") && !std::strcmp(r1->trackKey, "retry-lane-key"),
+                  "A4-95 the retried track keeps its descriptor title and key");
+            if (r1 && r1->offered)
+            {
+                const std::string assets = root + "/a495-retry-assets";
+                mkdir(assets.c_str(), 0755);
+                std::vector<unsigned char> sel(XdeltaImport_Summary(rr.scan)->count, 0);
+                sel[unsigned(r1 - XdeltaImport_Summary(rr.scan)->items)] = 1;
+                char error[256] = {};
+                CHECK(XdeltaImport_Install(rr.scan, sel.data(), assets.c_str(), CTR_XDELTA_INSTALL_PACKAGES | CTR_XDELTA_INSTALL_ROOM,
+                                           error, sizeof error) == 1, "A4-95 the retried track installs");
+                char skey[65], srev[65], splan[16384], serr[256];
+                CHECK(CustomPackage_StoreDescriptor(assets.c_str(), r1->pin, nullptr, skey, sizeof skey, srev, sizeof srev, splan, sizeof splan,
+                                                    serr, sizeof serr) != 0 && !std::strcmp(skey, "retry-lane-key"),
+                      "A4-95 the store reads the descriptor's key from the retried package");
+                char why[96];
+                const unsigned at = unsigned(r1 - XdeltaImport_Summary(rr.scan)->items);
+                CHECK(XdeltaImport_RenameItem(rr.scan, at, "Renamed Retry", why, sizeof why) &&
+                          !std::strcmp(item_for(XdeltaImport_Summary(rr.scan), 1)->trackKey, "retry-lane-key"),
+                      "A4-95 a rename after the retry keeps the key");
+            }
+            if (rr.ok) XdeltaImport_Free(&rr.scan);
+        }
         nlohmann::json wrong = d;
         wrong["patch_sha256"] = std::string(64, '0');
         text = wrong.dump();
@@ -1759,7 +2058,8 @@ int main()
             return assets;
         };
         /* Installs the patch's track 1 under `name` (default label when null); returns its pin. */
-        auto importAs = [&](const std::string &assets, const std::string &patchFile, const char *name, int expectState = -1) {
+        auto importAs = [&](const std::string &assets, const std::string &patchFile, const char *name,
+                            int expectState = -1, bool preserveEdit = false) {
             std::string pin;
             ScanResult r = scan(patchFile, discPath);
             CHECK(r.ok, "A3-20 scan");
@@ -1776,6 +2076,31 @@ int main()
                   "A3-20 install");
             pin = s->items[index].pin;
             XdeltaImport_Free(&r.scan);
+            if (name && !preserveEdit)
+            {
+                const auto store = assets + "/tracks/packages/";
+                const auto folder = store + pin;
+                const auto path = folder + "/metadata/xdelta-source.json";
+                const auto bytes = read_file(path);
+                auto source = nlohmann::json::parse(bytes.begin(), bytes.end());
+                source.erase("edited_title");
+                const auto legacy = source.dump();
+                const Bytes legacyBytes(legacy.begin(), legacy.end());
+                write_path(path, legacyBytes);
+                const auto manifestBytes = read_file(folder + "/manifest.json");
+                auto manifest = nlohmann::json::parse(manifestBytes.begin(), manifestBytes.end());
+                for (auto &file : manifest["files"])
+                    if (file["path"] == "metadata/xdelta-source.json")
+                    {
+                        file["bytes"] = legacyBytes.size();
+                        file["sha256"] = sha_hex(legacyBytes);
+                    }
+                const auto updated = manifest.dump();
+                const Bytes updatedBytes(updated.begin(), updated.end());
+                write_path(folder + "/manifest.json", updatedBytes);
+                pin = sha_hex(updatedBytes);
+                CHECK(std::rename(folder.c_str(), (store + pin).c_str()) == 0, "A3-20 install a historical fixture");
+            }
             return pin;
         };
         auto packages = [&](const std::string &assets) {
@@ -1839,6 +2164,13 @@ int main()
             const std::string newPin = importAs(assets, patch, nullptr, XDELTA_OLD_NONE);
             CHECK(packages(assets).size() == 4 && exists(assets, mine) && exists(assets, wrongSlot) && exists(assets, typed) && exists(assets, newPin),
                   "A3-20 a renamed copy is never replaced, also one that ends in the matching slot");
+        }
+        {
+            const std::string assets = fresh();
+            const std::string named = importAs(assets, patch, "Imported track slot 1", -1, true);
+            const std::string replacement = importAs(assets, patch, "Brand New Name", XDELTA_OLD_NONE);
+            CHECK(packages(assets).size() == 2 && exists(assets, named) && exists(assets, replacement),
+                  "An explicitly typed slot title stays installed on re-import");
         }
         /* A room that names the old copy keeps it. */
         {
@@ -1939,20 +2271,21 @@ int main()
         struct Row { int patch, slot; const char *name; }; /* name nullptr: a boss slot, generic. */
         const Row rows[] = {
             {0, 7, "Crazy In Kartmandu"},
-            {0, 15, "N-Gage Android Alley"},
+            {0, 15, "Android Alley N-Gage"},
             {0, 23, "Tomb Temple"},
             {0, 39, "Skull Cave"},
             {0, 41, "Arctic Alleyway"},
-            {0, 47, "N-Gage Deep Sea Driving"},
+            {0, 47, "Deep Sea Driving N-Gage"},
             {0, 49, "Wumpa World"},
-            {0, 57, "Drive-Thru Danger"},
+            {0, 57, "Drive Thru Danger"},
+            {0, 71, "Hellenic Hijinx"},
             {0, 79, "Crystal Caves"},
             {0, 119, "Dark Ruins"},
-            {0, 127, "N-Gage Assembly Lane"},
-            {0, 135, "N-Gage Out of Time"},
+            {0, 127, "Assembly Lane N-Gage"},
+            {0, 135, "Out Of Time N-Gage"},
             {1, 7, "Haunted Hovel"},
             {1, 9, nullptr},
-            {1, 23, "Dracula's Castle"},
+            {1, 23, "Draculas Castle"},
             {1, 39, "Lunatic Laboratory"},
             {1, 49, nullptr},
             {1, 55, "Sid's House"},
@@ -1961,6 +2294,7 @@ int main()
             {1, 135, "LEGO Dark Forest Dash"},
             {1, 153, nullptr},
             {1, 169, nullptr},
+            {2, 7, "Super Snocross"},
             {2, 9, "Matsuri"},
             {2, 31, "DK Shipwreck Shore"},
             {2, 39, "Kong Dungeon"},
@@ -1974,7 +2308,9 @@ int main()
             {3, 31, "Hasty Hedges"},
             {3, 39, "Holland"},
             {3, 47, "Motor Sports Land"},
-            {3, 135, "N-Gage Jungle Boogie"},
+            {3, 49, "Toxic Dash"},
+            {3, 71, "Hellenic Hijinx"},
+            {3, 135, "Jungle Boogie N-Gage"},
         };
         for (const Row &row : rows)
         {
@@ -1982,7 +2318,7 @@ int main()
             const std::string label = "curated slot " + std::to_string(row.patch) + ":" + std::to_string(row.slot);
             CHECK(row.name ? (got && !std::strcmp(got, row.name)) : !got, label.c_str());
         }
-        CHECK(sizeof rows / sizeof rows[0] == 37, "the tester table has 37 rows");
+        CHECK(sizeof rows / sizeof rows[0] == 41, "the slot fixtures cover 41 rows");
         for (int patch = 0; patch < 4; patch++)
         {
             int listed = 0;
@@ -1998,6 +2334,36 @@ int main()
         }
         CHECK(!XdeltaImportTest_CuratedName("00", 7) && !XdeltaImportTest_CuratedName(nullptr, 7), "an unknown patch has no curated names");
 
+        /* A4-95: Coco Team Racing track 3 is Tizi Madness by FrostedWombat; its folder key is the one the
+           generic title gave, so seeds made earlier still find their files. */
+        {
+            const char *coco = "17e43e108b7f732cb8302636f6984a3b0df59df6af517fffab0e860d00209b54";
+            CHECK(XdeltaImportTest_CuratedName(coco, 47) && !std::strcmp(XdeltaImportTest_CuratedName(coco, 47), "Tizi Madness"),
+                  "Coco track 3 (BIGFILE 47) is Tizi Madness");
+            CHECK(XdeltaImportTest_CuratedAuthor(coco, 47) && !std::strcmp(XdeltaImportTest_CuratedAuthor(coco, 47), "FrostedWombat"),
+                  "Coco track 3 is credited to FrostedWombat");
+            CHECK(XdeltaImportTest_CuratedKey(coco, 47) && !std::strcmp(XdeltaImportTest_CuratedKey(coco, 47), "cocoteamracing-track-3"),
+                  "Coco track 3 keeps its folder key");
+            char key[65];
+            CHECK(XdeltaImport_TrackKey("CocoTeamRacing track 3", key) && !std::strcmp(key, "cocoteamracing-track-3"),
+                  "the generic title gave exactly that key");
+            /* A4-95b: track 6 (BIGFILE 613) is Adventure Path, same author, key unchanged. */
+            CHECK(XdeltaImportTest_CuratedName(coco, 613) && !std::strcmp(XdeltaImportTest_CuratedName(coco, 613), "Adventure Path"),
+                  "Coco track 6 (BIGFILE 613) is Adventure Path");
+            CHECK(XdeltaImportTest_CuratedAuthor(coco, 613) && !std::strcmp(XdeltaImportTest_CuratedAuthor(coco, 613), "FrostedWombat"),
+                  "Coco track 6 is credited to FrostedWombat");
+            CHECK(XdeltaImportTest_CuratedKey(coco, 613) && !std::strcmp(XdeltaImportTest_CuratedKey(coco, 613), "cocoteamracing-track-6"),
+                  "Coco track 6 keeps its folder key");
+            CHECK(XdeltaImport_TrackKey("CocoTeamRacing track 6", key) && !std::strcmp(key, "cocoteamracing-track-6"),
+                  "the generic title gave exactly that key for track 6");
+            CHECK(XdeltaImportTest_CuratedKey(coco, 47) && std::strcmp(XdeltaImportTest_CuratedKey(coco, 47), XdeltaImportTest_CuratedKey(coco, 613)),
+                  "tracks 3 and 6 have different keys");
+            for (int slot : {5, 6, 608, 614})
+                CHECK(!XdeltaImportTest_CuratedName(coco, slot), "no other Coco slot is named by this row");
+            CHECK(!XdeltaImportTest_CuratedAuthor(patches[0], 47) && !XdeltaImportTest_CuratedKey(patches[0], 47),
+                  "the older curated rows have no author or key override");
+        }
+
         /* End to end on the synthetic patch: its hash is registered for slot 1 only. */
         ScanResult plain = scan(patchPath, discPath);
         CHECK(plain.ok, "scan before registering the curated row");
@@ -2005,6 +2371,155 @@ int main()
         {
             char sha[65];
             std::snprintf(sha, sizeof sha, "%s", XdeltaImport_Summary(plain.scan)->patchSha256);
+            /* A4-95 end to end: a track imported under its generic name is later named, credited and
+               given the folder key it already had. The files, the key and the revision stay; only the
+               title, the credit and so the manifest pin change. */
+            {
+                const XdeltaImportItem *old1 = item_for(XdeltaImport_Summary(plain.scan), 1);
+                CHECK(old1 && old1->offered && !std::strcmp(old1->title, "Pack track 1") && !std::strcmp(old1->trackKey, "pack-track-1"),
+                      "A4-95 the generic copy is Pack track 1 under pack-track-1");
+                const std::string assets = root + "/a495-assets";
+                mkdir(assets.c_str(), 0755);
+                char error[256] = {};
+                if (old1 && old1->offered)
+                {
+                    std::vector<unsigned char> sel(XdeltaImport_Summary(plain.scan)->count, 0);
+                    sel[unsigned(old1 - XdeltaImport_Summary(plain.scan)->items)] = 1;
+                    CHECK(XdeltaImport_Install(plain.scan, sel.data(), assets.c_str(),
+                                               CTR_XDELTA_INSTALL_PACKAGES | CTR_XDELTA_INSTALL_ROOM, error, sizeof error) == 1,
+                          "A4-95 the generic copy installs");
+                    const std::string oldPin = old1->pin, oldLev = old1->levSha256, oldVrm = old1->vrmSha256;
+                    XdeltaImportTest_AddCuratedFull(sha, 1, "Tizi Test", "Test Author", "pack-track-1");
+                    ScanResult named = scan(patchPath, discPath);
+                    CHECK(named.ok, "A4-95 scan with the named row");
+                    if (named.ok)
+                    {
+                        const XdeltaImportItem *n1 = item_for(XdeltaImport_Summary(named.scan), 1);
+                        CHECK(n1 && n1->offered && !std::strcmp(n1->title, "Tizi Test") && n1->nameSource == XDELTA_NAME_TESTER,
+                              "A4-95 the new title shows");
+                        CHECK(n1 && !std::strcmp(n1->trackKey, "pack-track-1"), "A4-95 the folder key does not move");
+                        CHECK(n1 && oldLev == n1->levSha256 && oldVrm == n1->vrmSha256, "A4-95 the LEV and VRM hashes do not move");
+                        CHECK(n1 && oldPin != n1->pin, "A4-95 the manifest pin follows the title and credit");
+                        char solo[16384], key[65], revision[65], why[160];
+                        CHECK(n1 && XdeltaImport_PlanDescriptor(named.scan, unsigned(n1 - XdeltaImport_Summary(named.scan)->items), solo, sizeof solo,
+                                                                key, revision, why, sizeof why) == 2, "A4-95 the named copy plans a descriptor (laps wait for the player)");
+                        auto pd = nlohmann::json::parse(solo, nullptr, false);
+                        CHECK(!pd.is_discarded() && pd["display_name"] == "Tizi Test" && pd["author"] == "Test Author" &&
+                              pd["content_id"] == "pack-track-1" && pd["id"] == "package/pack-track-1/1.0.0",
+                              "A4-95 the descriptor shows name and credit under the same ids");
+                        std::vector<unsigned char> sel2(XdeltaImport_Summary(named.scan)->count, 0);
+                        sel2[unsigned(n1 - XdeltaImport_Summary(named.scan)->items)] = 1;
+                        CHECK(XdeltaImport_Install(named.scan, sel2.data(), assets.c_str(),
+                                                   CTR_XDELTA_INSTALL_PACKAGES | CTR_XDELTA_INSTALL_ROOM, error, sizeof error) == 1,
+                              "A4-95 the named copy installs over the generic one");
+                        struct stat st;
+                        CHECK(stat((assets + "/tracks/packages/" + oldPin).c_str(), &st) == 0,
+                              "A4-95 the copy imported under the old title stays installed (it keeps the old name)");
+                        CHECK(stat((assets + "/tracks/packages/" + n1->pin).c_str(), &st) == 0, "A4-95 the named copy is a second package");
+                        CHECK(stat((assets + "/tracks/pack-track-1/original").c_str(), &st) == 0, "A4-95 one room folder serves both");
+                        /* Play Solo reads the installed package through the store, not the importer: both
+                           copies must give the same key and package id, the new one with the new name. */
+                        for (const char *pin : {oldPin.c_str(), (const char *)n1->pin})
+                        {
+                            char skey[65], srev[65], splan[16384], serr[256];
+                            const int kind = CustomPackage_StoreDescriptor(assets.c_str(), pin, nullptr, skey, sizeof skey, srev, sizeof srev,
+                                                                          splan, sizeof splan, serr, sizeof serr);
+                            CHECK(kind != 0, "A4-95 the store reads the installed copy");
+                            auto sd = nlohmann::json::parse(kind ? splan : "{}", nullptr, false);
+                            CHECK(kind && !sd.is_discarded() && !std::strcmp(skey, "pack-track-1") && sd["id"] == "package/pack-track-1/1.0.0" &&
+                                  sd["content_id"] == "pack-track-1",
+                                  "A4-95 the store descriptor keeps the same key and package id for the old and the new copy");
+                            if (kind && !sd.is_discarded() && std::string(pin) == n1->pin)
+                                CHECK(sd["display_name"] == "Tizi Test" && sd["author"] == "Test Author",
+                                      "A4-95 the store descriptor of the named copy shows name and credit");
+                        }
+                        /* A player's own name on a curated track changes the title, never the key. */
+                        char renameWhy[96];
+                        const unsigned namedIndex = unsigned(n1 - XdeltaImport_Summary(named.scan)->items);
+                        CHECK(XdeltaImport_RenameItem(named.scan, namedIndex, "My Tizi", renameWhy, sizeof renameWhy), "A4-95 rename a curated track");
+                        const XdeltaImportItem *r1 = item_for(XdeltaImport_Summary(named.scan), 1);
+                        CHECK(r1 && !std::strcmp(r1->title, "My Tizi") && !std::strcmp(r1->trackKey, "pack-track-1"),
+                              "A4-95 a rename keeps the curated folder key");
+                        /* A room made under the old title pins the uuid, revision and both file hashes. */
+                        char uuid[37], levPath[4096], vrmPath[4096];
+                        XdeltaImport_PackageUuid(sha, 1, uuid);
+                        const std::string oldFolder = assets + "/tracks/packages/" + oldPin;
+                        const unsigned long levSize = (unsigned long)read_file(oldFolder + "/original/bigfile-1.lev").size();
+                        const unsigned long vrmSize = (unsigned long)read_file(oldFolder + "/original/bigfile-1.vrm").size();
+                        CHECK(CustomPackage_FindPinnedFiles(assets.c_str(), "1.0.0", uuid, oldLev.c_str(), levSize,
+                                                            oldVrm.c_str(), vrmSize, levPath, sizeof levPath,
+                                                            vrmPath, sizeof vrmPath) != 0,
+                              "A4-95 a room made under the old title still resolves its files by hash");
+                    }
+                    XdeltaImport_Free(&named.scan);
+                    XdeltaImportTest_ClearCurated();
+                }
+            }
+            {
+                const std::string assets = root + "/a637-assets";
+                mkdir(assets.c_str(), 0755);
+                auto legacy = scan(patchPath, discPath);
+                const auto *import = XdeltaImport_Summary(legacy.scan);
+                const auto *item = import ? item_for(import, 1) : nullptr;
+                CHECK(item && item->offered, "A6-37 old package fixture is offered");
+                if (item && item->offered)
+                {
+                    unsigned index = unsigned(item - import->items);
+                    char error[256] = {};
+                    std::vector<unsigned char> selected(import->count, 0);
+                    selected[index] = 1;
+                    CHECK(XdeltaImportTest_RenameWithoutMarker(legacy.scan, index, "N-Gage Assembly Lane"),
+                          "A6-37 make a legacy package under its historical name");
+                    CHECK(XdeltaImport_Install(legacy.scan, selected.data(), assets.c_str(),
+                                               CTR_XDELTA_INSTALL_PACKAGES | CTR_XDELTA_INSTALL_ROOM,
+                                               error, sizeof error) == 1,
+                          "A6-37 install the historical package");
+                    const std::string pin = item->pin;
+                    const std::string store = assets + "/tracks/packages";
+                    const std::string path = store + "/" + pin + "/manifest.json";
+                    const auto manifest = read_file(path);
+                    CustomPackageStoreEntry entry = {};
+                    CHECK(CustomPackage_ScanStore(store.c_str(),
+                          [](const CustomPackageStoreEntry *row, void *context) {
+                              *static_cast<CustomPackageStoreEntry *>(context) = *row;
+                          }, &entry, error, sizeof error), "A6-37 scan the installed copy");
+                    CHECK(entry.verified && pin == entry.pin && manifest == read_file(path) &&
+                          !std::strcmp(entry.manifest.title, "N-Gage Assembly Lane") &&
+                          !std::strcmp(entry.displayTitle, "Assembly Lane N-Gage"),
+                          "A6-37 presentation title changes while manifest and package pin stay intact");
+                    char key[65], revision[65], descriptor[16384];
+                    CHECK(CustomPackage_StoreDescriptor(assets.c_str(), pin.c_str(), nullptr,
+                          key, sizeof key, revision, sizeof revision, descriptor, sizeof descriptor,
+                          error, sizeof error) && !std::strcmp(key, "n-gage-assembly-lane") &&
+                          std::strstr(descriptor, "Assembly Lane N-Gage"),
+                          "A6-37 Play Solo descriptor keeps its prior key and uses the corrected title");
+                    const std::string original = store + "/" + pin + "/original/";
+                    const auto levBytes = read_file(original + "bigfile-1.lev").size();
+                    const auto vrmBytes = read_file(original + "bigfile-1.vrm").size();
+                    CustomTrackManagerStatus status = {};
+                    for (const char *lookup : {"n-gage-assembly-lane", "assembly-lane-n-gage"})
+                        CHECK(CustomTrackManager_LocateContentFiles(assets.c_str(), lookup, "Assembly Lane N-Gage",
+                              "1.0.0", item->levSha256, levBytes, item->vrmSha256, vrmBytes, &status) ==
+                              CTR_CT_MANAGER_READY && (std::strstr(status.levPath, "/n-gage-assembly-lane/") ||
+                              std::strstr(status.levPath, ("/packages/" + pin + "/").c_str())),
+                              "A6-37 either key resolves to the same pinned bytes (original folder or its package copy)");
+                    CHECK(CustomTrackManager_LocateContentFiles(assets.c_str(), "assembly-lane-n-gage",
+                          "Assembly Lane N-Gage", "1.0.0", item->levSha256, levBytes + 1, item->vrmSha256,
+                          vrmBytes, &status) != CTR_CT_MANAGER_READY,
+                          "A6-37 alias lookup cannot bypass file pins");
+                    CHECK(XdeltaImport_RenameItem(legacy.scan, index, "My Assembly Lane", error, sizeof error) &&
+                          XdeltaImport_RenameItem(legacy.scan, index, "N-Gage Assembly Lane", error, sizeof error),
+                          "A6-37 explicitly edit the title to a historical spelling");
+                    CHECK(pin != item->pin && XdeltaImport_Install(legacy.scan, selected.data(), assets.c_str(),
+                          CTR_XDELTA_INSTALL_PACKAGES, error, sizeof error) == 1,
+                          "A6-37 install the explicitly edited title");
+                    CHECK(CustomPackage_StoreDescriptor(assets.c_str(), item->pin, nullptr,
+                          key, sizeof key, revision, sizeof revision, descriptor, sizeof descriptor,
+                          error, sizeof error) && std::strstr(descriptor, "N-Gage Assembly Lane"),
+                          "A6-37 player-entered titles take precedence over alias display names");
+                }
+                XdeltaImport_Free(&legacy.scan);
+            }
             XdeltaImportTest_AddCurated(sha, 1, "Curated Raceway");
             ScanResult r = scan(patchPath, discPath);
             CHECK(r.ok, "scan with a curated row");
@@ -2090,6 +2605,34 @@ int main()
             int pollState = 0;
             for (int i = 0; i < 2000 && (pollState = XdeltaImport_PollPatchStates(polled, CTR_XDELTA_FOLDER_MAX)) == 0; i++) usleep(5000);
             CHECK(pollState == 1 && polled[0].state == XDELTA_STATE_FAILED && polled[2].state == XDELTA_STATE_IMPORTED, "the worker reports the same states");
+            /* Previously installed slots can fall out of the offer list. Keep their
+               history, but do not count them as installed among the current offers. */
+            XdeltaImportSummary previous = *s;
+            const int retiredSlot = 4000;
+            previous.items[previous.count].bigfileIndex = retiredSlot;
+            previous.items[previous.count++].offered = 1;
+            const std::string recordPath = assets + "/tracks/import-record.json";
+            write_path(recordPath, Bytes{});
+            const int oldInstalls[] = {offered[0], retiredSlot};
+            XdeltaImport_RecordResult(assets.c_str(), "Pack.xdelta", &previous, oldInstalls, 2, "");
+            auto legacy = nlohmann::json::parse(read_file(recordPath));
+            legacy["patches"][0].erase("offered_slots");
+            const auto legacyText = legacy.dump();
+            write_path(recordPath, Bytes(legacyText.begin(), legacyText.end()));
+            XdeltaImportTest_History(assets.c_str(), s->patchSha256, note, sizeof note, s);
+            XdeltaImport_PatchStates(assets.c_str(), names, 4, st, nullptr);
+            CHECK(st[2].state == XDELTA_STATE_PARTLY && st[2].imported == 1 &&
+                  st[2].offered == (int)offered.size(), "a rescan updates the chooser before another install");
+            XdeltaImport_RecordResult(assets.c_str(), "Pack.xdelta", s, offered.data(), 1, "");
+            XdeltaImport_PatchStates(assets.c_str(), names, 4, st, nullptr);
+            CHECK(st[2].state == XDELTA_STATE_PARTLY && st[2].imported == 1 &&
+                  st[2].offered == (int)offered.size(), "an installed hidden slot cannot complete a partial import");
+            XdeltaImportTest_History(assets.c_str(), s->patchSha256, note, sizeof note);
+            CHECK(std::strstr(note, "Imported before: 1 of") != nullptr, "history counts the current offers");
+            auto historyBytes = read_file(recordPath);
+            const auto recorded = nlohmann::json::parse(historyBytes);
+            CHECK(recorded["patches"][0]["tracks"] == nlohmann::json({offered[0], retiredSlot}),
+                  "the hidden slot stays in installation history");
             /* A corrupt record is ignored, not fatal. */
             write_path(assets + "/tracks/import-record.json", Bytes(20, '{'));
             CHECK(XdeltaImport_PatchStates(assets.c_str(), names, 4, st, nullptr) && st[2].state == XDELTA_STATE_NEW, "a damaged record reads as empty");

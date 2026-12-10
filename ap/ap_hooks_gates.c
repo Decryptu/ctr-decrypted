@@ -11,6 +11,7 @@
 #ifdef CTR_AP
 
 #include "ap_boss_adapter.h" // J03 boss adapter decisions and glue prototypes
+#include "ap_boss_kit_target_logic.h" // A4-48a2 kit missile and bomb target fallback
 #include "ap_unlock_reasons_logic.h" // A3-17 unlock-reason watch, diff and wording
 
 int AP_GateCount(int itemType)
@@ -538,6 +539,19 @@ int AP_BossRivalAdvert(int bossIdx, char *out, int cap)
 	return 1;
 }
 
+// 1 when garage `bossIdx` holds a boss cup (the garage block names it in its
+// title; the tracker still says it as a venue line).
+int AP_BossGarageHoldsCup(int bossIdx)
+{
+#ifdef CTR_CUSTOM_TRACKS
+	return ctr_cfg_active() && bossIdx >= 0 && bossIdx < 4 &&
+	       ap_content_plan_pad(AP_CONTENT_GARAGE_CUP_PAD + bossIdx) != 0;
+#else
+	(void)bossIdx;
+	return 0;
+#endif
+}
+
 int AP_BossChallengeTitle(int bossIdx, char *out, int cap)
 {
 	int c;
@@ -549,6 +563,37 @@ int AP_BossChallengeTitle(int bossIdx, char *out, int cap)
 		return 0;
 	name = c == PENTA_PENGUIN ? "Penta" : sdata->lngStrings[data.MetaDataCharacters[c].name_LNG_long];
 	snprintf(out, (size_t)cap, "%s's Challenge", name);
+	return 1;
+}
+
+// BG1: the title of the garage block. A racer's challenge for a single boss
+// race, the racer's boss cup for a garage holding one, and for N. Oxide the
+// racer the final race drew. Returns 0 when the garage keeps its retail title.
+// The racer is the garage's drawn opponent, or the garage's own boss when a
+// boss cup runs without a drawn opponent. Penta keeps his short name.
+int AP_BossGarageTitle(int bossIdx, char *out, int cap)
+{
+	int c, cup;
+	const char *name;
+
+	if (out == 0 || cap <= 0 || !ctr_cfg_active())
+		return 0;
+	if (bossIdx == 4)
+	{
+		c = AP_BossFinalGarageOpponent();
+		cup = 0;
+	}
+	else
+	{
+		cup = AP_BossGarageHoldsCup(bossIdx);
+		c = AP_BossEncounterOpponent(&ctr_boss_encounters, bossIdx);
+		if (c < 0 && cup)
+			c = data.metaDataLEV[AP_BOSS_VENUE_GARAGE[bossIdx].homeLevel].characterID_Boss;
+	}
+	if (c < 0 || c >= 16)
+		return 0;
+	name = c == PENTA_PENGUIN ? "Penta" : sdata->lngStrings[data.MetaDataCharacters[c].name_LNG_long];
+	snprintf(out, (size_t)cap, cup ? "%s's Boss Cup" : "%s's Challenge", name);
 	return 1;
 }
 
@@ -810,6 +855,23 @@ int AP_BossFinalComposedNow(void)
 	return e->state == AP_BOSS_ENC_VALID && e->finalPresent && e->finalComposed;
 }
 
+int AP_BossMineExpiryNow(void)
+{
+	struct GameTracker *gGT = sdata->gGT;
+	if (gGT == NULL || !ctr_cfg_active() || (gGT->gameMode1 & ADVENTURE_BOSS) == 0)
+		return 0;
+	if (gGT->bossID == 4 || gGT->bossID == 5)
+	{
+#ifdef CTR_CUSTOM_TRACKS
+		// Cortex Vortex can use Oxide Station's engine slot.
+		if (CustomTrack_OxideFinalServing(gGT->levelID, gGT->bossID, 1))
+			return 1;
+#endif
+		return gGT->levelID != OXIDE_STATION || AP_BossFinalComposedNow();
+	}
+	return AP_BossShuffledGarageNow() >= 0 || AP_BossKitGarageNow() >= 0;
+}
+
 static struct MetaDataBOSS *AP_BossFinalAttackSchedule(int fill)
 {
 	struct GameTracker *gGT = sdata->gGT;
@@ -998,6 +1060,55 @@ static struct MetaDataBOSS *AP_BossGauntletAttackSchedule(int fill)
 	sdata->bossWeaponCooldown = s_apBossGauntletAttack[0].weaponCooldown + 0x3c;
 	sdata->bossJuiceCounter = 0;
 	return s_apBossGauntletAttack;
+}
+
+// A4-48a2: the shot being fired by PickupBots_UpdateBoss qualifies for the
+// player fallback (a kit-added missile or bomb). Set around the ShootNow call,
+// cleared right after, so no other fire path ever sees it.
+static int s_apBossKitShot;
+
+void AP_BossKitShotSet(int weaponType)
+{
+	struct GameTracker *gGT = sdata->gGT;
+	const struct MetaDataBOSS *table;
+	unsigned char types[16];
+	int rows = 0, kitRace;
+
+	s_apBossKitShot = 0;
+	if (gGT == NULL || !ctr_cfg_active() || (gGT->gameMode1 & ADVENTURE_BOSS) == 0)
+		return;
+	kitRace = AP_BossKitGarageNow() >= 0 || AP_BossFinalComposedNow();
+	if (!kitRace)
+		return;
+	// The garage's own retail table: Oxide's for both final races, the
+	// garage boss's otherwise (the table a composed kit replaces).
+	table = data.bossWeaponMetaPtr[gGT->bossID < 4 ? gGT->bossID + 1 : 0];
+	while (rows < 16 && table[rows].throwFlag != 0)
+	{
+		types[rows] = table[rows].weaponType;
+		rows++;
+	}
+	s_apBossKitShot = AP_BossKitTarget_Qualifies(kitRace, weaponType, types, rows);
+}
+
+void AP_BossKitShotClear(void)
+{
+	s_apBossKitShot = 0;
+}
+
+// Called by ShootNow's Missile branch when retail found no target.
+struct Driver *AP_BossKitShotTarget(struct Driver *shooter)
+{
+	struct Driver *player;
+
+	if (!s_apBossKitShot || sdata->gGT == NULL)
+		return NULL;
+	player = sdata->gGT->drivers[0];
+	if (!AP_BossKitTarget_UsePlayer(0, 1, player != NULL, player == shooter,
+	                                player != NULL && player->invisibleTimer != 0,
+	                                player != NULL && player->kartState == KS_MASK_GRABBED))
+		return NULL;
+	return player;
 }
 
 struct MetaDataBOSS *AP_BossVenueAttackSchedule(int fill)
@@ -1350,15 +1461,15 @@ static int AP_ReqOwned(const ctr_req *r)
 static const char *AP_ADVERT_COLOURS[5] = {"Red", "Green", "Blue", "Yellow",
                                            "Purple"};
 
-static int AP_ReqPhrase(const ctr_req *r, char *out, int cap);
-static int AP_OxideGateAdvert(char *out, int cap);
+static int AP_ReqPhrase(const ctr_req *r, char *out, int cap, int progress);
+static int AP_OxideGateAdvert(char *out, int cap, int page);
 
 // Writes the advert line for boss `bossIdx` (0..3 = Roo, Papu, Komodo, Pinstripe;
 // 4 = Oxide) into `out` and returns 1, or returns 0 when there is nothing to
 // advertise. Returning 0 deliberately leaves the vanilla Aku hint as the only
 // message: with no slot_data the retail rules ARE the live rules, so the retail
 // wording is correct and inventing a second line would be noise.
-int AP_BossGateAdvert(int bossIdx, char *out, int cap)
+static int AP_BossGateAdvertFormat(int bossIdx, char *out, int cap, int progress)
 {
 	if (out == 0 || cap <= 0)
 		return 0;
@@ -1371,7 +1482,7 @@ int AP_BossGateAdvert(int bossIdx, char *out, int cap)
 	// gets its own encounter-aware line (#321). Everything below is the
 	// single-requirement shape the four boss garages still use.
 	if (bossIdx == 4)
-		return AP_OxideGateAdvert(out, cap);
+		return AP_OxideGateAdvert(out, cap, -2);
 
 	// #169: a refused boss_encounters record is why the door is shut.
 	if (AP_BossGarageVenue(bossIdx) < 0)
@@ -1415,19 +1526,32 @@ int AP_BossGateAdvert(int bossIdx, char *out, int cap)
 		if (required == 0)
 			return 0;
 
-		snprintf(out, (size_t)cap, "Requires: win %d %s (have %d)", required,
-		         (required == 1) ? "hub race" : "hub races", won);
+		if (progress)
+			snprintf(out, (size_t)cap, "%d OF %d HUB RACES WON", won, required);
+		else
+			snprintf(out, (size_t)cap, "Requires: win %d %s (have %d)", required,
+			         (required == 1) ? "hub race" : "hub races", won);
 		return 1;
 	}
 
-	return AP_ReqPhrase(&ctr_cfg.boss_req[bossIdx], out, cap);
+	return AP_ReqPhrase(&ctr_cfg.boss_req[bossIdx], out, cap, progress);
 }
 
-// "4 Keys (have 2)" for a resolved requirement, written into `out`. Returns 0
-// when the requirement resolves to nothing to say. Factored out of
-// AP_BossGateAdvert so Oxide's encounter-aware advert can name the SAME door
-// requirement in the SAME words without a second copy of the noun table.
-static int AP_ReqPhrase(const ctr_req *r, char *out, int cap)
+int AP_BossGateAdvert(int bossIdx, char *out, int cap)
+{
+	return AP_BossGateAdvertFormat(bossIdx, out, cap, 0);
+}
+
+int AP_BossGateTrackerAdvert(int bossIdx, int page, char *out, int cap)
+{
+	if (!out || cap <= 0) return 0;
+	if (bossIdx == 4 && ctr_cfg_active())
+		return AP_OxideGateAdvert(out, cap, page);
+	return AP_BossGateAdvertFormat(bossIdx, out, cap, 1);
+}
+
+// Format the same requirement in the gameplay advert and the Tracker.
+static int AP_ReqPhrase(const ctr_req *r, char *out, int cap, int progress)
 {
 	const char *noun;
 	const char *tint = "";
@@ -1478,7 +1602,10 @@ static int AP_ReqPhrase(const ctr_req *r, char *out, int cap)
 
 	owned = AP_ReqOwned(r);
 
-	if (tint[0] != '\0')
+	if (progress)
+		snprintf(out, (size_t)cap, "%d OF %d %s%s%s", owned, need, tint,
+		         tint[0] ? " " : "", noun);
+	else if (tint[0] != '\0')
 		snprintf(out, (size_t)cap, "Requires: %d %s %s (have %d)", need, tint,
 		         noun, owned);
 	else
@@ -1509,73 +1636,65 @@ static int AP_ReqPhrase(const ctr_req *r, char *out, int cap)
 // resolves the real ctr_cfg/AP_GateCount*/AP_ReqOwned values). This function's
 // only job now is gathering those real numbers; see the header for the panel
 // shape, the omission rule and the width proof.
-static int AP_OxideGateAdvert(char *out, int cap)
+// page -2 is the gameplay advert, -1 the offered Activities encounter,
+// and 0/1 the first or final encounter inspected in Checks.
+static int AP_OxideGateAdvert(char *out, int cap, int page)
 {
 	AP_OxideGarageInputs in = AP_OxideInputs();
 	AP_OxideGarageState st = AP_OxideGarageEvaluate(&in);
 	const ctr_req *door = &ctr_cfg.boss_req[4];
+	int tracker = page >= -1;
+	if (AP_OxideTrackerSkippedFirst(st, in.firstCleared, page, out, cap))
+		return 1;
+	int firstRequired = page == 1 && st.encounter == AP_OXIDE_ENCOUNTER_FIRST &&
+		!(in.firstOptional && in.goalOxide == AP_OXIDE_GOAL_FINAL);
+	if (page >= 0)
+	{
+		in.firstCleared = page == 1;
+		in.firstOptional = 0;
+		st = AP_OxideGarageEvaluate(&in);
+	}
+	int filesShort = tracker && st.encounter == AP_OXIDE_ENCOUNTER_FINAL && !AP_OxideFinalVenueReady();
 	int n = ctr_cfg.oxide_final_count;
 
-	if (n <= 0)
-		n = 18; // the vanilla rule, same fallback ap_verify.c uses
+	if (n < 0)
+		n = 18; // the vanilla rule, same fallback ap_verify.c uses; 0 is a real count (A4-79)
 
-	return AP_OxideGarageAdvertFormat(
-		st, door->type, door->count, door->colour, AP_ReqOwned(door),
+	if (tracker && st.open && !firstRequired && !filesShort)
+	{
+		out[0] = '\0';
+		return 0;
+	}
+	int result = AP_OxideGarageAdvertFormat(
+		st, tracker && in.garageReqMet ? 0 : door->type, door->count, door->colour, AP_ReqOwned(door),
 		in.finalRelicMet, ctr_cfg.oxide_final_unlock, n,
 		AP_GateCount(AP_IDX_SAPPHIRE), AP_GateCount(AP_IDX_GOLD),
 		AP_GateCount(AP_IDX_PLATINUM), in.goalBosses, in.bossesWon,
 		in.goalGems, in.gemsHeld, out, cap);
+	if (!tracker) return result;
+
+	return AP_OxideTrackerAdvertExtra(out, cap, firstRequired, st.needsCompanions && in.wumpaShort,
+		ap_net_wumpa_lifetime(), ctr_wumpa_shop.goal, filesShort);
 }
 
-// #152/#322: the pause menu's composed-goal readout. Reads the SAME ctr_cfg
-// fields and AP_GateCount*/AP_ComposedBossesWon helpers AP_EvaluateGoal
-// reads, so the two cannot disagree about progress.
-//
-// The SHAPE changed in #322. It used to build one prose sentence -- "Goal: beat
-// N. Oxide's Final Challenge (not yet) and win 2 of 4 boss races (have 1) and
-// hold 3 of 5 Gems (have 1)" -- which AH_Pause.c draws once with
-// DecalFont_DrawLine. That does not wrap, and the longest shape is about three
-// times the safe pause-page width, so a tester on the 1 September Alpha 7
-// stream could not read his own goal. It is now the approved compact
-// checklist, "GOAL: OXIDE 2 - BOSS 3/4 - GEM 4/5", built by
-// ap/ap_goal_line.h -- see that header for the labels, the omission rules and
-// why a wrap and a marquee were both rejected.
-//
-// Returns 1 when a line was written, 0 when there is nothing to advertise (no
-// slot_data -- the vanilla Aku hints stay the only message -- or no active
-// goal arm, which generate_early already rejects on a real seed).
-int AP_GoalAdvert(char *out, int cap)
+int AP_GoalAdvertLines(AP_GoalLines lines)
 {
-	if (out == 0 || cap <= 0)
+	if (!ctr_cfg_active() || ctr_cfg.schema_newer)
 		return 0;
-	if (!ctr_cfg_active())
-		return 0;
+
+	int gemsHeld = AP_GateCountGemSum();
+	int firstWon = ap_oxide_first_beaten;
 	if (ap_content_plan_active())
 	{
-		int owned = 0, i;
-		for (i = 0; i < 5; ++i)
-		{
-			const ctr_content_item *row = ap_content_plan_item(AP_ITEM_BASE + AP_IDX_GEM_RED + i);
-			if (row && row->base && AP_GateCountGemColour(i) > 0) ++owned;
-		}
-		// J11: the plan's Wumpa arm follows the Gem arm; a Wumpa-only
-		// goal shows the Wumpa counter alone. Without a Wumpa arm the line
-		// is the one content plans always showed.
-		if (ctr_cfg.goal_gems > 0 || ctr_wumpa_shop.goal <= 0)
-		{
-			int n = snprintf(out, cap, "Goal: %d/%d selected Gem colours", owned, ctr_cfg.goal_gems);
-			if (ctr_wumpa_shop.goal > 0 && n > 0 && n < cap)
-				snprintf(out + n, (size_t)(cap - n), " - WUMPA %d/%d",
-				         ap_net_wumpa_lifetime() > ctr_wumpa_shop.goal ? ctr_wumpa_shop.goal
-				                                                       : (int)ap_net_wumpa_lifetime(),
-				         ctr_wumpa_shop.goal);
-			return 1;
-		}
-		return AP_GoalLineAppendWumpa(out, cap, 0, ap_net_wumpa_lifetime(), ctr_wumpa_shop.goal);
+		int gems[5];
+		for (int i = 0; i < 5; ++i)
+			gems[i] = AP_GateCountGemColour(i);
+		gemsHeld = ap_content_plan_gems_held(gems);
+		firstWon = firstWon || AP_OxideFirstChallengeCleared();
 	}
-	// One generator row 12: an active config is always a content plan; the
-	// normal-seed goal line was deleted.
-	return 0;
+	return AP_GoalFormatLines(lines, ctr_cfg.goal_oxide, firstWon, ap_oxide_final_beaten,
+	                         ctr_cfg.goal_bosses, AP_ComposedBossesWon(), ctr_cfg.goal_gems, gemsHeld,
+	                         ctr_wumpa_shop.goal, ap_net_wumpa_lifetime());
 }
 
 // Racer lock mirrored from the physical content-plan pad by the parser.
@@ -1625,7 +1744,7 @@ int ctr_cfg_warp_stage2_unlocked(int physPadLevelID)
 // ── A3-17: unlock reasons in the AP log feed ────────────────────────────────
 // The engine half of ap_unlock_reasons_logic.h: snapshot what is open (pads,
 // stage 2, hub doors, Wumpa Shop shelves, boss garages), diff against the last
-// snapshot, and queue at most one reason line per call. Runs after each
+// snapshot, and queue the unlock reasons. Runs after each
 // drained received item (AP_UnlockReasonsAfterItem, from the drain loop in
 // ap_hooks_net.c) and once per frame after AP_FeedEndDrain
 // (AP_UnlockReasonsEndDrain), so the reason line lands directly behind the
@@ -1636,10 +1755,34 @@ int ctr_cfg_warp_stage2_unlocked(int physPadLevelID)
 // from race finishes and whose AP-fruit credit lands after the loop
 // (AP_WumpaCommitReceived); shelves are therefore only diffed in the
 // per-frame call. While the feed is unprimed (initial inventory absorb) the
-// snapshot is rebased silently, so a reconnect's replay never re-toasts.
+// snapshot is rebased silently. Held pads are reconciled only when it goes live.
 
 static AP_UnlockWatch ap_unlock_watch;
 static int ap_unlock_watch_valid = 0;
+static unsigned ap_unlock_held_pads[AP_UNLOCK_DOOR_COUNT];
+static unsigned ap_unlock_saved_pads[AP_UNLOCK_DOOR_COUNT];
+static unsigned ap_unlock_reported_pads;
+static AP_UnlockGarageHold ap_unlock_garage_hold;
+
+static void AP_UnlockReasonsConnectReset(int mayResume, int alreadyPending)
+{
+	ap_unlock_watch_valid = 0;
+	if (!mayResume)
+		memset(ap_unlock_saved_pads, 0, sizeof ap_unlock_saved_pads);
+	else if (!alreadyPending)
+		memcpy(ap_unlock_saved_pads, ap_unlock_held_pads, sizeof ap_unlock_saved_pads);
+	memset(ap_unlock_held_pads, 0, sizeof ap_unlock_held_pads);
+	ap_unlock_reported_pads = 0;
+	AP_UnlockGarageConnectReset(&ap_unlock_garage_hold, mayResume, alreadyPending);
+}
+
+static void AP_UnlockReasonsResolveReconnect(int sameRoom)
+{
+	if (sameRoom)
+		for (int d = 0; d < AP_UNLOCK_DOOR_COUNT; ++d)
+			ap_unlock_held_pads[d] |= ap_unlock_saved_pads[d] & ~ap_unlock_reported_pads;
+	AP_UnlockGarageResolveReconnect(&ap_unlock_garage_hold, sameRoom);
+}
 
 // What a pad leads to this seed, same naming as the tracker's map nodes: the
 // plan's room title, the shuffled destination's track or cup name, then the
@@ -1726,6 +1869,12 @@ static void AP_UnlockWatchCapture(AP_UnlockWatch *w)
 		int open = ctr_cfg_warp_unlocked(phys) && ctr_cfg_racer_lock_met(phys);
 		if (open)
 			w->padOpen |= 1u << slot;
+		else if (pad && ap_content_pad_rule_met(pad, ap_recv_count) && AP_ContentPadRacerMet(pad))
+		{
+			int door = AP_UnlockPadDoor(pad->hub, pad->keys);
+			if (door >= 0)
+				w->padsBehindDoor[door] |= 1u << slot;
+		}
 		// Stage 2 counts as open only once the pad itself is open and the
 		// plan pad really has a second stage: receiving the stage-2 items
 		// while the pad is still locked announces nothing, and the later
@@ -1738,11 +1887,12 @@ static void AP_UnlockWatchCapture(AP_UnlockWatch *w)
 		if (AP_GateCount(AP_IDX_KEY) >= AP_DoorKeysPure(1u << d))
 			w->doorsReady |= 1u << d;
 
+	// FN1: a garage is open for the feed only when it can be entered: its own
+	// gate (the one AH_Garage_ThTick asks) and its hub's door Keys, exactly the
+	// two gates of the tracker's garage row (AP_GarageActivities).
 	for (g = 0; g < AP_BOSS_VENUE_GARAGES && g < 4; g++)
-		if (AP_BossGarageOpen(g))
-			w->garagesOpen |= 1u << g;
-	if (AP_OxideGarageOpen())
-		w->garagesOpen |= 1u << 4;
+		AP_UnlockGarageClassify(w, g, AP_BossGarageOpen(g), AP_GateCount(AP_IDX_KEY));
+	AP_UnlockGarageClassify(w, 4, AP_OxideGarageOpen(), AP_GateCount(AP_IDX_KEY));
 
 	// The lifetime total lives in room storage; until its Get reply lands the
 	// shop watch stays unknown so the first resolved read becomes the silent
@@ -1759,7 +1909,7 @@ static void AP_UnlockWatchCapture(AP_UnlockWatch *w)
 	}
 }
 
-// Capture, diff against the last snapshot, queue the one reason line when
+// Capture, diff against the last snapshot, queue reason lines when
 // something newly opened, and adopt the new snapshot either way. Three modes:
 //
 //   ITEM (after each drained receipt): reports pads, stage 2, doors and
@@ -1768,7 +1918,7 @@ static void AP_UnlockWatchCapture(AP_UnlockWatch *w)
 //   per-item diff can only contain item-caused transitions.
 //
 //   FRAME_QUIET (before the drain, and after it when nothing was drained):
-//   reports shop shelves only (race-finish banking is the one announced
+//   reports ordinary shop shelves only (race-finish banking is the one announced
 //   non-item opening) and silently adopts every other change. Running it
 //   right BEFORE the drain rebases whatever the poll or a reconcile resolved
 //   since the last frame (a boss win, a venue download finishing), so it can
@@ -1805,12 +1955,65 @@ static void AP_UnlockReasonsUpdate(int mode)
 	        : 0;
 	if (mode == AP_UNLOCK_MODE_FRAME_QUIET)
 		count = AP_UnlockEventsOnly(ev, count, AP_UNLOCK_SHOP);
-	if (count > 0 && ap_feed_primed && AP_HubFeedOn())
+	if (ap_feed_primed && ap_content_plan_active())
 	{
-		char line[AP_FEED_TEXT_CAP];
-		AP_UnlockReasonLine(line, (int)sizeof line, ev[0].kind,
-		                    AP_UnlockEventName(&ev[0]), count - 1);
-		AP_FeedEnqueue(line, LIGHT_GREEN, 1);
+		AP_UnlockEvent keep[sizeof ev / sizeof ev[0]];
+		unsigned foldedPads = 0, foldedDoors = 0, garagesRose = 0, garages;
+		int remaining = 0;
+		const int feedMode = AP_ItemFeedMode();
+		// FN1: each garage that became enterable gets its own held line (like
+		// a door releasing held pads), once, also when its hub door opened
+		// while the client was away. Garages leave the ordinary summary.
+		for (int i = 0; i < count; ++i)
+			if (ev[i].kind == AP_UNLOCK_GARAGE)
+				garagesRose |= 1u << ev[i].index;
+		garages = AP_UnlockGarageAnnounce(&ap_unlock_garage_hold, &now, garagesRose);
+		if (feedMode != AP_ITEM_FEED_OFF)
+			ap_unlock_garage_hold.queued |= garages;
+		for (int g = 0; g < AP_UNLOCK_GARAGE_COUNT; ++g)
+			if ((garages & (1u << g)) && feedMode != AP_ITEM_FEED_OFF)
+			{
+				char line[AP_FEED_TEXT_CAP];
+				AP_UnlockReasonLine(line, sizeof line, AP_UNLOCK_GARAGE,
+				                    ap_unlock_garage_names[g], 0, 0);
+				AP_FeedEnqueueHeld(line, (int)strlen(ap_unlock_garage_names[g]), LIGHT_GREEN, 1);
+			}
+		for (int d = 0; d < AP_UNLOCK_DOOR_COUNT; ++d)
+		{
+			unsigned opened = AP_UnlockHeldForDoor(&ap_unlock_held_pads[d], &now, d);
+			if (!opened)
+				continue;
+			ap_unlock_reported_pads |= opened;
+			foldedPads |= opened;
+			foldedDoors |= 1u << d;
+			if (feedMode != AP_ITEM_FEED_OFF)
+			{
+				char line[AP_FEED_TEXT_CAP];
+				AP_UnlockReasonLine(line, sizeof line, AP_UNLOCK_DOOR,
+				                    ap_unlock_door_names[d], 0, __builtin_popcount(opened));
+				AP_FeedEnqueueHeld(line, (int)strlen(ap_unlock_door_names[d]), LIGHT_GREEN, 1);
+			}
+		}
+		for (int i = 0; i < count; ++i)
+		{
+			const AP_UnlockEvent e = ev[i];
+			if (e.kind == AP_UNLOCK_GARAGE ||
+			    ((e.kind == AP_UNLOCK_PAD || e.kind == AP_UNLOCK_STAGE2) &&
+			     (foldedPads & (1u << e.index))) ||
+			    (e.kind == AP_UNLOCK_DOOR && (foldedDoors & (1u << e.index))) ||
+			    (e.kind == AP_UNLOCK_SHOP && feedMode == AP_ITEM_FEED_IMPORTANT))
+				continue;
+			if (remaining < (int)(sizeof keep / sizeof keep[0]))
+				keep[remaining++] = e;
+		}
+		if (remaining > 0 && feedMode != AP_ITEM_FEED_OFF)
+		{
+			char line[AP_FEED_TEXT_CAP];
+			AP_UnlockReasonLine(line, sizeof line, keep[0].kind,
+			                    AP_UnlockEventName(&keep[0]), remaining - 1, 0);
+			AP_FeedLinesEnqueue(&ap_feed, line, LIGHT_GREEN, 1)->unimportant =
+				keep[0].kind == AP_UNLOCK_SHOP;
+		}
 	}
 
 	ap_unlock_watch = now;

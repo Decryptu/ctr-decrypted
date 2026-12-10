@@ -5,7 +5,8 @@
  * like a tracker start (MainFreeze_APResumeFromTracker), then the trip in
  * ap_fasttravel_logic.h waits for an idle hub, asks for the destination hub's
  * load and lets the level's own birth place the kart at the save screen
- * (VehBirth_TeleportSelf through AP_FastTravelSpawnAt). Every destination,
+ * or on the flat floor beside it (VehBirth_TeleportSelf through
+ * AP_FastTravelSpawnAt). Every destination,
  * the current hub included, takes the same reload path. */
 #include "ap_fasttravel.h"
 #include "ap_fasttravel_logic.h"
@@ -56,9 +57,16 @@ int AP_FastTravelPending(void)
 
 /* ── the hub selector ───────────────────────────────────────────────────────
  * A plain RectMenu in the pause menu's shape (menuQuit): one row per hub in
- * hub order, retail hub names, a locked row for a hub whose door Keys are
- * missing (the 0x8000 row bit: grey, womp, never confirmed). Row index == hub
- * index, so the proc needs no mapping. */
+ * menu order, retail hub names, a locked row for a hub whose door Keys are
+ * missing (the 0x8000 row bit: grey, womp, never confirmed). */
+static const int ap_ft_hubs_by_row[AP_FT_HUBS] = {
+	N_SANITY_BEACH - GEM_STONE_VALLEY,
+	GEM_STONE_VALLEY - GEM_STONE_VALLEY,
+	THE_LOST_RUINS - GEM_STONE_VALLEY,
+	GLACIER_PARK - GEM_STONE_VALLEY,
+	CITADEL_CITY - GEM_STONE_VALLEY,
+};
+
 static struct MenuRow ap_ft_rows[AP_FT_HUBS + 1];
 
 static void AP_FastTravelMenuProc(struct RectMenu *menu);
@@ -87,7 +95,7 @@ static void AP_FastTravelMenuProc(struct RectMenu *menu)
 	/* Back, or a begin that refused (the gate closed since the menu was
 	 * drawn): return to the pause menu. */
 	if (row < 0 || row >= AP_FT_HUBS || !ctr_cfg_active() ||
-	    !AP_FTBegin(AP_FTState(), row, AP_GateCount(AP_IDX_KEY), AP_TrackerLaunchPending()))
+	    !AP_FTBegin(AP_FTState(), ap_ft_hubs_by_row[row], AP_GateCount(AP_IDX_KEY), AP_TrackerLaunchPending()))
 	{
 		sdata->ptrDesiredMenu = MainFreeze_GetMenuPtr();
 		return;
@@ -103,8 +111,9 @@ void AP_FastTravelShowMenu(void)
 	int i, keys = AP_GateCount(AP_IDX_KEY), cursor = -1;
 	for (i = 0; i < AP_FT_HUBS; i++)
 	{
-		int open = AP_FT_HubOpen(i, keys);
-		ap_ft_rows[i].stringIndex = (s16)((open ? 0 : 0x8000) | (LNG_GEM_STONE_VALLEY + i));
+		int hub = ap_ft_hubs_by_row[i];
+		int open = AP_FT_HubOpen(hub, keys);
+		ap_ft_rows[i].stringIndex = (s16)((open ? 0 : 0x8000) | (LNG_GEM_STONE_VALLEY + hub));
 		ap_ft_rows[i].rowOnPressUp = (char)(i ? i - 1 : AP_FT_HUBS - 1);
 		ap_ft_rows[i].rowOnPressDown = (char)(i + 1 < AP_FT_HUBS ? i + 1 : 0);
 		ap_ft_rows[i].rowOnPressLeft = (char)i;
@@ -172,7 +181,7 @@ void AP_FastTravelFrame(struct GameTracker *gt)
 int AP_FastTravelSpawnAt(struct Level *level1, int levelID, SVec3 *posBottom, s16 *rotY)
 {
 	struct InstDef *instDef;
-	int i, a, pos[3], out[3];
+	int i, a, pos[3], out[3], facing;
 	if (ap_ft_spawnHub < 0 || levelID != GEM_STONE_VALLEY + ap_ft_spawnHub)
 		return 0;
 	/* One trip arms one spawn: disarm whatever happens below. */
@@ -199,11 +208,15 @@ int AP_FastTravelSpawnAt(struct Level *level1, int levelID, SVec3 *posBottom, s1
 	pos[0] = instDef->pos.x;
 	pos[1] = instDef->pos.y;
 	pos[2] = instDef->pos.z;
-	AP_FT_Landing(pos, MATH_Cos(a), -MATH_Sin(a), out);
+	if (!AP_FT_HubDropOverride(levelID - GEM_STONE_VALLEY, out, &facing))
+	{
+		AP_FT_Landing(pos, MATH_Cos(a), -MATH_Sin(a), out);
+		facing = AP_FT_Facing(a);
+	}
 	posBottom->x = (s16)out[0];
 	posBottom->y = (s16)CTR_MipsAddLo(out[1], 0x80);
 	posBottom->z = (s16)out[2];
-	*rotY = (s16)AP_FT_Facing(a);
+	*rotY = (s16)facing;
 	ap_ft_spawned = 1;
 	{
 		char line[160];

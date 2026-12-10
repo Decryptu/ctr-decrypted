@@ -36,6 +36,25 @@ enum UIRaceFlowConstants
 };
 
 
+#ifdef CTR_CUSTOM_PACKAGES
+#include <text_box.h>
+#include "../../ap/ap_pad_title_wrap.h"
+
+static int s_flyInCreditShown;
+
+void UI_ResetTrackCreditBanner(void)
+{
+	s_flyInCreditShown = 0;
+	DecalFont_ResetLineBox(TEXT_SLOT_RACE_TITLE);
+	DecalFont_ResetLineBox(TEXT_SLOT_RACE_CREDIT);
+}
+
+int UI_TrackCreditNeedsCountdown(void)
+{
+	return !s_flyInCreditShown;
+}
+#endif
+
 #include "UI_RaceEndClock.c"
 
 
@@ -272,6 +291,44 @@ LAB_80055930:
 
 		// Print the name of the level
 		// Crash Cove, Roos Tubes, etc
+#ifdef CTR_CUSTOM_PACKAGES
+		// A custom name is drawn whole: a long one wraps upward from the line
+		// it always stood on, and the bottom bar grows to sit behind it. The
+		// taller bar moves titleLift px further on the exit slide, in step with
+		// the top bar, so it is fully off screen on the last frame.
+		const char *credit = UI_TrackCredit(-1);
+		int titleLift = 0;
+		int bottomShift = barTransition;
+		{
+			const RECT *view = &gGT->pushBuffer[0].rect;
+			const int center = view->x + view->w / 2;
+			if (UI_TrackNameIsCustom())
+			{
+				titleLift = UI_RaceTitleLiftUp(UI_TrackName(-1), view->w - 64);
+				bottomShift = ap_pad_title_slide(barTransition, titleLift);
+				const int bottom = view->y + view->h + bottomShift;
+				UI_DrawRaceTitleUp(UI_TrackName(-1), center, bottom - (credit ? 29 : 23), view->w - 64);
+				if (credit)
+				{
+					s_flyInCreditShown = 1;
+					UI_DrawTrackCredit(credit, center, bottom - 11, view->w - 64, TEXT_BANNER_MARQUEE);
+				}
+			}
+			else if (credit)
+			{
+				s_flyInCreditShown = 1;
+				const int bottom = view->y + view->h + titleTransition;
+				DecalFont_DrawLineBox(UI_TrackName(-1), center, bottom - 29, view->w - 64, FONT_BIG, JUSTIFY_CENTER | ORANGE, TEXT_BANNER_MARQUEE,
+				                      TEXT_SLOT_RACE_TITLE, NULL);
+				UI_DrawTrackCredit(credit, center, bottom - 11, view->w - 64, TEXT_BANNER_MARQUEE);
+			}
+			else
+			{
+				DecalFont_DrawLineBox(UI_TrackName(-1), center, view->y + view->h + titleTransition + UI_RACE_START_LEVEL_TITLE_Y_OFFSET, 238, FONT_BIG,
+				                      JUSTIFY_CENTER | ORANGE, TEXT_MARQUEE, TEXT_SLOT_BANNER, NULL);
+			}
+		}
+#else
 		DecalFont_DrawLine(
 
 		    // 83a88 = 110
@@ -292,6 +349,7 @@ LAB_80055930:
 
 		    (gGT->pushBuffer[0].rect.y + gGT->pushBuffer[0].rect.h + titleTransition + UI_RACE_START_LEVEL_TITLE_Y_OFFSET), FONT_BIG,
 		    (JUSTIFY_CENTER | ORANGE));
+#endif
 
 		// same for all
 		rect.x = gGT->pushBuffer[0].rect.x;
@@ -313,7 +371,11 @@ LAB_80055930:
 		CTR_Box_DrawSolidBox(&rect, &color, ot, &gGT->backBuffer->primMem);
 
 		// Draw tiny rectangle near big black title bar (second)
+#ifdef CTR_CUSTOM_PACKAGES
+		rect.y = gGT->pushBuffer[0].rect.y + gGT->pushBuffer[0].rect.h + bottomShift + UI_RACE_START_DIVIDER_BOTTOM_Y_OFFSET - titleLift;
+#else
 		rect.y = gGT->pushBuffer[0].rect.y + gGT->pushBuffer[0].rect.h + barTransition + UI_RACE_START_DIVIDER_BOTTOM_Y_OFFSET;
+#endif
 		CTR_Box_DrawSolidBox(&rect, &color, ot, &gGT->backBuffer->primMem);
 
 		// 30-pixel height
@@ -327,7 +389,12 @@ LAB_80055930:
 		CTR_Box_DrawSolidBox(&rect, &color, ot, &gGT->backBuffer->primMem);
 
 		// draw big black title bar (second)
+#ifdef CTR_CUSTOM_PACKAGES
+		rect.y = gGT->pushBuffer[0].rect.y + gGT->pushBuffer[0].rect.h + bottomShift + UI_RACE_START_DIVIDER_BOTTOM_Y_OFFSET - titleLift;
+		rect.h = UI_RACE_START_BAR_HEIGHT + titleLift;
+#else
 		rect.y = gGT->pushBuffer[0].rect.y + gGT->pushBuffer[0].rect.h + barTransition + UI_RACE_START_DIVIDER_BOTTOM_Y_OFFSET;
+#endif
 		CTR_Box_DrawSolidBox(&rect, &color, ot, &gGT->backBuffer->primMem);
 	}
 	return;
@@ -338,6 +405,16 @@ LAB_80055930:
 void UI_RaceEnd_ExitToMap(void)
 {
 	struct GameTracker *gGT = sdata->gGT;
+
+#if defined(CTR_AP) && defined(CTR_CUSTOM_PACKAGES)
+	if (AP_TrackFillOfflineTarget(0) > 0)
+	{
+		sdata->mainMenuState = MAIN_MENU_TRACK_SELECT;
+		sdata->Loading.OnBegin.AddBitsConfig0 |= MAIN_MENU;
+		MainRaceTrack_RequestLoad(MAIN_MENU_LEVEL);
+		return;
+	}
+#endif
 
 #ifdef CTR_AP
 	// #285: relic reward bookkeeping and the AP relic notification already

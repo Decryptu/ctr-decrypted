@@ -1,4 +1,4 @@
-// g++ -m32 -std=c++17 -Wall -Wextra -Werror -DAP_TRACK_REGISTRY_TEST -I ap -I ap/vendor/json/include tools/test-track-registry.cpp ap/ap_track_registry.cpp -o /tmp/test-track-registry -pthread
+// g++ -m32 -std=c++17 -Wall -Wextra -Werror -DAP_TRACK_REGISTRY_TEST -I ap -I include -I ap/vendor/json/include tools/test-track-registry.cpp ap/ap_track_registry.cpp -o /tmp/test-track-registry -pthread
 //
 // Live track registry lookup for Current Seed (one generator row 10k), with a
 // local fixture registry and a stub transport in place of GitHub:
@@ -17,9 +17,12 @@
 //      with the next live fetch (no client release).
 // With one argument it parses that registry file and prints what it indexes.
 #include "ap_track_registry.h"
+#include <platform/native_track_credit.h>
+#include <platform/native_cortex_asset_pins.h>
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -95,9 +98,15 @@ static std::string registry(bool with_new_track)
 	json twice = revision("2.0.0", '1', '2', 100, 200, 7, 8);
 	twice["provenance"]["saphi_downloads"].push_back({{"kind", "lev"}, {"download_id", 9}});
 	tracks.push_back(track("ambiguous", 55, json::array({twice})));
+	json lev_only = revision("1.0.0", '5', '6', 100, 200, 10, 11);
+	lev_only["files"].erase("vrm");
+	tracks.push_back(track("lev-only", 0, json::array({lev_only})));
 	if (with_new_track)
 		tracks.push_back(track("tv-world", 100, json::array({revision("1.1.0", '3', '4', 913816, 458808, 715, 716)})));
-	return json({{"schema_version", 1}, {"id_scheme", json::object()}, {"tracks", tracks}}).dump();
+	return json({{"schema_version", 1}, {"id_scheme", json::object()}, {"tracks", tracks},
+	             {"track_key_aliases", {{"old-lake", "acid-lake"}}},
+	             {"road_sha256", {{h('8'), "acid-lake"}}},
+	             {"patch_lev_keys", {{h('9'), "no-saphi"}}}}).dump();
 }
 
 static int wait_done(int *source, std::string *detail = nullptr)
@@ -155,6 +164,34 @@ int main(int argc, char **argv)
 	// Before any fetch nothing is located.
 	CHECK(ap_track_registry_status(&source, nullptr, 0) == AP_TRACK_REGISTRY_IDLE);
 	CHECK(lookup('a', 810876, 'b', 458808) == AP_TRACK_REGISTRY_NO_INDEX);
+	{
+		char credit[CTR_TRACK_CREDIT_MAX];
+		CustomTrackCredit_Format(credit, sizeof credit,
+		    "cc0aaa1dacfbc6f43f1efc73989e7b7e2479ba8f81583784d507bac97f3d0a87",
+		    "e7a6a0b82cef9ec3e5c4bb5ab9ce2317b28aab198d7cb5263ef0b883c555e2e6",
+		    0, "Lockheart", nullptr);
+		CHECK(!std::strcmp(credit, "Track by Lockheart / Music by arbee"));
+		CustomTrackCredit_Format(credit, sizeof credit,
+		    CTR_CFG_CORTEX_LEV_SHA256, CTR_CFG_CORTEX_VRM_SHA256, 0, nullptr, nullptr);
+		CHECK(!std::strcmp(credit, CTR_CORTEX_CREDIT));
+		// CV1: a Relic Race serves the bundled relic pair; same credit.
+		CustomTrackCredit_Format(credit, sizeof credit,
+		    CTR_CFG_CORTEX_RELIC_LEV_SHA256, CTR_CFG_CORTEX_RELIC_VRM_SHA256, 0, nullptr, nullptr);
+		CHECK(!std::strcmp(credit, CTR_CORTEX_CREDIT));
+	}
+	{
+		// Identical geometry shipped in two packs. A room's locator names
+		// its import even when it has no filename.
+		const char *lev = "185e0a49a9cd7b0f1ffd84abed1d01195937cac305f9119bf1d4d98cd4a081d4";
+		const char *vrm = "39d80a29475891fa9b236fe8483fd775a732788acaf6ab9577caae6e75112e92";
+		const char *patch = "92f4ed21e1c4ada25ce095b0fdaf11c2f3a075f160eb8cf7dcefec9627cddca2";
+		char credit[CTR_TRACK_CREDIT_MAX];
+		CustomTrackCredit_Format(credit, sizeof credit, lev, vrm, 0, "Unknown",
+		                         CustomTrackCredit_PatchSource("", patch));
+		CHECK(!std::strcmp(credit, "From Crash-30Anniversary_Adventure.xdelta"));
+		CustomTrackCredit_Format(credit, sizeof credit, lev, vrm, 0, "Unknown", nullptr);
+		CHECK(!std::strcmp(credit, "From an imported xdelta pack"));
+	}
 
 	// 1. Live fetch: the fixed URL only, published live, cached.
 	serve(true, v1);
@@ -164,6 +201,79 @@ int main(int argc, char **argv)
 	CHECK(g_asked.size() == 1 && g_asked[0] == "raw.githubusercontent.com/dowlle/ctr-track-registry/main/registry.json");
 	CHECK(slurp(cache) == v1 && !exists(cache + ".part"));
 	CHECK(ap_track_registry_generation() != gen);
+	{
+		char credit[CTR_TRACK_CREDIT_MAX];
+		CustomTrackCredit_Format(credit, sizeof credit, h('a').c_str(), h('b').c_str(), 0, "Unknown", nullptr);
+		CHECK(!std::strcmp(credit, "From Project Saphi"));
+		CustomTrackCredit_Format(credit, sizeof credit, h('a').c_str(), h('b').c_str(), 0, "Unknown", "Example Pack");
+		CHECK(!std::strcmp(credit, "From Example Pack"));
+		CustomTrackCredit_Format(credit, sizeof credit, h('e').c_str(), h('f').c_str(), 0, "Unknown", nullptr);
+		CHECK(!std::strcmp(credit, "From a local custom track package"));
+	}
+
+	// Credits are pinned independently of the registry's download eligibility.
+	{
+		auto credited = json::parse(v1);
+		credited["tracks"][0]["credits"] = json::array({
+			{{"name", "PanchoPew"}, {"role", "track"}},
+			{{"name", "Music Writer"}, {"role", "music"}},
+			{{"name", "SecondAuthor"}, {"role", "track"}},
+		});
+		serve(true, credited.dump());
+		CHECK(ap_track_registry_refresh(nullptr) == 1);
+		CHECK(wait_done(&source) == AP_TRACK_REGISTRY_DONE);
+		char credit[CTR_TRACK_CREDIT_MAX];
+		CustomTrackCredit_Format(credit, sizeof credit, h('a').c_str(), h('b').c_str(), 0, "Old name", nullptr);
+		CHECK(!std::strcmp(credit, "Track by PanchoPew and SecondAuthor / Music by Music Writer"));
+		CustomTrackCredit_Format(credit, sizeof credit, h('c').c_str(), h('d').c_str(), 0, nullptr, nullptr);
+		CHECK(!std::strcmp(credit, "Track by PanchoPew and SecondAuthor / Music by Music Writer"));
+		CustomTrackCredit_Format(credit, sizeof credit, h('a').c_str(), h('f').c_str(), 121, "Unknown", "Example Pack");
+		CHECK(!std::strcmp(credit, "From Example Pack"));
+		// MM1b: a role this client does not know is skipped, never drops the entry or its other credits.
+		credited["tracks"][0]["credits"] = json::array({
+			{{"name", "MisterM"}, {"role", "track"}},
+			{{"name", "Some Tester"}, {"role", "playtest"}},
+			{{"name", "Boxic"}, {"role", "music"}},
+		});
+		serve(true, credited.dump());
+		CHECK(ap_track_registry_refresh(nullptr) == 1);
+		CHECK(wait_done(&source) == AP_TRACK_REGISTRY_DONE);
+		CustomTrackCredit_Format(credit, sizeof credit, h('a').c_str(), h('b').c_str(), 0, "Old name", nullptr);
+		CHECK(!std::strcmp(credit, "Track by MisterM / Music by Boxic"));
+		serve(true, v1);
+		CHECK(ap_track_registry_refresh(cache.c_str()) == 1);
+		CHECK(wait_done(&source) == AP_TRACK_REGISTRY_DONE);
+	}
+	{
+		std::string key = "old-lake", title;
+		CHECK(ap_track_registry_identity("", "", key, title) && key == "acid-lake" && title == "acid-lake");
+		key.clear();
+		CHECK(ap_track_registry_identity("", h('8'), key, title) && key == "acid-lake" && title == "acid-lake");
+		CHECK(ap_track_registry_identity(h('9'), h('8'), key, title) && key == "no-saphi" && title == "no-saphi");
+		CHECK(ap_track_registry_identity(h('5'), "", key, title) && key == "lev-only" && title == "lev-only");
+		key = "unknown";
+		CHECK(!ap_track_registry_identity("", "", key, title) && key == "unknown" && title.empty());
+		CHECK(ap_track_registry_canonical_key("release-st-patrick-adventure-slot-7") ==
+		      "lego-alien-rally-asteroid");
+	}
+	{
+		auto legacy = json::parse(v1);
+		for (const char *field : {"road_sha256", "track_key_aliases", "patch_lev_keys"})
+			legacy.erase(field);
+		serve(true, legacy.dump());
+		{
+			std::lock_guard<std::mutex> blocked_transport(g_mutex);
+			CHECK(ap_track_registry_refresh(cache.c_str()) == 1);
+			ap_track_registry_prepare_identity(cache.c_str(), [](const void *) { return 1; }, nullptr);
+			CHECK(ap_track_registry_status(nullptr, nullptr, 0) == AP_TRACK_REGISTRY_LOADING);
+		}
+		ap_track_registry_prepare_identity(cache.c_str(), nullptr, nullptr);
+		CHECK(ap_track_registry_status(&source, nullptr, 0) == AP_TRACK_REGISTRY_DONE &&
+		      source == AP_TRACK_REGISTRY_SOURCE_LIVE);
+		std::string key = "old-lake", title;
+		CHECK(ap_track_registry_identity("", "", key, title) && key == "acid-lake" && title == "acid-lake");
+		CHECK(slurp(cache) == v1);
+	}
 
 	// 2. Match by the room's pinned hashes, in any case.
 	std::memset(&m, 0, sizeof m);
@@ -194,6 +304,41 @@ int main(int argc, char **argv)
 	CHECK(detail.find("stub offline") != std::string::npos);
 	CHECK(lookup('a', 810876, 'b', 458808, &m) == AP_TRACK_REGISTRY_MATCH && m.saphi_track_id == 121);
 	CHECK(slurp(cache) == v1);
+
+	// Shared course bytes alone cannot identify the edition that supplied Relic data.
+	{
+		auto doc = json::parse(v1);
+		auto saphi = revision("1.1.0", '9', 'f', 733040, 458808, 1208, 1209);
+		auto patch = revision("LRG2Pancho", '9', 'f', 733040, 458808, 0, 0);
+		saphi["modes"] = patch["modes"] = {"relic_race"};
+		saphi["relic_race"] = {{"laps", 3}, {"targets", {{"sapphire", 62400}, {"gold", 48000}, {"platinum", 36480}}}};
+		patch["relic_race"] = {{"laps", 3}, {"targets", {{"sapphire", 86400}, {"gold", 48000}, {"platinum", 36480}}},
+		                       {"xdelta", {{"patch_sha256", h('c')}, {"bigfile_index", 17}}}};
+		doc["tracks"].push_back(track("sid-house", 59, json::array({saphi})));
+		doc["tracks"].push_back(track("sids-house", 0, json::array({patch})));
+		spit(cache, doc.dump());
+		ap_track_registry_test_reset();
+		ap_track_registry_prepare_identity(cache.c_str(), nullptr, nullptr);
+		CHECK(ap_track_registry_status(&source, nullptr, 0) == AP_TRACK_REGISTRY_DONE &&
+		      source == AP_TRACK_REGISTRY_SOURCE_CACHED);
+		const auto lev = h('9'), vrm = h('f'), sha = h('c');
+		auto from_patch = ap_track_registry_patch_relic(sha.c_str(), 17, lev.c_str(), 733040, vrm.c_str(), 458808);
+		auto from_saphi = ap_track_registry_saphi_relic(59, 1208, 1209, lev.c_str(), 733040, vrm.c_str(), 458808);
+		CHECK(from_patch.laps == 3 && from_patch.ticks[0] == 86400 && from_patch.ticks[1] == 48000 && from_patch.ticks[2] == 36480);
+		CHECK(from_saphi.laps == 3 && from_saphi.ticks[0] == 62400 && from_saphi.ticks[1] == 48000 && from_saphi.ticks[2] == 36480);
+		CHECK(!ap_track_registry_patch_relic(sha.c_str(), 55, lev.c_str(), 733040, vrm.c_str(), 458808).laps);
+		CHECK(!ap_track_registry_patch_relic(h('d').c_str(), 17, lev.c_str(), 733040, vrm.c_str(), 458808).laps);
+		CHECK(!ap_track_registry_saphi_relic(59, 1208, 1210, lev.c_str(), 733040, vrm.c_str(), 458808).laps);
+		CHECK(!ap_track_registry_saphi_relic(60, 1208, 1209, lev.c_str(), 733040, vrm.c_str(), 458808).laps);
+		CHECK(!ap_track_registry_saphi_relic(59, 1208, 1209, lev.c_str(), 733041, vrm.c_str(), 458808).laps);
+		char expected_lev[65], expected_vrm[65];
+		CHECK(!ap_track_registry_saphi_relic(59, 1208, 1209, "", 733040, "", 458808).laps);
+		auto missing_hashes = ap_track_registry_saphi_relic(59, 1208, 1209, "", 733040, "", 458808,
+			expected_lev, expected_vrm);
+		CHECK(missing_hashes.laps == 3 && expected_lev == lev && expected_vrm == vrm);
+		CHECK(!ap_track_registry_saphi_relic(59, 1208, 1209, sha.c_str(), 733040, "", 458808,
+			expected_lev, expected_vrm).laps);
+	}
 
 	// 5. Offline without a cache: nothing located, with a reason.
 	ap_track_registry_test_reset();
@@ -288,6 +433,89 @@ int main(int argc, char **argv)
 	serve(false);
 	ap_track_registry_refresh(cache.c_str());
 	CHECK(wait_done(&source) == AP_TRACK_REGISTRY_DONE && lookup('3', 913816, '4', 458808) == AP_TRACK_REGISTRY_MATCH);
+
+	// 9. MR2 mode_pairs: a race and a Relic revision of one track, by label,
+	// with targets. Unreadable pairs are skipped whole; the built-in table
+	// follows the registry's pairs and released clients ignore the field.
+	{
+		const auto builtin = ap_track_builtin_mode_pairs();
+		const auto country = std::find_if(builtin.begin(), builtin.end(), [](const auto &pair) {
+			return pair.key == "country-speedway";
+		});
+		CHECK(country != builtin.end() && country->relic_laps == 3);
+		if (country != builtin.end())
+		{
+			auto race = revision("1.3.0", 'a', 'b', country->race_lev_bytes, country->race_vrm_bytes, 896, 897);
+			auto relic = revision("1.3.1", 'c', 'd', country->relic_lev_bytes, country->relic_vrm_bytes, 906, 907);
+			race["files"]["lev"]["sha256"] = country->race_lev;
+			race["files"]["vrm"]["sha256"] = country->race_vrm;
+			relic["files"]["lev"]["sha256"] = country->relic_lev;
+			relic["files"]["vrm"]["sha256"] = country->relic_vrm;
+			auto legacy = track("country-speedway", 24, {race, relic});
+			legacy["mode_pairs"] = json::array({{{"race", "1.3.0"}, {"relic", "1.3.1"},
+			    {"relic_targets", {{"sapphire", 72000}, {"gold", 57600}, {"platinum", 43200}}}}});
+			serve(true, json{{"schema_version", 1}, {"tracks", json::array({legacy})}}.dump());
+			CHECK(ap_track_registry_refresh(nullptr) == 1 && wait_done(&source) == AP_TRACK_REGISTRY_DONE);
+			const auto resolved = ap_track_mode_pairs();
+			CHECK(!resolved.empty() && resolved[0].registry && resolved[0].relic_laps == 3);
+		}
+		auto rev = [](const char *label, char lev, char vrm) {
+			return json{{"revision", label}, {"hash_state", "verified"},
+			            {"files", {{"lev", {{"sha256", std::string(64, lev)}, {"size", 1000}}},
+			                       {"vrm", {{"sha256", std::string(64, vrm)}, {"size", 2000}}}}}};
+		};
+		auto doc = [&](json pairs) {
+			json track = {{"track_key", "toasty-terrace"}, {"display_title", "Toasty Terrace"},
+			              {"revisions", json::array({rev("1.3.0", 'a', 'b'), rev("1.3.1", 'c', 'd'), rev("1.3.1x", 'c', 'b')})}};
+			if (!pairs.is_null()) track["mode_pairs"] = pairs;
+			const std::string text = json{{"schema_version", 1}, {"tracks", json::array({track})}}.dump();
+			return std::vector<unsigned char>(text.begin(), text.end());
+		};
+		const json targets = {{"sapphire", 86400}, {"gold", 67200}, {"platinum", 62400}};
+		std::vector<ApTrackModePairPins> pairs;
+		std::string error;
+		CHECK(ap_track_registry_parse_mode_pairs(doc(json::array({{{"race", "1.3.0"}, {"relic", "1.3.1"}, {"relic_targets", targets}}})),
+		                                         pairs, error) == 1);
+		CHECK(pairs.size() == 1 && pairs[0].key == "toasty-terrace" && pairs[0].race_revision == "1.3.0" &&
+		      pairs[0].relic_revision == "1.3.1" && pairs[0].race_lev == std::string(64, 'a') && pairs[0].race_lev_bytes == 1000 &&
+		      pairs[0].race_vrm == std::string(64, 'b') && pairs[0].relic_lev == std::string(64, 'c') &&
+		      pairs[0].relic_vrm == std::string(64, 'd') && pairs[0].relic_vrm_bytes == 2000 && pairs[0].targets[0] == 86400 &&
+		      pairs[0].targets[1] == 67200 && pairs[0].targets[2] == 62400 && pairs[0].registry);
+		CHECK(ap_track_registry_parse_mode_pairs(doc(nullptr), pairs, error) == 0);
+		const json bad[] = {
+			{{"race", "1.3.0"}, {"relic", "9.9.9"}, {"relic_targets", targets}},
+			{{"race", "1.3.0"}, {"relic", "1.3.0"}, {"relic_targets", targets}},
+			{{"race", "1.3.0"}, {"relic", "1.3.1"}},
+			{{"race", "1.3.0"}, {"relic", "1.3.1"}, {"relic_targets", {{"sapphire", 1}, {"gold", 2}, {"platinum", 3}}}},
+			{{"race", "1.3.0"}, {"relic", "1.3.1"}, {"relic_targets", {{"sapphire", 86400}, {"gold", 67200}}}},
+			{{"race", "1.3.0"}, {"relic", "1.3.1"}, {"relic_targets", {{"sapphire", 86400.5}, {"gold", 67200}, {"platinum", 1}}}},
+			{{"race", 130}, {"relic", "1.3.1"}, {"relic_targets", targets}},
+		};
+		for (const json &pair : bad)
+			CHECK(ap_track_registry_parse_mode_pairs(doc(json::array({pair})), pairs, error) == 0);
+		CHECK(ap_track_registry_parse_mode_pairs(doc(json{{"race", "1.3.0"}}), pairs, error) == 0);
+		// The rest of the registry still reads with mode_pairs present.
+		CHECK(ap_track_registry_parse_check(doc(json::array({{{"race", "1.3.0"}, {"relic", "1.3.1"}, {"relic_targets", targets}}})), error) == 0);
+		// The built-in table: six tracks, each a valid pair.
+		CHECK(builtin.size() == 6);
+		for (const auto &row : builtin)
+			CHECK(!row.registry && row.race_lev.size() == 64 && row.relic_lev.size() == 64 && row.race_lev != row.relic_lev &&
+			      row.targets[0] > row.targets[1] && row.targets[1] > row.targets[2] && row.targets[2] > 0);
+		bool toasty = false;
+		for (const auto &row : builtin)
+			toasty |= row.key == "toasty-terrace" && row.race_revision == "1.3.0" && row.relic_revision == "1.3.1" &&
+			          row.race_lev == "2b18c6305d3cfe591e979eabe42e7815fe475479d49f59d5b7b50b06f701ac5d" &&
+			          row.relic_lev == "db74f5ae84d1b57cef68fde1af498b799e8c0bc04262a7fefdfe47c4f5ea181e" && row.targets[2] == 62400;
+		CHECK(toasty);
+		// Live index first, then the built-in rows.
+		const auto bytes = doc(json::array({{{"race", "1.3.0"}, {"relic", "1.3.1"}, {"relic_targets", targets}}}));
+		const std::string text(bytes.begin(), bytes.end());
+		serve(true, text);
+		ap_track_registry_refresh(cache.c_str());
+		CHECK(wait_done(&source) == AP_TRACK_REGISTRY_DONE && source == AP_TRACK_REGISTRY_SOURCE_LIVE);
+		const auto all = ap_track_mode_pairs();
+		CHECK(all.size() == 7 && all[0].registry && all[0].race_lev == std::string(64, 'a') && !all[1].registry);
+	}
 
 	unlink(cache.c_str());
 	rmdir(dir);

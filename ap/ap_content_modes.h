@@ -126,6 +126,11 @@ static inline void ap_content_letter_codes(const ctr_content_pad *pad, long out[
     for (l = 0; l < 3; ++l) out[l] = pad && pad->letter_locations[l] > 0 ? (long)pad->letter_locations[l] : -1;
 }
 
+static inline char ap_content_letter_glyph(const ctr_content_pad *pad, int slot)
+{
+    return pad && pad->letter_glyphs[slot] ? pad->letter_glyphs[slot] : "CTR"[slot];
+}
+
 // One selector row per mode, in the pad's order, for the in-game tracker's
 // activity list: a locked row stays in that list, grey, with its reasons.
 typedef struct ap_content_selector {
@@ -158,6 +163,16 @@ static inline int ap_content_selector_build(const ctr_content_pad *pad, const in
 // Does a race in `mode` put weapons and other racers on the track? A Relic Race
 // is alone: a Hit Character or Itemsanity use cannot happen there.
 static inline int ap_content_mode_plain(int mode) { return mode != AP_CONTENT_MODE_RELIC; }
+
+#define AP_CONTENT_PLAIN_MODES ((1u << AP_CONTENT_MODE_TROPHY) | (1u << AP_CONTENT_MODE_CTR))
+
+static inline unsigned ap_content_pad_plain_modes(const ctr_content_pad *pad)
+{
+	unsigned modes = 0;
+	for (int i = 0; pad && i < pad->mode_count; ++i)
+		modes |= 1u << pad->modes[i];
+	return modes & AP_CONTENT_PLAIN_MODES;
+}
 
 // The race type menu of a track pad (#208 on plans, one generator row 6): a row
 // per race the pad has open now, in the pad's order; a race not open yet has no
@@ -405,14 +420,13 @@ static inline int64_t ap_content_cup_rung_bit_code(const ctr_content_pad *pad, i
 // The checks of a cup's tracks, each track once: every leg's first lap, the
 // track's Reach 10 Wumpa check (row 10i: also on a track without a pad), and
 // the podium rungs (row 10i, a Gem Cup only; with cup_only_podium_rungs also
-// the leg's own on a track whose pad has none, or with no pad). Not the track's
-// Item Boxes: a leg breaks them only while the track's own pad is open (else
-// they stand translucent), and they are that pad's checks, counted there, so a
-// won cup is done without them.
-#define AP_CONTENT_CUP_TRACK_CHECKS (AP_CONTENT_CUP_LEGS * 12) // lap, Wumpa, both 5-rung sources
+// the leg's own on a track whose pad has none, or with no pad) and Item Boxes of the track's
+// standalone pad. `box_pad` is that pad on a box, whose check a leg can only
+// earn while the pad is open, else -1. A track raced only in cups owns no box.
+#define AP_CONTENT_CUP_TRACK_CHECKS (AP_CONTENT_CUP_LEGS * 62) // lap, Wumpa, both 5-rung sources, 50 boxes
 typedef struct ap_content_cup_track_check {
     int64_t code;
-    int bit;
+    int bit, box_pad;
 } ap_content_cup_track_check;
 typedef const ctr_content_pad *(*ap_content_pad_fn)(int physical);
 static inline int ap_content_cup_track_checks(const ctr_content_pad *pad, ap_content_pad_fn lookup,
@@ -427,26 +441,31 @@ static inline int ap_content_cup_track_checks(const ctr_content_pad *pad, ap_con
         for (j = 0; j < k; ++j) seen |= !strcmp(pad->legs[j].track_id, leg->track_id);
         if (seen) continue;
         if (leg->lap > 0 && pad->physical < AP_CONTENT_GARAGE_CUP_PAD) { // a garage has no glow
-            out[n].code = leg->lap;
+            out[n].code = leg->lap; out[n].box_pad = -1;
             out[n++].bit = AP_CONTENT_BIT_CUP_LAP + pad->physical * AP_CONTENT_CUP_LAP_STRIDE + k;
         }
         if (own && own->wumpa_location > 0) {
-            out[n].code = own->wumpa_location;
+            out[n].code = own->wumpa_location; out[n].box_pad = -1;
             out[n++].bit = AP_CONTENT_BIT_FAMILY + own->physical * AP_CONTENT_FAMILY_STRIDE + 5;
         } else if (leg->wumpa > 0 && pad->physical < AP_CONTENT_GARAGE_CUP_PAD) {
-            out[n].code = leg->wumpa;
+            out[n].code = leg->wumpa; out[n].box_pad = -1;
             out[n++].bit = AP_CONTENT_BIT_CUP_WUMPA + pad->physical * AP_CONTENT_CUP_LAP_STRIDE + k;
         }
         for (b = 0; pad->physical < AP_CONTENT_GARAGE_CUP_PAD && b < 5; ++b)
             if (leg->rungs[b] > 0) {
-                out[n].code = leg->rungs[b];
+                out[n].code = leg->rungs[b]; out[n].box_pad = -1;
                 out[n++].bit = AP_CONTENT_BIT_CUP_RUNG + pad->physical * AP_CONTENT_CUP_RUNG_STRIDE + k * 5 + b;
             }
         if (!own) continue;
         for (b = 0; pad->physical < AP_CONTENT_GARAGE_CUP_PAD && b < 5; ++b)
             if (own->rung_locations[b] > 0) {
-                out[n].code = own->rung_locations[b];
+                out[n].code = own->rung_locations[b]; out[n].box_pad = -1;
                 out[n++].bit = AP_CONTENT_BIT_FAMILY + own->physical * AP_CONTENT_FAMILY_STRIDE + b;
+            }
+        for (b = 0; b < own->box_count && b < 50; ++b)
+            if (own->box_locations[b] > 0) {
+                out[n].code = own->box_locations[b]; out[n].box_pad = own->physical;
+                out[n++].bit = AP_CONTENT_BIT_BOX + own->physical * AP_CONTENT_BOX_STRIDE + b;
             }
     }
     return n;
@@ -467,6 +486,15 @@ static inline int64_t ap_content_cup_wumpa_code(const ctr_content_pad *pad, ap_c
             if (!checked(code)) return code;
         }
     return code;
+}
+// The Item Boxes still unchecked on a cup's tracks.
+static inline int ap_content_cup_box_pending(const ctr_content_pad *pad, ap_content_pad_fn lookup,
+                                             ap_content_checked_fn checked)
+{
+    ap_content_cup_track_check rows[AP_CONTENT_CUP_TRACK_CHECKS];
+    int i, left = 0, n = ap_content_cup_track_checks(pad, lookup, rows);
+    for (i = 0; i < n; ++i) left += rows[i].box_pad >= 0 && !checked(rows[i].code);
+    return left;
 }
 // What a requirement asks for, as the tracker row names it: `2 Red Gems`,
 // `1 Key`, or `3 Any Relics` for a whole family. Items are the ledger's 15

@@ -6,10 +6,12 @@
 // Archipelago hook declarations (CTR_AP build only; see ap/ap_hooks.h)
 #ifdef CTR_AP
 #include "../ap/ap_hooks.h"
+#include "../ap/ap_save_room.h"
 #include "../ap/ap_perf.h"      // whole-frame stall watchdog, bracketed in MainMain.c
 #include "../ap/ap_link.h"      // one-click-connect glue (#334 slice 3)
 #include "../ap/ap_update.h"    // signed in-game updater (#301)
 #include "../ap/ap_seed_prompt.h" // missing tracks prompt on connect
+#include "../ap/ap_pad_stage2_line.h" // stage 2 line, drawn by AH_WarpPad.c
 #include "../ap/ap_pad_state.h" // tier-2 pad routing is consumed by AH_WarpPad.c
 #include "../ap/ap_hit_policy.h"    // freestanding Hit Character encounter decisions (ticket 06)
 #include "../ap/ap_hit_chooser.h"   // freestanding ordinary chooser state machine (ticket 06)
@@ -27,15 +29,20 @@
 #include "../ap/ap_charseat.h"   // stored-racer seat state machine (#54/#209)
 #include "../ap/ap_charswap.h"   // character phase: hub picker + swap (#54/#209)
 #include "../ap/ap_tizi.h"       // Papu's Pyramid mask helper (#223)
+#include "../ap/ap_tizi_madness.h" // always a Mask on Tizi Madness (A4-96)
 #include "../ap/ap_turbogrant.h" // in-race Turbo hand-out (#224)
 #include "../ap/ap_reserve_top_up.h"
+#include "../ap/ap_look_logic.h" // character looks table and rules (JL2)
+#include "../ap/ap_looks.h"      // character looks at runtime (JL2)
 #include "../ap/ap_spoiler_items.h" // reveal items for pad previews and box colours (#459)
 #include "../ap/ap_spoiler_items_logic.h"
 #include "../ap/ap_useful.h"     // queued one-shot useful grants
 #include "../ap/ap_pauserow.h"   // hub pause menu SELECT CHARACTER / TRACKER / TRAVEL row wiring (#238, A3-16)
 #include "../ap/ap_tracker.h"    // hub pause menu TRACKER row
+#include "../ap/ap_kartsetup.h" // race pause menu KART SETUP row (2026-11-18)
 #include "../ap/ap_fasttravel.h" // hub fast travel (A3-16)
 #include "../ap/ap_garageskip.h" // adventure-start garage skip session latch (#54/#209)
+#include "../ap/ap_hub_name_entry.h" // A4-60c random hub behind adventure name entry
 #include "../ap/ap_oxide_cutscene.h" // Oxide Final-Challenge presentation readiness (WO-A4)
 #include "../ap/ap_oxide_weapon_schedule.h"
 #include "../ap/ap_statbar.h"    // Garage stat bar, shared with the hub picker (#220)
@@ -99,6 +106,7 @@
 #include "DebugFont.c"
 
 #include "DecalFont.c"
+#include "DecalFontBox.c"
 
 #include "DecalGlobal.c"
 
@@ -280,6 +288,7 @@
 #include "UI/UI_RenderFrame.c"
 #include "UI/UI_VsQuip.c"
 #include "UI/UI_VsWait.c"
+#include "UI/UI_TrackName.c"
 #include "UI/UI_RaceFlow.c"
 #include "UI/UI_CupStandings.c"
 
@@ -444,9 +453,12 @@
 #include "../ap/ap_blue_fire.c"
 #include "../ap/ap_charseat.c"
 #include "../ap/ap_charswap.c"
+#include "../ap/ap_kartsetup.c" // in-race Kart Setup page (after the picker it reuses)
 #include "../ap/ap_tizi.c"
+#include "../ap/ap_tizi_madness.c"
 #include "../ap/ap_turbogrant.c"
 #include "../ap/ap_reserve_top_up.c"
+#include "../ap/ap_looks.c"
 #include "../ap/ap_spoiler_items.c"
 #include "../ap/ap_useful.c"
 #include "../ap/ap_statbar.c"
@@ -454,6 +466,7 @@
 #include "../ap/ap_trial_letters.c"
 #include "../ap/ap_title_roo.c"
 #include "../ap/ap_arcade_crystals.c"
+#include "../ap/ap_track_fill.c"
 #include "../ap/ap_author.c"
 #include "../ap/ap_boxes.c"
 #include "../ap/ap_navrec.c"
@@ -461,6 +474,8 @@
 #include "../ap/ap_tracker_launch.c" // #375 tracker pad start
 #include "../ap/ap_fasttravel.c"     // A3-16 hub fast travel (after the tracker: refuses while a start is pending)
 #include "../ap/ap_chat.c"
+#include "../ap/ap_hub_savebox.c"    // hub save box closes on a load (after travel, tracker and shop page)
+#include "../ap/ap_hub_name_entry.c" // random hub behind adventure name entry (after the save box)
 #include "../ap/ap_link.c"     // one-click-connect glue (#334 slice 3)
 #include "../ap/ap_update.c"   // signed in-game updater (#301)
 #else

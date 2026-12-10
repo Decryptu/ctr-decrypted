@@ -14,6 +14,7 @@
 #include "ap_wumpa_shop_menu.h" // #249 green load/save menu row ids
 #include "ap_content_plan.h"
 #include "ap_content_modes.h"
+#include "ap_sanity_colour.h"
 #include "ap_win_logic.h"
 #include "ap_lettersanity.h" // freestanding pickup and token-gate decisions
 #include "ap_cortex_track.h" // Cortex Vortex pad track slots + pseudo-bits (schema 15)
@@ -32,6 +33,9 @@ struct Driver;
 void AP_SanityLevelInstances(struct InstDef *defs, int count);
 int AP_SanityPickup(struct Instance *inst, struct Driver *driver);
 void AP_SanityTick(struct GameTracker *gt);
+#ifdef CTR_NATIVE
+void AP_SanityDrawNumbers(void);
+#endif
 int AP_SanityPadPending(int physical, int family);
 
 // Called once per frame from the main loop (CTR_Main in MainMain.c).
@@ -83,6 +87,34 @@ int AP_ContentCrystalIntent(void);
 const ctr_content_pad *AP_ContentCrystalPad(void);
 void AP_ArcadeCrystals_Spawn(struct GameTracker *g);
 void AP_ArcadeCrystals_OnFrame(struct GameTracker *g);
+#ifdef CTR_CUSTOM_TRACKS
+int AP_TrackFillPrepare(void);
+int AP_TrackFillRaceActive(const struct GameTracker *g);
+void AP_TrackFillRegister(struct GameTracker *g);
+void AP_TrackFillSpawn(struct GameTracker *g);
+void AP_TrackFillCollide(struct GameTracker *g);
+int AP_TrackFillFailed(const struct GameTracker *g);
+void AP_TrackFillAfterCheckpointRestore(struct GameTracker *g);
+void AP_TrackFillWeaponSpawn(struct GameTracker *g);
+struct BSP;
+struct ScratchpadStruct;
+void AP_TrackFillWeaponSearch(const struct BSP *root, void (*callback)(struct BSP *, struct ScratchpadStruct *),
+                              struct ScratchpadStruct *sps);
+int AP_TrackFillWeaponCount(struct GameTracker *g);
+int AP_TrackFillWeaponRaceActive(const struct GameTracker *g);
+int AP_TrackFillBossVenueReady(int levelID, int bossID);
+struct Instance *AP_TrackFillWeaponOrdinal(struct GameTracker *g, int index);
+struct Instance *AP_TrackFillWeaponAt(struct GameTracker *g, int x, int y, int z, int rotY);
+void AP_BoxesAfterCheckpointRestore(struct GameTracker *g);
+#ifdef CTR_CUSTOM_PACKAGES
+struct CustomOfflineRequest;
+int AP_TrackFillStageOffline(const struct CustomOfflineRequest *request, int mode);
+struct SpawnPosRot;
+int AP_TrackFillOfflineSpawn(u8 preferred, struct SpawnPosRot *out);
+int AP_TrackFillOfflineTarget(int tier);
+int AP_TrackFillOfflineTier(int race_time);
+#endif
+#endif
 void AP_NotifyContentCrystalPickup(struct Instance *inst,int driverID);
 int AP_NotifyContentCrystalComplete(void);
 
@@ -138,6 +170,20 @@ void AP_CustomTrackTrophyCeremonyEnd(void);
 // Call from the podium camera tick only while no menu obscures the scene.
 void AP_TrophyPodiumCeremonyDraw(int x, int y);
 
+// ── Content-plan cup podium presentation (A6-77, display-only) ──
+// A won content-plan cup reuses the Trophy model for its podium
+// (AP_ContentCupFinish). The finish arms this latch with the cup's Win
+// location code; the podium gates and draws read it so the cup podium shows
+// the cup's own check ("CUP WON" + the scouted item sentence) instead of the
+// ordinary-Trophy presentation's "TROPHIES: n" and unrelated Trophy
+// text. The camera clears the latch after podium exit. A fresh connect
+// clears the location while keeping the cup heading visible until exit.
+void AP_CupPodiumArm(long winCode);
+int  AP_CupPodiumActive(void);
+void AP_CupPodiumReset(void);
+void AP_CupPodiumForgetReward(void);
+void AP_ContentCupPodiumCeremonyDraw(int x, int y);
+
 // 1 when the podium's STATIC_TROPHY model belongs to a trial track or Cortex
 // Vortex rather than an ordinary retail trophy. Those reuse the model but have
 // no prevLEV + ADV_REWARD_FIRST_TROPHY location, so #235 leaves them on the
@@ -152,7 +198,7 @@ int AP_PodiumSpecialTrack(void);
 // podium. Every other podium still relies on its own prize thread, so the
 // self-gating wrapper is a no-op there. AP_PodiumExitReset re-arms the one-shot
 // latch when a podium is born (CS_Podium_FullScene_Init).
-void AP_PodiumExitReset(void);
+void AP_PodiumExitReset(int prizeOmitted);
 void AP_PodiumExitTerminalWork(void);
 
 // ── Local podium-skip option (issue #285) ──
@@ -182,6 +228,9 @@ int  AP_RelicResultsSkipWanted(void);
 // AP_RelicTargetTier is the current shown tier for the HUD label/colour pin
 // (UI_Clock.c); -1 = ladder inactive (vanilla label path).
 int AP_RelicTargetInit(int levelID);
+#ifdef CTR_CUSTOM_TRACKS
+void AP_RelicTargetRestore(const struct GameTracker *g);
+#endif
 int AP_RelicTargetTier(void);
 
 // ── Post-goal credits roll: AP section (issue #117, display-only) ──
@@ -212,18 +261,23 @@ void AP_FeedOnItemReceived(long long item, int player, long long index, unsigned
 void AP_FeedConnectReset(void);
 void AP_FeedEndDrain(int drainedThisFrame);
 void AP_FeedDrawHub(void);
+void AP_FeedHubPadTitle(int feedY);
 void AP_FeedDrawRace(void);
+// `lift`: pixels the fly-in's bottom bar is raised by a wrapped custom name (0 otherwise).
+void AP_FeedDrawRaceIntro(int lift);
 // The same feed on the end-of-race screens (results, cup standings), drawn a little
 // higher so it clears the "PRESS X TO CONTINUE" prompt. Same 1P / unpaused gates.
 void AP_FeedDrawResults(void);
 int  AP_HubFeedOn(void);
+void AP_FeedDiscardUnimportant(void);
 // One trap-state notice (armed, incoming, active) on the same two surfaces, in the
 // trap class colour. The trap scheduler owns the wording; this is only delivery,
 // so trap presentation cannot drift from the item feed's look. trapSlot and
 // trapSeq identify the trap copy (ev.slot and ev.seq of the scheduler event) and
 // stage is an AP_FEED_TRAP_* value (ap_feed_lines_logic.h): a trap keeps one feed
 // line that changes in place instead of adding a line per state.
-void AP_FeedTrapLine(int trapSlot, unsigned int trapSeq, int stage, const char *text);
+void AP_FeedTrapLine(int effect, int trapSlot, unsigned int trapSeq, int stage, const char *text, int racing);
+void AP_FeedTrapReissue(int effect, int oldSlot, unsigned oldSeq, int newSlot, unsigned newSeq);
 // One-off client notice line in the received-item feed (orange).
 void AP_FeedNoticeLine(const char *text);
 // One DeathLink line (a received death applied, or ignored) on the same surfaces.
@@ -371,6 +425,19 @@ void AP_ContentMenuRows(const ctr_content_pad *pad, ap_rs_rows *rows);
 int AP_RaceTypeSelectorSetting(void);
 int AP_ContentBoxesLine(const ctr_content_pad *pad);
 int AP_ContentPadPlainLeft(const ctr_content_pad *pad);
+int AP_ContentPadPickupsLeft(const ctr_content_pad *pad);
+enum { AP_PAD_SHARED_WUMPA, AP_PAD_SHARED_ITEMSANITY, AP_PAD_SHARED_HIT };
+#define AP_PAD_SHARED_CHECKS_MAX (1 + 22 + CTR_CFG_HIT_CHARACTER_COUNT)
+typedef struct {
+	int64_t code;
+	int family;
+} ap_pad_shared_check;
+int AP_ContentPadSharedChecks(const ctr_content_pad *pad, unsigned modes, ap_pad_shared_check *out);
+int AP_ContentCupLegSharedChecks(const ctr_content_pad *pad, int leg, ap_pad_shared_check *out);
+static inline int AP_ContentCupPadHitDestination(const ctr_content_pad *pad)
+{
+	return pad->gem_cup ? pad->gem_cup : CTR_CFG_HIT_CONTENT_CUP_DEST + pad->cup_index;
+}
 void AP_ContentLogMenu(const ctr_content_pad *pad, const ap_rs_rows *rows, int decision);
 
 // Per-frame verdict tick + the solo-seed "not completable" banner (drawn at the
@@ -409,6 +476,12 @@ long AP_StandaloneRelicCode(int tier);
 // package refuses the entry.
 int AP_ContentPreparePad(int physicalPad, int mode);
 int AP_ContentPadReady(int physicalPad);
+// The weapon crates (x, y, z, Y turn, instance-table order) of a package's
+// verified MAIN pair, read from its LEV on disk, for the Item Boxes of a merged
+// Relic Race (relic_files) whose served LEV is the relic pair. Returns the
+// crate count and a malloc'd array the caller frees, or -1 when the main pair
+// is not installed, does not match the seed's pins or cannot be read.
+long AP_ContentMainWeaponCrates(int packageIndex, short (**out)[4]);
 // Content-plan cups (#133 PR 5, ap_hooks_custom_content.c): the running
 // cup's pad and leg, its standings name and hub-return pad, the next leg's
 // load, the leg results (Cup Leg Victory, sweep record) and the cup's end.
@@ -417,6 +490,7 @@ const ctr_content_pad *AP_ContentCupPad(void);
 int AP_ContentCupLeg(void);
 const char *AP_ContentCupName(void);
 const char *AP_ContentCupTrackName(void);
+const char *AP_ContentRaceDisplayName(void);
 int AP_ContentCupPadLevel(void);
 int AP_ContentCupNextLeg(int leg, int *outLaps);
 void AP_ContentCupEnter(void);
@@ -499,6 +573,7 @@ const char *AP_Net_StatusLine(void);
 // same close-and-forget half of AP_Net_Reconnect, without the re-dial. Safe to
 // call even if never connected (ap_net_shutdown() no-ops on a null client).
 void AP_Net_Shutdown(void);
+void AP_Net_LeaveSave(void);
 
 // Clean exit: flush the background file writer (bounded wait) and close the
 // ctr-ap.log handle. Called from Platform_Shutdown.
@@ -712,6 +787,13 @@ void AP_WumpaShopPrepareGreenMenu(struct RectMenu *menu);
 int AP_WumpaShopGreenMenuRow(struct RectMenu *menu, int row);
 int AP_WumpaShopGreenExitRow(const struct RectMenu *menu);
 int AP_WumpaShopMenuFrame(void);
+int AP_WumpaShopPageOpen(void);
+void AP_WumpaShopClosePage(void);
+// A4-58 hub save box (ap_hub_savebox.c, decisions in ap_hub_savebox_logic.h):
+// MayOpenNow refuses the save screen while a load or an AP hub move is
+// pending; CloseForLoad closes the box when a load from a hub starts.
+int AP_HubSaveBoxMayOpenNow(void);
+void AP_HubSaveBoxCloseForLoad(void);
 
 // Hit Character encounters (schema 16, ticket 06): send one parsed Hit location
 // through the shared class-check path (per-seed membership + server-checked
@@ -757,6 +839,7 @@ int AP_ItemsanityFilterRoll(struct Driver *driver, int rolled, unsigned roll,
                             const unsigned char *table, int tableCount);
 int AP_ItemsanityUnlockedPool(struct Driver *driver);
 int AP_ItemsanityFilterCrystalGrant(struct Driver *driver, int proposed, unsigned roll);
+int AP_TrapRerollFilterArena(struct Driver *driver, int rolled, unsigned roll);
 int AP_ItemsanitySubstituteOwned(struct Driver *driver, int proposed,
                                  unsigned roll, const unsigned char *table,
                                  int tableCount);
@@ -856,6 +939,10 @@ int AP_PadUncollectedGlowBits(int destLevelID, int *outBits, int cap);
 #define AP_PAD_DISPLAY_BITS_MAX 256
 // Pad Approach Hints (#124): call while the pad at levelID shows its name.
 void AP_PadApproachHints(int levelID);
+void AP_BossGarageApproachHints(int hubID);
+// A4-59: the stage 2 line under the pad's name. Writes the text into `out` and
+// returns its AP_S2LINE_* state (ap_pad_stage2_line.h), 0 when the pad shows none.
+int AP_PadStage2Line(int levelID, char *out, int cap);
 int AP_PadUncollectedDisplayBits(int destLevelID, int *outBits, int cap);
 
 // ── Prize-slot layout (issue #59) ──
@@ -912,7 +999,7 @@ int AP_PadReplayable(int physLevelID, int destLevelID);
 // still has an unchecked plain or juiced use check. Like the Hit opportunity it
 // feeds both AP_PadState counters, so a done pad stays raceable instead of
 // stranding the check, and it counts as a re-race reason in the tier-2 chooser.
-int AP_ItemsanityPadOpportunity(int destLevelID);
+int AP_ItemsanityPendingUseChecks(long *out);
 
 // Number of unchecked item-box locations owned by a race destination. This is
 // the same server-truth count used by AP_PadState, exposed so the warp-pad HUD

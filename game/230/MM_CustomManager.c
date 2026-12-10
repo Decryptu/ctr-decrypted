@@ -30,6 +30,7 @@
 #include <platform/native_mods_off.h>
 #include <platform/native_racer_library.h>
 #include "../../ap/ap_custom_track_download.h"
+#include "../../ap/ap_track_consent.h" /* the track author permission check (A4-74) */
 #include "MM_TabBar.c"
 
 #include "MM_ModsPanel.c"
@@ -134,6 +135,35 @@ static int MM_CustomSourcePreferred(const struct CustomSaphiRevision *a, const s
     if (order) return order>0;
     return (a->modeTags & 1) && !(b->modeTags & 1);
 }
+static int MM_CustomSourceNeedsRelicUpdate(const struct CustomSaphiRevision *source,
+    const struct CustomTrackLibraryEntry *installed)
+{
+    if (!installed) return 0;
+    const int lapsNeedUpdate = !installed->local.hasRaceSettings ||
+        installed->local.laps != (unsigned int)source->sourceLaps;
+    if (installed->local.reviewedRaceData && !source->reviewedRaceData)
+    {
+        // A split race's inferred laps yield when its current source supplies laps.
+        return !installed->local.relic && source->current && source->sourceLaps > 0 && lapsNeedUpdate;
+    }
+    const int compareTargets = source->relicTicks[0] && strcmp(installed->local.relicReason, "No time crates");
+    const int compareLaps = source->sourceLaps > 0 && (source->current || source->reviewedRaceData || compareTargets);
+    return (compareLaps && lapsNeedUpdate) ||
+        (compareTargets && memcmp(installed->local.relicTicks, source->relicTicks, sizeof source->relicTicks));
+}
+
+static int MM_CustomInstalledMetadataPreferred(const struct CustomTrackLibraryEntry *a,
+    const struct CustomTrackLibraryEntry *b)
+{
+    if (a->local.relic != b->local.relic) return a->local.relic;
+    if (a->local.hasRaceSettings != b->local.hasRaceSettings) return a->local.hasRaceSettings;
+    if (!a->local.relic && a->local.laps && b->local.laps && a->local.laps != b->local.laps &&
+        a->local.reviewedRaceData != b->local.reviewedRaceData)
+        return !a->local.reviewedRaceData;
+    if (a->local.reviewedRaceData != b->local.reviewedRaceData) return a->local.reviewedRaceData;
+    return a->local.installedOrder > b->local.installedOrder;
+}
+
 static const struct CustomTrackLibraryEntry *MM_CustomSourceInstalled(const struct CustomSaphiRevision *source, int *older)
 {
     const struct CustomTrackLibraryEntry *exact=NULL;
@@ -167,9 +197,17 @@ static const struct CustomTrackLibraryEntry *MM_CustomSourceInstalled(const stru
             else if(CustomRevision_Compare(source->version,r->version)>=0) *older=1;
             continue;
         }
-        int sameTrackFiles=r->local.levID==source->lev.id && r->local.vrmID==source->vrm.id && !strcmp(r->version,source->version);
+        int sameTrackFiles=r->local.levID==source->lev.id && r->local.vrmID==source->vrm.id && !strcmp(r->version,source->version) &&
+            (!source->lev.sha256[0] || !strcmp(r->local.levSha256, source->lev.sha256)) &&
+            (!source->vrm.sha256[0] || !strcmp(r->local.vrmSha256, source->vrm.sha256));
         /* The same track files without the track's current music is an update. */
-        if(sameTrackFiles && r->local.scaID==source->sca.id) exact=r;
+        if(sameTrackFiles && (!source->sca.id || r->local.scaID==source->sca.id))
+        {
+            const int needsUpdate = MM_CustomSourceNeedsRelicUpdate(source, r);
+            const int currentNeedsUpdate = MM_CustomSourceNeedsRelicUpdate(source, exact);
+            if (!exact || (needsUpdate != currentNeedsUpdate ? !needsUpdate : MM_CustomInstalledMetadataPreferred(r, exact)))
+                exact = r;
+        }
         else if(sameTrackFiles || CustomRevision_Compare(source->version,r->version)>0) *older=1;
     }
     return exact;
@@ -324,8 +362,16 @@ static void MM_Mods_DrawActions(const struct CustomTrackLibraryEntry *track, con
 /* Publish completed catalogue and download results on the game thread. */
 static int s_saphiRefreshFailed; /* the last refresh failed; an older catalogue may remain */
 static int s_saphiFailed; /* s_saphiMessage holds a refresh or install failure, drawn in full */
+static int s_saphiMusicPending;
+static int MM_Mods_RevisionAllowed(const struct CustomSaphiRevision *r)
+{
+    return r->decrypted || ap_track_permission(r->trackID, r->authorID, r->saphiPermission, NULL) == AP_TRACK_PERMISSION_ALLOW;
+}
 static void MM_CustomManager_Poll(void)
 {
+    int available = 0;
+    int musicState = CustomSaphi_PollMusicRepair(&available);
+    if (musicState == 1 && available > 0) s_contentStoreWanted = 1;
     if (s_saphiRefreshBusy)
     {
         struct CustomSaphiCatalogue *fresh = NULL;
@@ -341,11 +387,18 @@ static void MM_CustomManager_Poll(void)
             {
                 CustomSaphi_Free(&s_saphiCatalogue);
                 s_saphiCatalogue = fresh;
+                s_saphiMusicPending = 1;
                 /* Catalogue rows' negative ids are handed out again. */
                 if (s_pictureShown < 0) s_pictureShown = 0;
                 if (s_pictureFailed < 0) s_pictureFailed = 0;
             }
         }
+    }
+    if (s_saphiMusicPending && !s_saphiRefreshBusy && !s_saphiDownloading && musicState != 0 &&
+        ap_track_consent_status(NULL, NULL, 0) != AP_TRACK_CONSENT_LOADING)
+    {
+        s_saphiMusicPending = 0;
+        CustomSaphi_StartMusicRepair(s_saphiCatalogue, NativeAssets_GetAssetDir());
     }
     if (s_saphiDownloading)
     {
@@ -361,10 +414,11 @@ static void MM_CustomManager_Poll(void)
 #ifdef CTR_AP
                 {
                     char publicationError[256];
+                    const int missingRelic = s_saphiMessage[0] != 0;
                     if (!AP_Solo_PublishInstalledStore(s_contentInstallPin, publicationError, sizeof publicationError))
                         snprintf(s_saphiMessage, sizeof s_saphiMessage,
                                  "Files installed, but Play Solo publication failed: %.170s", publicationError);
-                    else
+                    else if (!missingRelic)
                         snprintf(s_saphiMessage, sizeof s_saphiMessage, "Installed. Files verified and listed in Play Solo.");
                 }
 #else
@@ -431,7 +485,8 @@ static void MM_ConfigProc_CustomContent(struct RectMenu *menu, uint32_t *ot, str
     if ((!s_saphiLoaded || (tapped & BTN_L2)) && !s_saphiRefreshBusy)
     {
         s_saphiLoaded = 1;
-        s_saphiRefreshBusy = CustomSaphi_StartRefresh();
+        s_saphiRefreshBusy = CustomSaphi_StartRefresh(NativeAssets_GetAssetDir());
+        ap_track_consent_refresh_assets(NativeAssets_GetAssetDir()); /* A4-74 */
         if (!s_saphiRefreshBusy) snprintf(s_saphiMessage,sizeof s_saphiMessage,"Could not refresh tracks. L2: Retry.");
         if (tapped & BTN_L2) s_contentStoreWanted = 1;
     }
@@ -485,6 +540,9 @@ static void MM_ConfigProc_CustomContent(struct RectMenu *menu, uint32_t *ot, str
         for (size_t i = 0; i < CustomSaphi_Count(s_saphiCatalogue) && count < CTR_LIBRARY_MAX; i++)
         {
             const struct CustomSaphiRevision *r = CustomSaphi_Row(s_saphiCatalogue, i);
+            /* A4-74: Get lists only tracks whose author allowed in-game
+               download. The Decrypted catalogue lists only cleared tracks. */
+            if (!MM_Mods_RevisionAllowed(r)) continue;
             if (s_saphiVersionTrack)
             {
                 if(r->trackID==s_saphiVersionTrack) visible[count++]=i;
@@ -572,10 +630,17 @@ static void MM_ConfigProc_CustomContent(struct RectMenu *menu, uint32_t *ot, str
             s_saphiMessage[0] = 0;
             s_saphiFailed = 0;
         }
+        else if (source && !MM_Mods_RevisionAllowed(source))
+        {
+            s_saphiFailed = 1;
+            snprintf(s_saphiMessage, sizeof s_saphiMessage, "%s", ap_track_permission_text());
+        }
         else if (source && !source->disabledReason[0] && !MM_CustomLibrary_Busy())
         {
             s_saphiInstalling = *source;
-            s_saphiDownloading = CustomSaphi_StartInstall(source,NativeAssets_GetAssetDir());
+            /* A merged mode build also fetches its Relic Race pair. */
+            s_saphiDownloading = CustomSaphi_StartInstall(source, CustomSaphi_FindRelicCompanion(s_saphiCatalogue, source),
+                                                          NativeAssets_GetAssetDir(), NULL);
             s_saphiFailed = !s_saphiDownloading;
             snprintf(s_saphiMessage,sizeof s_saphiMessage,"%s",s_saphiDownloading ? "Downloading and checking..." : "Could not start download.");
         }
@@ -620,8 +685,10 @@ static void MM_ConfigProc_CustomContent(struct RectMenu *menu, uint32_t *ot, str
         if (tag) MM_CustomText_Draw(tag,MODS_LIST_RIGHT,box.y+2,80,1,JUSTIFY_RIGHT | GRAY,ot);
         if (row==*selected) CTR_Box_DrawClearBox(&box,&sdata->menuRowHighlight_Normal, TRANS_50_DECAL, ot, &GAME_TRACKER->backBuffer->primMem);
     }
+    MM_Mods_DrawScrollBar(total, first, ot);
     if (!total) MM_CustomText_Draw(s_saphiRefreshBusy && !s_contentLibraryTab ? "Loading tracks..." :
-        *s_saphiQuery ? "No search matches" : s_contentLibraryTab ? "Nothing installed yet. Get tracks and racers from their tabs." : "Catalogue unavailable",32,84,MODS_LIST_TEXT_W,3,WHITE,ot);
+        *s_saphiQuery ? "No search matches" : s_contentLibraryTab ? "Nothing installed yet. Get tracks and racers from their tabs." :
+        s_saphiCatalogue && CustomSaphi_Count(s_saphiCatalogue) ? ap_track_permission_text() : "Catalogue unavailable",32,84,MODS_LIST_TEXT_W,6,WHITE,ot);
     if (racer) MM_ModsRacers_DrawPanel(MM_ModsRacers_Listed(racer), racer, ot);
     else if (source || installed)
     {

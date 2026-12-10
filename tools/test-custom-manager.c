@@ -35,6 +35,7 @@ static int s_saphiRefreshBusy, s_saphiLoaded, s_saphiDownloading;
 static char s_saphiMessage[512], s_saphiQuery[81];
 static size_t s_saphiSelection[2];
 static int checks, failures, refreshResult, installResult, starts, textResult;
+static int musicStarts, musicResult = -1;
 static int publishOK=1, publishCalls;
 static struct CustomSaphiRevision rows[9];
 #define CHECK(x) do { checks++; if (!(x)) { failures++; printf("FAIL %d: %s\n",__LINE__,#x); } } while (0)
@@ -56,17 +57,23 @@ int XdeltaImport_ReplacedCount(void) { return 0; }
 int XdeltaImport_ReplacedCopy(int i,char a[65],char b[65],char c[37],char d[65],char e[65]) { (void)i;(void)a;(void)b;(void)c;(void)d;(void)e; return 0; }
 int XdeltaImport_KeptOldCopies(void) { return 0; }
 int OtherFX_Play(u32 a,int b) { (void)a;(void)b;return 0; }
-int CustomSaphi_StartRefresh(void) { return 1; }
+int CustomSaphi_StartRefresh(const char *assets) { (void)assets; return 1; }
 int CustomSaphi_PollRefresh(struct CustomSaphiCatalogue **out,char *error,size_t n)
 { if(refreshResult==1)*out=(void*)2; if(refreshResult==-2)snprintf(error,n,"Offline"); return refreshResult; }
 void CustomSaphi_Free(struct CustomSaphiCatalogue **p) { *p=NULL; }
 size_t CustomSaphi_Count(const struct CustomSaphiCatalogue *p) { return p ? 9:0; }
 const struct CustomSaphiRevision *CustomSaphi_Row(const struct CustomSaphiCatalogue *p,size_t i)
 { (void)p;return &rows[i]; }
-int CustomSaphi_StartInstall(const struct CustomSaphiRevision *r,const char *a)
-{ (void)r;(void)a;starts++;return 1; }
+int CustomSaphi_StartInstall(const struct CustomSaphiRevision *r,const struct CustomSaphiRevision *companion,const char *a,const char *pin)
+{ (void)r;(void)companion;(void)a;(void)pin;starts++;return 1; }
+const struct CustomSaphiRevision *CustomSaphi_FindRelicCompanion(const struct CustomSaphiCatalogue *c,const struct CustomSaphiRevision *r)
+{ (void)c;(void)r;return NULL; }
+int CustomSaphi_StartMusicRepair(const struct CustomSaphiCatalogue *c,const char *a)
+{ (void)c;(void)a;musicStarts++;musicResult=0;return 1; }
+int CustomSaphi_PollMusicRepair(int *repaired)
+{ int s=musicResult;if(s==1){*repaired=1;musicResult=-1;}return s; }
 int CustomSaphi_PollInstall(char pin[65],char *e,size_t n)
-{ (void)e;(void)n;if(installResult==1)strcpy(pin,"fixture");return installResult; }
+{ if(installResult==1){strcpy(pin,"fixture");if(e&&n)e[0]=0;}return installResult; }
 int AP_Solo_PublishInstalledStore(const char *pin,char *error,size_t n)
 { (void)pin;publishCalls++;if(!publishOK)snprintf(error,n,"Index unavailable");return publishOK; }
 static char drawn[4096];
@@ -132,6 +139,31 @@ void RECTMENU_DrawPolyGT4(struct Icon *i,s32 x,s32 y,struct PrimMem *p,u32 *ot,C
 static int saphiBusy;
 int ap_custom_track_download_busy(char *text, int size)
 { if (text && size > 0) snprintf(text, size, "%s", saphiBusy ? "Project Saphi is busy, waiting 60s" : ""); return saphiBusy; }
+#include "../include/ctr_menu_scrollbar.h"
+/* The scroll bar (A4-36): the real thumb geometry, drawn through the highlight stub above so its bounds checks apply. */
+static int scrollBars;
+void CTR_MenuDrawScrollBar(int x, int y, int h, int total, int visible, int top, uint32_t *ot)
+{
+	int ty, th;
+	if (!CTR_ScrollBarThumb(total, visible, top, h, 8, &ty, &th))
+		return;
+	scrollBars++;
+	RECT track = {x, y, 4, h}, thumb = {x, y + ty, 4, th};
+	CTR_Box_DrawClearBox(&track, NULL, 0, ot, NULL);
+	CTR_Box_DrawClearBox(&thumb, NULL, 0, ot, NULL);
+}
+/* Saphi permission list (A4-74): the resolver itself is tested in
+   ap/ap_track_consent.cpp (tools/test-track-consent.cpp); here one Saphi
+   track id is refused and the list can be missing. */
+#include "../ap/ap_track_consent.h"
+static int permDenied=-1, permListed=1, consentRefreshes, permState=AP_TRACK_CONSENT_DONE;
+int ap_track_consent_status(int *source,char *detail,int n)
+{ if(source)*source=AP_TRACK_CONSENT_SOURCE_LIVE; if(detail&&n>0)detail[0]=0; return permState; }
+int ap_track_permission(int track,int author,int saphi,const char *key)
+{ (void)author;(void)saphi;(void)key; return !permListed ? AP_TRACK_PERMISSION_UNKNOWN : track==permDenied ? AP_TRACK_PERMISSION_DENY : AP_TRACK_PERMISSION_ALLOW; }
+const char *ap_track_permission_text(void)
+{ return permListed ? "The author has not allowed in-game download." : "Permission list not loaded, so download is off."; }
+int ap_track_consent_refresh_assets(const char *a) { (void)a; consentRefreshes++; return 1; }
 #include "../platform/native_mods_off.c"
 #include "../game/230/MM_CustomManager.c"
 static void tick(int buttons) { struct GamepadBuffer pad={0};pad.buttonsTapped=buttons;drawn[0]=0;MM_CustomManager_Poll();MM_ConfigProc_CustomContent(NULL,NULL,&pad); }
@@ -146,7 +178,11 @@ int main(void)
  tick(0);CHECK(s_saphiRefreshBusy);
  saphiBusy=60;tick(0);CHECK(strstr(drawn,"Project Saphi is busy, waiting 60s"));
  saphiBusy=0;tick(0);CHECK(!strstr(drawn,"Project Saphi is busy"));
- refreshResult=1;tick(0);CHECK(s_saphiCatalogue==(void*)2);
+ permState=AP_TRACK_CONSENT_LOADING;
+ refreshResult=1;tick(0);CHECK(s_saphiCatalogue==(void*)2&&musicStarts==0);
+ permState=AP_TRACK_CONSENT_DONE;tick(0);CHECK(musicStarts==1);
+ musicResult=1;tick(0);CHECK(s_contentStoreWanted&&musicStarts==1);
+ s_contentStoreWanted=0;
  tick(BTN_UP);CHECK(s_saphiSelection[0]==8);tick(BTN_DOWN);CHECK(s_saphiSelection[0]==0);
  tick(BTN_L2);refreshResult=-2;tick(0);CHECK(s_saphiCatalogue==(void*)2&&!s_saphiRefreshBusy);
  strcpy(rows[0].disabledReason,"Files not hosted");tick(BTN_CROSS);CHECK(starts==0);
@@ -223,7 +259,8 @@ int main(void)
  /* Same track files, but Saphi now lists the track's music: an update, not installed. */
  rows[1].sca.id=77;CHECK(MM_CustomSourceInstalled(&rows[1],&older)==NULL && older==1);
  installed.local.scaID=77;CHECK(MM_CustomSourceInstalled(&rows[1],&older)==&installed && older==0);
- rows[1].sca.id=0;installed.local.scaID=0;
+ rows[1].sca.id=0;CHECK(MM_CustomSourceInstalled(&rows[1],&older)==&installed && older==0);
+ installed.local.scaID=0;
  /* A seed's room UUID and version differ, but both content hashes match. */
  {
    struct CustomSaphiRevision source={0};
@@ -294,8 +331,24 @@ int main(void)
  tick(BTN_TRIANGLE);CHECK(scanStarts==before+1&&s_importStage==IMPORT_CHOOSE);
  tick(BTN_TRIANGLE);dropState=2;tick(0);CHECK(dropState==0&&strstr(s_importMessage,"Drop an .xdelta"));
  tick(BTN_TRIANGLE);CHECK(!MM_CustomImport_Active());
+ /* A4-74: Browse lists only tracks whose author said yes, Download refuses
+    the rest, and with no permission list Browse says why instead of looking empty. */
+ s_contentLibraryTab=0;s_saphiVersionTrack=0;s_saphiQuery[0]=0;s_saphiDownloading=0;s_saphiMessage[0]=0;
+ for(int i=0;i<9;i++){rows[i].trackID=i+1;strcpy(rows[i].version,"1.0.0");rows[i].disabledReason[0]=0;rows[i].current=0;}
+ CHECK(consentRefreshes>=2); /* the first load and L2 */
+ tick(0);{char *p=strstr(drawn,"1/9");CHECK(p!=NULL);}
+ permDenied=1;s_saphiSelection[0]=0;tick(0);CHECK(strstr(drawn,"1/8")!=NULL);
+ /* The refused row cannot be reached any more; a direct Download of it is refused too. */
+ /* Two revisions of the refused track: both left out. The first listed row (track 2) still downloads. */
+ {int b=starts;
+  rows[1].trackID=1;tick(0);CHECK(strstr(drawn,"1/7")!=NULL);
+  rows[1].trackID=2;tick(BTN_CROSS);CHECK(starts==b+1);s_saphiDownloading=0;installResult=-1;}
+ permListed=0;tick(0);CHECK(strstr(drawn,"0/0")&&strstr(drawn,"Permission")&&!strstr(drawn,"...")&&!strstr(drawn,"Catalogue unavailable"));
+ {int b=starts;tick(BTN_CROSS);CHECK(starts==b);}
+ permListed=1;permDenied=-1;
  CHECK(CustomRevision_Compare("2.0.0","1.99.0")>0);
  CHECK(CustomRevision_Compare("1.0.0","1.0.0-rc1")>0);
+ CHECK(scrollBars>0);
  /* Tracks rested on a Saphi track: its picture was asked for. */
  CHECK(pictureStarts>=1);
  printf("custom manager: %d checks, %d failures\n",checks,failures);return failures!=0;

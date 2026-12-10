@@ -2,6 +2,7 @@
 
 #ifdef CTR_CUSTOM_TRACKS
 #include <platform/native_custom_tracks.h>
+#include <platform/native_draw_distance.h>
 #include "../../ap/ap_instance_pool_logic.h"
 #endif
 
@@ -196,6 +197,15 @@ static int MainInit_GetPrimMemSize(struct GameTracker *gGT)
 		return 0x1b800;
 	}
 
+#ifdef CTR_AP
+	// A4-60c: the hub behind name entry keeps the hub's adventure budget, not
+	// the 0x17c00 of a menu level; its camera stays at driving height.
+	if (AP_HubNameEntry_IsBackdropLevel(gGT->levelID))
+	{
+		return AP_HNE_PRIM_BYTES;
+	}
+#endif
+
 	// main menu
 	if ((gGT->gameMode1 & MAIN_MENU) != 0)
 	{
@@ -313,6 +323,15 @@ void MainInit_OTMem(struct GameTracker *gGT)
 	int size;
 	u32 gameMode = gGT->gameMode1;
 
+#ifdef CTR_AP
+	// A4-60c: the hub behind name entry gets the hub's ordering table.
+	if (AP_HubNameEntry_IsBackdropLevel(gGT->levelID))
+	{
+		size = AP_HNE_OT_BYTES;
+		goto EndFunc;
+	}
+#endif
+
 	if ((gameMode & MAIN_MENU) != 0)
 	{
 		size = 0x1800;
@@ -385,6 +404,13 @@ void MainInit_JitPoolsNew(struct GameTracker *gGT)
 			{
 				renderBucketSize = 0x800;
 			}
+#ifdef CTR_AP
+			// A4-60c: the hub behind name entry, like the garage and the hub.
+			if (AP_HubNameEntry_IsBackdropLevel(gGT->levelID))
+			{
+				renderBucketSize = 0x800;
+			}
+#endif
 		}
 	}
 
@@ -531,7 +557,7 @@ void MainInit_JitPoolsNew(struct GameTracker *gGT)
 
 	for (int i = 0; i < gGT->numPlyrCurrGame; i++)
 	{
-		int clipEntries = MainDB_GetClipSize(gGT->levelID, gGT->numPlyrCurrGame);
+		int clipEntries = MainDB_GetClipEntries(gGT->levelID, gGT->numPlyrCurrGame);
 #if defined(CTR_NATIVE)
 		// Clip records are per-frame render scratch, not gameplay state, and
 		// retail's MEMPACK_AllocMem(entries << 2) is the largest single
@@ -540,7 +566,6 @@ void MainInit_JitPoolsNew(struct GameTracker *gGT)
 		// the arena headroom a level keeps stopped varying with the request
 		// this loop used to make. Each player gets its whole share of the
 		// buffer, not the retail entry count. See platform/native_clip_scratch.h.
-		clipEntries = (int)NativeClipScratch_PlayerEntries((u32)gGT->numPlyrCurrGame);
 		data.PtrClipBuffer[i] = NativeClipScratch_Player((u32)i, (u32)clipEntries, (u32)gGT->numPlyrCurrGame);
 #else
 		data.PtrClipBuffer[i] = MEMPACK_AllocMem(clipEntries << 2, NULL);
@@ -770,7 +795,15 @@ void MainInit_Drivers(struct GameTracker *gGT)
 			// then replace with intended P1 model, unless P1 is a custom racer,
 			// which VehBirth_NonGhost already gave its own model
 			if (NativeRacers_Driver(0) < 0)
+			{
 				*humanPlyrDriverModel = data.driverModelExtras[0].model;
+#ifdef CTR_AP
+				// Character looks (JL2): the intended P1 model goes through the same
+				// look choice VehBirth_GetModelByName makes, keeping its timing source.
+				*humanPlyrDriverModel = AP_LooksModelFor(data.MetaDataCharacters[data.characterIDs[0]].name_Debug,
+				                                         *humanPlyrDriverModel);
+#endif
+			}
 		}
 		else
 		{
@@ -876,6 +909,9 @@ void MainInit_FinalizeInit(struct GameTracker *gGT)
 	{
 #ifdef CTR_AP
 		AP_TrialLetters_Register(gGT);
+#ifdef CTR_CUSTOM_TRACKS
+		AP_TrackFillRegister(gGT);
+#endif
 #endif
 		UI_INSTANCE_InitAll();
 	}
@@ -927,6 +963,10 @@ void MainInit_FinalizeInit(struct GameTracker *gGT)
 #ifdef CTR_AP
 	AP_TrialLetters_Spawn(gGT);
 	AP_ArcadeCrystals_Spawn(gGT);
+#ifdef CTR_CUSTOM_TRACKS
+	AP_TrackFillSpawn(gGT);
+	AP_TrackFillWeaponSpawn(gGT);
+#endif
 #endif
 
 	// Debug_ToggleNormalSpawn == normal spawn

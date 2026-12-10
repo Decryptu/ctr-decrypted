@@ -1,4 +1,5 @@
 #include <common.h>
+#include "MainFrame_RaceClock.h"
 
 #if defined(CTR_NATIVE)
 #include <platform/native_gpu.h>
@@ -124,6 +125,9 @@ void MainFrame_ResetDB(struct GameTracker *gGT)
 
 void MainFrame_GameLogic(struct GameTracker *gGT, struct GamepadSystem *gGamepads)
 {
+#ifdef CTR_AP
+	AP_FeedHubPadTitle(0);
+#endif
 	b32 wasPausedAtFrameStart;
 	s16 sVar2;
 	u32 uVar3;
@@ -217,47 +221,7 @@ void MainFrame_GameLogic(struct GameTracker *gGT, struct GamepadSystem *gGamepad
 		NativeGhostInput_ProcessFrameTiming(&gGT->elapsedTimeMS);
 #endif
 		gGT->msInThisLEV += gGT->elapsedTimeMS;
-		if (gGT->trafficLightsTimer < 1)
-		{
-			if ((gGT->gameMode1 & DEBUG_MENU) == 0)
-			{
-				if (gGT->frozenTimeRemaining < 1)
-				{
-					if ((gGT->gameMode1 & END_OF_RACE) == 0)
-					{
-						gGT->elapsedEventTime += gGT->elapsedTimeMS;
-					}
-				}
-				else
-				{
-					iVar4 = gGT->frozenTimeRemaining - gGT->elapsedTimeMS;
-					gGT->frozenTimeRemaining = iVar4;
-					if (iVar4 < 0)
-					{
-						gGT->frozenTimeRemaining = 0;
-					}
-					else
-					{
-						uVar3 = gGT->timer;
-						if (uVar3 == (uVar3 / FPS_DOUBLE(6)) * FPS_DOUBLE(6))
-						{
-							if (uVar3 == (uVar3 / FPS_DOUBLE(0xc)) * FPS_DOUBLE(0xc))
-							{
-								OtherFX_Play_LowLevel(0x40, '\0', 0x8c9080);
-							}
-							else
-							{
-								OtherFX_Play_LowLevel(0x40, '\0', 0x8c8880);
-							}
-						}
-					}
-				}
-			}
-		}
-		else
-		{
-			gGT->elapsedEventTime = 0;
-		}
+		MainFrame_AdvanceRaceClock(gGT);
 
 		CTR_CycleTex_AllModels(-1, sdata->PLYROBJECTLIST, gGT->timer);
 		CTR_CycleTex_AllModels(gGT->level1->numModels, PSX_GET(gGT->level1->ptrModelsPtrArray), gGT->timer);
@@ -420,6 +384,9 @@ void MainFrame_GameLogic(struct GameTracker *gGT, struct GamepadSystem *gGamepad
 			if (gGT->cooldownfromPauseUntilUnpause == 0)
 			{
 				if (((sdata->ptrActiveMenu != &data.menuRacingWheelConfig) && (sdata->ptrActiveMenu != &D232.menuHintMenu) // in 232
+#ifdef CTR_AP
+				     && !MM_ConfigOwnsPauseInput()
+#endif
 				     ) &&
 				    ((sdata->AnyPlayerTap & BTN_START) != 0))
 				{

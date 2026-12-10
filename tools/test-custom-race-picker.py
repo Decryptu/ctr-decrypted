@@ -1,6 +1,5 @@
 """Execute production plan-menu refusal and its kart/camera snapshot restore."""
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 
@@ -8,8 +7,6 @@ root = Path(__file__).resolve().parents[1]
 source = (root / "game/232/AH_WarpPad.c").read_text()
 capture_start = source.index("static struct {")
 capture = source[capture_start:source.index("\n#endif", capture_start)]
-# The snapshot block may read the warp's load frame from the file's own enum.
-load_frames = re.search(r'\bAH_WP_WARP_LOAD_FRAMES = (\d+),', source)
 refuse_start = source.index("WarpPad_RefuseEntry:\n")
 refuse = source[refuse_start:source.index("\n#endif", refuse_start)]
 plan = source[source.index("int host, mode = AP_CONTENT_MODE_TROPHY;"):]
@@ -18,17 +15,18 @@ fixture = r'''
 #include <assert.h>
 #include <stddef.h>
 typedef short s16;
-// The block counts warp frames through the 60 FPS scaler; the fixture runs at
-// 30 FPS, where it is the identity (include/macros.h).
-#define FPS_DOUBLE(x) (x)
+typedef signed char s8;
 typedef struct { s16 x,y,z; } SVec3;
 #define REFLECTIVE 1
 #define HIDE_MODEL 2
 #define DRIVER_FUNC_INIT 0
 #define AP_TL_DROP_REFUSED 7
+#define KS_WARP_PAD 10
+#define KS_NORMAL 0
+#define HOWL_SFX_CENTER_NO_DISTORTION 0x8080
 struct Instance { SVec3 scale; int flags; s16 vertSplit; } instance;
-struct Driver { void (*funcPtrs[1])(void); int driverID;
- struct { int y; } posCurr; s16 turnAngleCurr; SVec3 rotCurr; struct Instance *instSelf; } kart;
+struct Driver { void (*funcPtrs[1])(void); int driverID, kartState; s8 revEngineState;
+ struct { int y; } posCurr; s16 turnAngleCurr; SVec3 rotCurr; struct Instance *instSelf; } drv;
 struct GameTracker { struct Driver *drivers[1]; struct { s16 cameraMode; } cameraDC[1]; } game, *gGT=&game;
 struct Warp { int framesWarping, boolEnteredWarppad, levelID; } warp, *warppadObj=&warp;
 struct Menu { int unused; };
@@ -36,39 +34,45 @@ struct { struct Menu menuTokenRelic; } D232;
 struct { int boolOpenTokenRelicMenu; } store, *sdata=&store;
 #define AH_WARP_MENU D232.menuTokenRelic
 #define AH_WARP_MENU_OPENED sdata->boolOpenTokenRelicMenu
-static int apEntryRefusedDest=-1, dropped, hidden, logged;
+static int apEntryRefusedDest=-1, dropped, hidden, logged, engineInits, engineId, engineFlags;
+struct { struct { int engineID; } MetaDataCharacters[16]; int characterIDs[8]; } data;
+void EngineAudio_InitOnce(unsigned id, unsigned flags) { engineInits++; engineId=(int)id; engineFlags=(int)flags; }
 void VehPhysProc_Driving_Init(void) {}
 void AP_TrackerLaunchDrop(int reason) { assert(reason==AP_TL_DROP_REFUSED); dropped++; }
 void RECTMENU_Hide(struct Menu *menu) { assert(menu==&D232.menuTokenRelic); hidden++; }
 int ctr_cfg_warp_phys(int p) { return p; }
 void AP_PadLogEntryRefused(int p,int d) { assert(p==d&&p==warp.levelID); logged++; }
 '''
-if load_frames:
-    fixture += '#define AH_WP_WARP_LOAD_FRAMES %s\n' % load_frames.group(1)
-fixture += capture + '\nint evaluate(void) {\n struct Driver *driver = &kart;\n goto WarpPad_RefuseEntry;\n' + refuse + r'''
+fixture += capture + '\nint evaluate(void) {\n struct Driver *driver=&drv;\n goto WarpPad_RefuseEntry;\n' + refuse + r'''
 WarpPad_AnimateOpen: return 1;
 }
 int main(void) {
- gGT->drivers[0]=&kart;kart.instSelf=&instance;
+ gGT->drivers[0]=&drv;drv.instSelf=&instance;
+ data.characterIDs[0]=5;data.MetaDataCharacters[5].engineID=3;
  for(int physical=0;physical<128;physical++)
  for(int ownedFlags=0;ownedFlags<4;ownedFlags++) {
   warp.levelID=physical;warp.framesWarping=63;warp.boolEnteredWarppad=1;
-  sdata->boolOpenTokenRelicMenu=1;apEntryRefusedDest=-1;dropped=hidden=logged=0;
-  kart.posCurr.y=123;instance.scale=(SVec3){100,200,300};
-  kart.turnAngleCurr=-1234;kart.rotCurr.y=2345;
+  sdata->boolOpenTokenRelicMenu=1;apEntryRefusedDest=-1;dropped=hidden=logged=engineInits=0;
+  drv.posCurr.y=123;instance.scale=(SVec3){100,200,300};
+  drv.turnAngleCurr=-1234;drv.rotCurr.y=2345;drv.revEngineState=ownedFlags&1;
   instance.flags=16|ownedFlags;instance.vertSplit=42;game.cameraDC[0].cameraMode=7;
   AH_WarpPad_WarpCapture(gGT);
-  kart.posCurr.y=999;instance.scale=(SVec3){1,2,3};
-  kart.turnAngleCurr=1000;kart.rotCurr.y=-1000;
+  drv.posCurr.y=999;instance.scale=(SVec3){1,2,3};
+  drv.turnAngleCurr=1000;drv.rotCurr.y=-1000;drv.revEngineState=2;
   instance.flags=32|REFLECTIVE|HIDE_MODEL;instance.vertSplit=99;game.cameraDC[0].cameraMode=3;
-  kart.funcPtrs[0]=0;
+  drv.funcPtrs[0]=0;drv.kartState=(ownedFlags&1)?KS_WARP_PAD:KS_NORMAL;
   assert(evaluate()==1&&warp.framesWarping==0&&warp.boolEnteredWarppad==0);
-  assert(kart.funcPtrs[0]==VehPhysProc_Driving_Init);
-  assert(kart.posCurr.y==123&&kart.turnAngleCurr==-1234&&kart.rotCurr.y==2345);
+  assert(drv.funcPtrs[0]==VehPhysProc_Driving_Init);
+  assert(drv.revEngineState==(ownedFlags&1));
+  assert(drv.posCurr.y==123&&drv.turnAngleCurr==-1234&&drv.rotCurr.y==2345);
   assert(instance.scale.x==100&&instance.scale.y==200&&instance.scale.z==300);
   assert(instance.flags==(32|ownedFlags)&&instance.vertSplit==42&&game.cameraDC[0].cameraMode==7);
   assert(apWarpSnapshot.driver==NULL&&sdata->boolOpenTokenRelicMenu==0);
   assert(apEntryRefusedDest==physical&&dropped==1&&hidden==1&&logged==1);
+  // A6-2: the engine channel the warp init stopped comes back once, for the
+  // right engine and driver slot; no channel when the init never ran.
+  if (ownedFlags&1) assert(engineInits==1&&engineId==12&&engineFlags==0x8080);
+  else assert(engineInits==0);
  }
  return 0;
 }
@@ -78,4 +82,4 @@ with tempfile.TemporaryDirectory() as tmp:
     src.write_text(fixture)
     subprocess.run(["cc", "-std=c99", "-Wall", "-Wextra", "-Werror", "-fsanitize=undefined", str(src), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
-print("PASS: production plan menu cancellation, 512 kart/camera restore and latch cases")
+print("PASS: production plan menu cancellation, 512 kart/camera restore, engine channel return and latch cases")

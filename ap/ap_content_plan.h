@@ -32,6 +32,7 @@ typedef struct ctr_content_leg {
     int cortex;        /* 1 for Cortex Vortex */
     int package_index; /* custom package, or -1 */
     int custom_slot, named_block, laps;
+    int shared_weapon_route; /* this ordinary cup leg can award shared weapon checks */
     int64_t victory;   /* `<Track>: Cup Leg Victory`, 0 when none */
     int64_t lap;       /* `<Track>: Complete One Lap` (#344), 0 when none */
     int64_t wumpa;     /* `<Track>: Reach 10 Wumpa` with per_track, 0 when none (row 10i) */
@@ -44,6 +45,7 @@ typedef struct ctr_content_leg {
      * and Wumpa check are the leg's too, for the cup's glow and state. */
     int track_pad;
     char leg_id[65], track_id[65];
+    char room_title[129]; /* accepted track title, including cup-only custom legs */
 } ctr_content_leg;
 typedef struct ctr_content_pad {
     int physical, hub, keys, occupied;
@@ -64,6 +66,11 @@ typedef struct ctr_content_pad {
      * (package_index -1, custom_slot 0). */
     int cortex;
     int custom_slot, package_index, laps;
+    /* A4-70: laps of this pad's Relic Race when they differ from `laps` (Cortex
+     * Vortex: Trophy Race and CTR Challenge run two laps, the Relic Race three,
+     * and plans from the A4-13 generation carry no field and keep two). 0 means
+     * `laps`. Read it through ap_content_mode_laps. */
+    int relic_laps;
     int crystal, target, time_limit_ticks, crystal_count;
     int64_t crystal_locations[20];
     int named_block; /* -1 generic slot ids, otherwise 0..9999 (#306) */
@@ -100,6 +107,8 @@ typedef struct ctr_content_pad {
     unsigned wumpa_modes;
     int64_t letter_locations[3];
     int64_t letter_items[3];
+    char letter_glyphs[3];     /* zero for the default C/T/R slots */
+    int placed_letters;        /* exact revision uses client-placed letter anchors */
     /* Relic Race Perfect (#133 PR 3c, #453): the check for breaking every time
      * crate in this pad's Relic Race; 0 when the seed or entry has none. */
     int64_t perfect_location;
@@ -133,9 +142,16 @@ typedef struct ctr_content_pad {
      * (ap_box_seat_logic.h); box_crates is the package's measured weapon
      * crate count those seats are taken from (0 when it has no boxes). */
     int box_count, box_crates;
+    /* WF1b: 1 when the package states no weapon crates but its frozen fill
+     * adds some an AP box does not take over, so the pad still routes the
+     * Itemsanity and Hit Character checks. */
+    int fill_weapon_route;
+    /* Reviewed prefix of the measured crate table when seating is capped. */
+    int box_reviewed_crates;
     /* Reviewed fallback exclusions carried by the world, one-based original
      * crate ordinals. Authored spots bypass these entirely. */
     int box_excluded_count;
+    int box_excluded_ordinals_only;
     int box_excluded[16];
     short box_excluded_pos[16][3];
     int64_t box_locations[50];
@@ -145,6 +161,8 @@ typedef struct ctr_content_pad {
      * "Item Box <number>"), box_pos and box_rot_y where each stands (LEV
      * world units, engine angle). No weapon crate is hidden on such a track. */
     int box_spots;
+    /* Fallback seats with an individual authored spot (one bit per slot). */
+    unsigned int box_seat_spots;
     int box_number[50];
     short box_pos[50][3], box_rot_y[50];
     char entry_id[65], track_id[65], display_name[129];
@@ -196,14 +214,49 @@ typedef struct ctr_content_pad {
 #define AP_CONTENT_CUSTOM_HOST 6
 #define AP_CONTENT_CORTEX_HOST 13
 #define AP_CONTENT_CORTEX_LAPS 3
+/* The retail perfect bonus reads the driver's crate count as signed. */
+#define AP_CONTENT_MAX_FILL_CRATES 127
+typedef struct ctr_content_fill_crate {
+    int16_t pos[3];
+    uint8_t type;
+    int16_t rot[3];
+} ctr_content_fill_crate;
+/* WF1: a weapon crate a track fill adds to a LEV measured without any. Its
+ * sanity ordinal follows the LEV's own crates in fill order. */
+#define AP_CONTENT_MAX_FILL_WEAPONS 80
+typedef struct ctr_content_fill_weapon {
+    int16_t pos[3];
+    int16_t rot[3]; /* the donor InstDef rotation, x y z */
+    uint8_t rank; /* box spot `needs` scale: 0 none, 1 boost, 2 usf */
+} ctr_content_fill_weapon;
+
+#define AP_CONTENT_MAX_FILL_FRUIT 16
+typedef struct ctr_content_fill_fruit {
+    int16_t pos[3], rot[3];
+} ctr_content_fill_fruit;
+
 typedef struct ctr_content_package {
     char id[65], content_id[65], uuid[37], revision[65];
     char display_name[129], author[129], lev_sha256[65], vrm_sha256[65];
     uint32_t lev_bytes, vrm_bytes;
     int laps;              /* authored laps, 1..7 */
     unsigned capabilities; /* AP_CONTENT_CAP_* bits the descriptor claims */
+    /* Optional `relic_files` (merged mode builds): a second pinned LEV/VRM pair
+     * served only for a Relic Race. Identity, music and every other mode stay
+     * on the main pair above. */
+    int has_relic_files;
+    char relic_lev_sha256[65], relic_vrm_sha256[65], relic_revision[65];
+    uint32_t relic_lev_bytes, relic_vrm_bytes;
     int has_relic_targets; /* relic targets in ticks (960 per second) */
     int relic_targets[3];  /* sapphire, gold, platinum */
+    int fill_crate_count;
+    const ctr_content_fill_crate *fill_crates; /* owned by the parsed room */
+    int fill_weapon_count;
+    const ctr_content_fill_weapon *fill_weapons; /* owned by the parsed room */
+    int fill_letter_count;
+    int16_t fill_letters[3][4]; /* C/T/R order, x/y/z/yaw */
+    int fill_fruit_count;
+    ctr_content_fill_fruit fill_fruit[AP_CONTENT_MAX_FILL_FRUIT];
     int super_turbo_pads;  /* AP_CONTENT_SUPER_PADS_UNSTATED, 0 none, 1 at least one */
     /* Optional measured `weapon_crates` (#133 PR 4e): how many weapon crates
      * (PU_RANDOM_CRATE instances) the LEV holds, or
@@ -224,6 +277,12 @@ typedef struct ctr_content_package {
     char locator_sha256[65];  /* lowercase hex, "" when absent */
     char locator_name[65];    /* printable ASCII file name, "" when absent */
 } ctr_content_package;
+int ap_content_track_fill_available(const char *lev_sha, const char *vrm_sha, unsigned int laps);
+int ap_content_track_fill_bundled(const char *assets, const char *lev_sha, const char *vrm_sha, unsigned int laps,
+                                 ctr_content_fill_crate *crates, int *targets);
+/* 1: staged, 0: no matching Arcade fill, -1: matching data could not be read. */
+int ap_content_track_fill_arcade(const char *assets, const char *lev_sha, const char *vrm_sha, unsigned int laps,
+                                 ctr_content_package *package, ctr_content_fill_weapon *weapons);
 #define AP_CONTENT_UNSTATED (-1)
 #define AP_CONTENT_WEAPON_CRATES_UNSTATED (-1)
 #define AP_CONTENT_WEAPON_CRATES_MAX 65536 /* the verifier's instance-table ceiling */
@@ -318,6 +377,22 @@ typedef struct ctr_content_item {
     int base, extra, start_from_pool, start_additional, remaining, receipt_cap;
 } ctr_content_item;
 
+/* Admit whole-base-pool random pads (pad_scaling.py), and retain the historical
+ * 8/4 allowance so older small-pool rooms still load. Extras and starts never
+ * raise a cap. Keep arithmetic wide for hostile rooms. */
+static inline int ap_content_random_pad_cap(unsigned mask, int stage, const ctr_content_item *items)
+{
+    int first = 0, last = 0;
+    if (mask == (1u << 14)) return 4;
+    if (mask & 0x000eu) { first = 1; last = 3; }
+    else if (mask & 0x01f0u) { first = 4; last = 8; }
+    else if (mask & 0x3e00u) { first = 9; last = 13; }
+    int64_t total = 0;
+    for (int i = first; i <= last; ++i) total += items[i].base;
+    const int legacy = stage == 1 ? 8 : 4;
+    return total > 99 ? 99 : total < legacy ? legacy : (int)total;
+}
+
 /* The plan's per-track check settings (#133 PR 3b): `lettersanity` 0 off,
  * 1 locations, 2 locations and items, 3 items; `wumpa` 0 off, 1 global,
  * 2 per track, with the global check's code. `relic_perfect` 1 when Relic
@@ -326,12 +401,28 @@ typedef struct ctr_content_checks {
     int podium, lettersanity, letters_per_track, wumpa;
     int64_t wumpa_global;
     int relic_perfect;
+    int itemsanity_cup_routes; /* no standalone Trophy or CTR weapon route */
 } ctr_content_checks;
 
 /* The engine LevelID a track entry races on. */
 static inline int ap_content_pad_host(const struct ctr_content_pad *pad)
 {
     return pad->retail_id >= 0 ? pad->retail_id : pad->cortex ? AP_CONTENT_CORTEX_HOST : AP_CONTENT_CUSTOM_HOST;
+}
+/* CN1: 1 when a pad's name comes from the room and can be longer than the
+ * retail tables allow, so the warp pad draws it whole. Every cup pad, Gem Cups
+ * included, has retail_id -1, so the cup test comes first: an original Gem Cup
+ * (gem_cup 100 to 104) keeps its retail title line, a custom cup does not. */
+static inline int ap_content_pad_custom_title(const struct ctr_content_pad *pad)
+{
+    return pad && pad->occupied && (pad->cup ? !pad->gem_cup : pad->retail_id < 0);
+}
+/* CN2: 1 when the race a cup leg runs carries a title from the room, so the
+ * fly-in and the race start banner draw it whole. A retail leg (every leg of an
+ * original Gem Cup) keeps the retail name; a custom or Cortex Vortex leg does not. */
+static inline int ap_content_leg_custom_title(const struct ctr_content_leg *leg)
+{
+    return leg && leg->retail_id < 0;
 }
 /* The engine LevelID a cup leg races on (#133 PR 5). */
 static inline int ap_content_leg_host(const struct ctr_content_leg *leg)
@@ -350,10 +441,16 @@ static inline int ap_content_rule_owned(const ctr_content_pad *pad, const int *c
         if (pad->rule_mask & (1u << i)) owned += pad->rule_distinct ? counts[i] > 0 : counts[i];
     return owned;
 }
+/* The pad's own requirement, independent of access to its hub. */
+static inline int ap_content_pad_rule_met(const ctr_content_pad *pad, const int *counts)
+{
+    return pad && pad->occupied &&
+           (!pad->has_rule || ap_content_rule_owned(pad, counts) >= pad->rule_count);
+}
+
 static inline int ap_content_pad_open(const ctr_content_pad *pad, const int *counts)
 {
-    return pad && pad->occupied && counts[14] >= pad->keys &&
-           (!pad->has_rule || ap_content_rule_owned(pad, counts) >= pad->rule_count);
+    return ap_content_pad_rule_met(pad, counts) && counts[14] >= pad->keys;
 }
 /* Position of a mode in the pad's order, or -1 when the entry lacks it. */
 static inline int ap_content_mode_slot(const ctr_content_pad *pad, int mode)
@@ -370,6 +467,13 @@ static inline int ap_content_stage2_owned(const ctr_content_pad *pad, const int 
         if (pad->stage2_mask & (1u << i)) owned += counts[i];
     return owned;
 }
+/* Laps a race of this mode runs on this pad (A4-70): the Relic Race may run
+ * other laps than the pad's Trophy Race and CTR Challenge. */
+static inline int ap_content_mode_laps(const ctr_content_pad *pad, int mode)
+{
+    return mode == AP_CONTENT_MODE_RELIC && pad->relic_laps > 0 ? pad->relic_laps : pad->laps;
+}
+
 /* The check codes a mode owns on this pad (Trophy 1, CTR 1, Relic 3); 0 when
  * the entry lacks the mode. */
 static inline int ap_content_mode_codes(const ctr_content_pad *pad, int mode, int64_t out[3])
@@ -428,10 +532,15 @@ static inline int64_t ap_content_mode_route(const ctr_content_pad *pad, int mode
 int ap_content_plan_present(void);
 int ap_content_plan_active(void);
 uint64_t ap_content_plan_epoch(void);
+/* Stable identity of the bound seed, team, slot and plan. Zero before bind. */
+uint64_t ap_content_plan_room_identity(void);
 const ctr_content_pad *ap_content_plan_pad(int physical);
+/* Unique check codes for the accepted routes on a physical pad or garage
+ * (AP_CONTENT_GARAGE_CUP_PAD + index, where index 4 denotes N. Oxide). */
+const int64_t *ap_content_plan_tracker_locations(int node, int *count);
 const ctr_content_package *ap_content_plan_package(int index);
 /* The package's descriptor JSON as the room sent it, "" without one (#89). */
-const char *ap_content_plan_package_json(int index);
+const char *ap_content_plan_package_json(int index, int baked_wumpa);
 /* 1 when the active plan has a Cortex Vortex track entry (#133 PR 3c). */
 int ap_content_plan_cortex(void);
 const ctr_content_item *ap_content_plan_item(int64_t item);
@@ -442,6 +551,7 @@ const ctr_content_checks *ap_content_plan_checks(void);
 const ctr_content_capability *ap_content_plan_capability(void);
 int ap_content_plan_start_count(int64_t item);
 int ap_content_plan_check_boost(int64_t location);
+int ap_content_plan_check_requires_stats(int64_t location);
 /* Item Box Locations (#133 PR 4e): the record (all zero without one). */
 const ctr_content_item_boxes *ap_content_plan_item_boxes(void);
 int ap_content_plan_goal(const int received_gems[5]);

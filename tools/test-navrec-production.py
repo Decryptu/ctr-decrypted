@@ -61,6 +61,47 @@ check("AP_NavRecFormat_Peek(" in pool and "AP_NavRecPool_EntryCompatible(" in po
       "the pool is built from header peeks, filtered by identity, keyed by contributor")
 check("AP_NavRecFormat_Read(" not in pool, "building the pool never decodes a whole file")
 check("AP_NavRecPool_Pick(" in load and "AP_NAVREC_MAX_LOAD_ATTEMPTS" in load, "the loader picks through the pool with the read budget")
+check("g_config.navRepeatLaps" in load and "AP_NAVREC_POOL_WORK_PER_ENTRY" in load,
+      "the loader passes nav_repeat_laps to the pick and sizes the scratch for it (A5-7)")
+cfg = (root / "platform" / "native_config.c").read_text()
+check('"nav_repeat_laps"' in cfg and "&g_config.navRepeatLaps" in cfg, "nav_repeat_laps is a config row in [Authoring]")
+check(re.search(r"false,\s*//\s*navRepeatLaps", cfg) is not None, "nav_repeat_laps defaults to off")
+check(cfg.count("false, // navOnlyMine") == 2, "Only My Recordings defaults off in both client configurations")
+check("AP_NavRec_ResolveDriverName(name, sizeof name)" in load and "g_config.navOnlyMine" in load
+      and "AP_NavRec_BuildPool(levelID, highest, fetchCtx.onlyKey" in load,
+      "the loader gives the pool the same driver identity used to save laps")
+check(0 <= pool.find("AP_NavRecPool_NameMatches(peeked.driverName, onlyKey)") < pool.find("entries[count].fileIndex"),
+      "the pool applies the name filter before admitting a file")
+check("AP_NavRecPool_NameMatches(info->driverName, onlyKey)" in body("AP_NavRec_ReadCandidate")
+      and "c->onlyKey)" in fetch and "buf, &info, fetchCtx.onlyKey)" in load,
+      "full reads recheck the name during both pick and placement")
+bots = (root / "game" / "BOTS.c").read_text()
+main_loop = (root / "game" / "MAIN" / "MainMain.c").read_text()
+check(main_loop.index("AP_NavRec_ObservePhysics(gGT);") < main_loop.index("AP_OnFrame(gGT);"),
+      "outgoing lap damage is sampled before AP applies new effects")
+check("AP_NavRec_RederiveLoadIdentity(GAME_TRACKER)" in bots
+      and "facts.offlineCustomServing = MainRaceTrack_OfflineCustomLoad();" in body("AP_NavRec_RederiveLoadIdentity")
+      and "MainRaceTrack_OfflineNavIdentity(ctNavUuid, &ctNavRevision)" in body("AP_NavRec_RederiveLoadIdentity"),
+      "race initialization and restore both identify custom-page loads separately")
+check("AP_NavRec_ResetCapture();" in init and re.search(
+      r"if \(iVar8 == LOAD_RESTART\)[\s\S]*?AP_NavRec_ResetCapture\(\);[\s\S]*?MainRaceTrack_OfflineResidentRestart\(\);",
+      main_loop) is not None, "new loads and resident race restarts both discard the previous capture")
+check(0 <= restore.find("AP_NavRec_ResetCapture();") < restore.find("AP_NavRec_RederiveLoadIdentity("),
+      "checkpoint restore discards the flying lap even when its index and identity did not change")
+checkpoint = (root / "platform" / "native_checkpoint.c").read_text()
+checkpoint_restore = checkpoint[checkpoint.index("int NativeCheckpoint_Restore("):]
+# Our save states restore the image in place, with no pointer map to run first.
+check(checkpoint.count("AP_NavRec_AfterCheckpointRestore();") == 1 and
+      checkpoint_restore.find("AP_NavRec_AfterCheckpointRestore();") >= 0,
+      "lane reload and fallback run once the restore is in place")
+check(0 <= load.find("if (MainRaceTrack_OfflineCustomTimeTrial())") < load.find("AP_NavRec_HighestIndex(")
+      and "MainRaceTrack_OfflineCustomLoad() && !MainRaceTrack_OfflineCustomTimeTrial()" in body("AP_NavRec_SyncArmed"),
+      "custom Time Trial keeps authored ghost lanes and custom Arcade skips capture")
+check(re.search(r"if \(!g_config\.navUseRecorded\)\s*return 0;", load) is not None
+      and re.search(r"if \(MainRaceTrack_OfflineCustomTimeTrial\(\)\)\s*return 0;", load) is not None
+      and 0 <= load.find("AP_NavRecIdentity_LanesMayLoad(") < load.find("AP_NavRec_BuildPool(")
+      and "MainRaceTrack_OfflineCustomLoad()" not in load,
+      "an eligible custom Arcade race with recorded AI enabled reaches the existing local pool")
 check("AP_NavRecLane_Select" not in src and "AP_NavRecLane_Plan" not in src, "the newest-first selector is gone")
 check(re.search(r"seed %08x", load) is not None, "the pool log line carries the seed")
 check(re.search(r'lane %d: \\"%s\\" driver', load) is not None, "each recorded lane logs its file and driver")

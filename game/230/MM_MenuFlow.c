@@ -1,6 +1,9 @@
 #include <common.h>
 #include <platform/native_dev.h>
 #include <ctr_menu_strings.h>
+#if defined(CTR_AP) && !defined(CTR_AP_AUTHORING)
+#include "../../ap/ap_adventure_entry.h"
+#endif
 
 // In-game options menu (see game/230/MM_ConfigMenu.c): the config-enabled main
 // menu row arrays (adding the OPTIONS row) and the options RectMenu.
@@ -390,12 +393,21 @@ void MM_MenuProc_Main(struct RectMenu *menu)
 
 		adventureTracker = GAME_TRACKER;
 
+#if defined(CTR_AP) && !defined(CTR_AP_AUTHORING)
+		// Same state Play Solo and room links apply when they open the save
+		// rows. Continue or start over is asked after choosing the save.
+		AP_AdventureEntry_Apply(adventureTracker);
+		mainMenu->state &= ~ONLY_DRAW_TITLE;
+		MM_DESIRED_MENU_INDEX = MM_EXIT_ROUTE_ADV_LOAD;
+		MM_TITLE_MENU_STATE = TITLE_MENU_STATE_EXITING;
+#else
 		// Turn on Adventure Mode
 		adventureTracker->gameMode1 |= ADVENTURE_MODE;
 
 		// menu for new/load
 		mainMenu->ptrNextBox_InHierarchy = &MM_MENU_ADVENTURE;
 		mainMenu->state |= DRAW_NEXT_MENU_IN_HIERARCHY;
+#endif
 
 		// Turn off item cheats
 		adventureTracker->gameMode2 &= ~CHEAT_WUMPA;
@@ -503,7 +515,7 @@ void MM_MenuProc_Main(struct RectMenu *menu)
 	// Config / Options (string 0x0E == LNG_OPTIONS). Hand off to the standalone
 	// options RectMenu; it returns to the main menu on exit.
 	case 0x0E:
-		MM_DESIRED_MENU = &g_configMenu;
+		MM_ConfigOpen(&MM_MENU_MAIN);
 		return;
 
 #if defined(CTR_AP) && !defined(CTR_AP_AUTHORING)
@@ -511,7 +523,6 @@ void MM_MenuProc_Main(struct RectMenu *menu)
 	// Connection, opened directly. Leaving Play Solo returns here.
 	case AP_LNG_PLAY_SOLO:
 		MM_Solo_OpenFromTitle();
-		sdata->ptrDesiredMenu = &g_configMenu;
 		return;
 #endif
 

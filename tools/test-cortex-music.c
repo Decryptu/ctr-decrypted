@@ -21,6 +21,7 @@
 #include <sys/stat.h>
 
 #define CTR_CUSTOM_TRACKS 1
+#define CTR_CUSTOM_PACKAGES 1
 
 #include "platform/native_custom_tracks.c"
 #include "platform/native_cortex_music_select.h"
@@ -142,6 +143,31 @@ static void loader(void)
 		EXPECT(CustomTrack_CortexMusicServing(HOST, 1, 4) == 1, "Cortex cup leg serves its pinned music");
 		CustomTrack_OnRaceLoadRequested(26);
 		EXPECT(CustomTrack_CortexMusicServing(HOST, 1, 4) == 0, "leaving the cup stops its music");
+	}
+
+	// CV1: a Relic Race arms the bundled relic pair (its own pins, same
+	// folder). It is still the plan's Cortex Vortex entry, so the music plays.
+	{
+		struct CustomTrackSeedDescriptor d = cortex_descriptor();
+		struct CustomTrackRaceContext race = pad_race();
+		char relicLev[sizeof s_lev], relicVrm[sizeof s_vrm];
+		snprintf(relicLev, sizeof relicLev, "%s/tracks/cortex-vortex/" CTR_CFG_CORTEX_RELIC_LEV_FILE, s_dir);
+		snprintf(relicVrm, sizeof relicVrm, "%s/tracks/cortex-vortex/" CTR_CFG_CORTEX_RELIC_VRM_FILE, s_dir);
+		snprintf(d.levSha256, sizeof d.levSha256, "%s", CTR_CFG_CORTEX_RELIC_LEV_SHA256);
+		snprintf(d.vrmSha256, sizeof d.vrmSha256, "%s", CTR_CFG_CORTEX_RELIC_VRM_SHA256);
+		d.soloRace = 1;
+		EXPECT(CustomTrack_UseContentFiles(relicLev, relicVrm, "CORTEX VORTEX") && CustomTrack_ApplySeedDescriptor(&d) == 1,
+		       "cortex relic pair arms");
+		EXPECT(CustomTrack_CortexMusic(&bytes, &size) == 1 && size == SCA_BYTES, "relic pair: pinned music is served");
+		strcpy(race.levSha256, CTR_CFG_CORTEX_RELIC_LEV_SHA256);
+		strcpy(race.vrmSha256, CTR_CFG_CORTEX_RELIC_VRM_SHA256);
+		EXPECT(CustomTrack_StageStandaloneRace(&race) == 1, "relic pair: the Relic Race stages");
+		CustomTrack_OnRaceLoadRequested(HOST);
+		EXPECT(CustomTrack_ServingLoad(HOST, 0, 0) == 1, "relic pair: the track is served");
+		EXPECT(CustomTrack_CortexMusicServing(HOST, 0, 0) == 1, "relic pair: the race serves the music");
+		CustomTrack_OnRaceLoadRequested(26);
+		CustomTrack_ClearSeedDescriptor();
+		EXPECT(arm() == 1, "main pair arms again after the relic pair");
 	}
 
 	// A withdrawn seed: nothing is served.
@@ -311,6 +337,25 @@ static void package_music(void)
 	CustomTrack_ClearSeedDescriptor();
 	EXPECT(CustomTrack_CortexMusic(&bytes, &size) == 0 && s_musicIsPackage == 0, "withdrawn seed drops the package music");
 
+	// CV1: a downloaded package whose bytes equal the bundled relic pair keeps
+	// its own pinned music, served on its own slot.
+	{
+		struct CustomTrackSeedDescriptor d = cortex_descriptor();
+		char relicLev[sizeof s_lev], relicVrm[sizeof s_vrm];
+		snprintf(relicLev, sizeof relicLev, "%s/tracks/cortex-vortex/" CTR_CFG_CORTEX_RELIC_LEV_FILE, s_dir);
+		snprintf(relicVrm, sizeof relicVrm, "%s/tracks/cortex-vortex/" CTR_CFG_CORTEX_RELIC_VRM_FILE, s_dir);
+		d.hostLevelID = PKG_HOST;
+		d.soloRace = 1;
+		snprintf(d.levSha256, sizeof d.levSha256, "%s", CTR_CFG_CORTEX_RELIC_LEV_SHA256);
+		snprintf(d.vrmSha256, sizeof d.vrmSha256, "%s", CTR_CFG_CORTEX_RELIC_VRM_SHA256);
+		EXPECT(CustomTrack_UseContentFiles(relicLev, relicVrm, "CORTEX VORTEX") == 1 &&
+		       CustomTrack_UseContentMusic(s_pkgSca, s_pkgScaSha, SCA_BYTES, CTR_CFG_CORTEX_RELIC_LEV_SHA256) == 1 &&
+		       CustomTrack_ApplySeedDescriptor(&d) == 1, "downloaded copy of the relic pair arms with its pin");
+		EXPECT(CustomTrack_CortexMusic(&bytes, &size) == 1 && size == SCA_BYTES && s_musicIsPackage == 1,
+		       "downloaded copy of the relic pair: its own music, not the bundled one");
+		CustomTrack_ClearSeedDescriptor();
+	}
+
 	// No pin: the host slot's music plays.
 	EXPECT(arm_package(0, NULL) == 1, "package arms without a pin");
 	EXPECT(CustomTrack_CortexMusic(&bytes, &size) == 0, "no pin, no music");
@@ -382,13 +427,164 @@ static void package_music(void)
 	EXPECT(CustomTrack_UseContentMusic(s_pkgSca, s_pkgScaSha, 0, s_pkgLevSha) == 0, "zero size");
 }
 
+static unsigned long bossMusicBytes;
+static char bossMusicHash[65];
+static unsigned int bossMusicLookups;
+
+const char *NativeAssets_GetAssetDir(void) { return s_dir; }
+
+int CustomPackage_FindPinnedMusicWithStatus(const char *assets, const char *revision, const char *uuid, int exactUuid,
+	const char *levSha256, unsigned long levBytes, const char *vrmSha256, unsigned long vrmBytes,
+	char *path, size_t pathSize, char sha256[65], unsigned long *bytes, const char **refusal)
+{
+	bossMusicLookups++;
+	*refusal = NULL;
+	EXPECT(!strcmp(assets, s_dir) && !strcmp(revision, "1.0.0") &&
+	       !strcmp(uuid, "0f8fad5b-d9cb-469f-a165-70867728950e") && !exactUuid &&
+	       !strcmp(levSha256, s_pkgLevSha) && levBytes > 0 &&
+	       strlen(vrmSha256) == 64 && vrmBytes > 0, "resolve music for the pinned race package");
+	if (!bossMusicBytes)
+		return 0;
+	snprintf(path, pathSize, "%s", s_sca);
+	memcpy(sha256, bossMusicHash, 65);
+	*bytes = bossMusicBytes;
+	return 1;
+}
+
+static void boss_music(void)
+{
+	struct GarageVenueDescriptor venue = {.enabled = 1, .hostLevelID = PKG_HOST};
+	struct CustomTrackLoadContext ctx = {.levelID = PKG_HOST, .bossID = 0, .adventureBossActive = 1};
+	const char *reason, *path;
+	char displaced[1024];
+	struct stat st;
+	size_t size;
+	u32 trackSize;
+	unsigned char *bytes;
+	const int group = PKG_HOST * CTR_CT_GROUP_SIZE;
+	snprintf(venue.levPath, sizeof venue.levPath, "%s", s_pkgLev);
+	snprintf(venue.vrmPath, sizeof venue.vrmPath, "%s", s_pkgVrm);
+	snprintf(venue.levSha256, sizeof venue.levSha256, "%s", s_pkgLevSha);
+	sha_of(s_pkgVrm, venue.vrmSha256);
+	snprintf(venue.musicPackageRevision, sizeof venue.musicPackageRevision, "1.0.0");
+	snprintf(venue.packageUuid, sizeof venue.packageUuid, "0f8fad5b-d9cb-469f-a165-70867728950e");
+	snprintf(venue.navPackageUuid, sizeof venue.navPackageUuid, "%s", venue.packageUuid);
+	if (stat(s_pkgLev, &st) != 0) { EXPECT(0, "LEV fixture exists"); return; }
+	venue.levBytes = st.st_size;
+	if (stat(s_pkgVrm, &st) != 0) { EXPECT(0, "VRM fixture exists"); return; }
+	venue.vrmBytes = st.st_size;
+	sha_of(s_sca, bossMusicHash);
+	EXPECT(CustomTrack_ApplyGarageVenueDescriptor(0, &venue), "assign a custom boss venue");
+	EXPECT(CustomTrack_PrepareGarageVenueEntry(PKG_HOST, 0), "verify the exact pair before entering the garage race");
+	CustomTrack_OnRaceLoadRequested(PKG_HOST);
+	EXPECT(CustomTrack_GetOverride(group + 1, &ctx, &path, &trackSize) &&
+	       !strcmp(path, CUSTOM_TRACK_BOSS_LEV), "the default Boss Theme retains verified geometry without any music lookup");
+	FILE *levFile = fopen(s_pkgLev, "r+b");
+	if (levFile != NULL)
+	{
+		int first = fgetc(levFile);
+		rewind(levFile);
+		fputc(first ^ 1, levFile);
+		fflush(levFile);
+		CustomTrack_OnRaceLoadRequested(PKG_HOST);
+		EXPECT(CustomTrack_GetOverride(group + 1, &ctx, &path, &trackSize) &&
+		       !strcmp(path, CUSTOM_TRACK_BOSS_LEV), "same-level retry keeps the pair verified at garage entry");
+		CustomTrack_OnRaceLoadRequested(26);
+		EXPECT(!CustomTrack_PrepareGarageVenueEntry(PKG_HOST, 0),
+		       "a same-size LEV replacement is refused before the garage requests the load");
+		EXPECT(!CustomTrack_GetOverride(group + 1, &ctx, &path, &trackSize) &&
+		       !CustomTrack_GetOverride(group, &ctx, &path, &trackSize),
+		       "a same-size LEV replacement refuses both custom files with Boss Theme");
+		rewind(levFile);
+		fputc(first, levFile);
+		fclose(levFile);
+	}
+	else
+		EXPECT(0, "open the fixture to replace the LEV");
+	CustomTrack_ResetBossVenueLoad();
+	EXPECT(!CustomTrack_ReadBossMusic(PKG_HOST, 0, &size, &reason) && !reason, "an absent SCA is optional");
+	EXPECT(CustomTrack_GetOverride(group + 1, &ctx, &path, &trackSize) &&
+	       !strcmp(path, CUSTOM_TRACK_BOSS_LEV), "reserve the pair even when optional audio is absent");
+	CustomTrack_ClearGarageVenueDescriptors();
+	CustomTrack_ClearResidentSource();
+	CustomTrack_NoteLoadedAsset(&ctx, CTR_CT_ROLE_LEV, 1);
+	CustomTrack_NoteLoadedAsset(&ctx, CTR_CT_ROLE_VRM, 1);
+	unsigned char uuid[CTR_CT_NAV_UUID_BYTES], expectedUuid[CTR_CT_NAV_UUID_BYTES];
+	unsigned int revision;
+	EXPECT(CustomTrackPolicy_ParseNavUuid(venue.navPackageUuid, expectedUuid) &&
+	       CustomTrack_ResidentGarageNavIdentity(PKG_HOST, uuid, &revision) &&
+	       memcmp(uuid, expectedUuid, sizeof uuid) == 0 &&
+	       revision == CustomTrackPolicy_NavRevision(venue.levSha256),
+	       "the exact retained pair keeps its identity when preflight withdraws the descriptor");
+	CustomTrack_ClearResidentSource();
+	CustomTrack_ResetBossVenueLoad();
+	EXPECT(CustomTrack_ApplyGarageVenueDescriptor(0, &venue), "re-arm the fixture for a new load");
+	bossMusicBytes = SCA_BYTES;
+	bytes = CustomTrack_ReadBossMusic(PKG_HOST, 0, &size, &reason);
+	EXPECT(bytes && size == SCA_BYTES && !reason, "a repair becomes available without re-arming the venue");
+	free(bytes);
+	EXPECT(!CustomTrack_ReadBossMusic(PKG_HOST, 1, &size, &reason) && size == 0, "another boss has no access to the pin");
+	EXPECT(!CustomTrack_ReadBossMusic(PKG_HOST + 1, 0, &size, &reason), "another host has no access to the pin");
+
+	snprintf(displaced, sizeof displaced, "%s.displaced", s_pkgLev);
+	if (rename(s_pkgLev, displaced) != 0) { EXPECT(0, "can move the LEV fixture"); return; }
+	EXPECT(CustomTrack_GetOverride(group + 1, &ctx, &path, &trackSize) &&
+	       !strcmp(path, CUSTOM_TRACK_BOSS_LEV) && trackSize == venue.levBytes,
+	       "the current load retains the exact LEV after its file is moved");
+	bytes = malloc(venue.levBytes);
+	EXPECT(bytes && CustomTrack_ReadFile(CUSTOM_TRACK_BOSS_LEV, bytes, venue.levBytes, venue.levBytes),
+	       "the geometry loader reads the bytes retained by music admission");
+	free(bytes);
+	CustomTrack_ResetBossVenueLoad();
+	unsigned int lookups = bossMusicLookups;
+	EXPECT(!CustomTrack_ReadBossMusic(PKG_HOST, 0, &size, &reason) && reason && !size,
+	       "a new load with missing geometry cannot play custom music");
+	EXPECT(bossMusicLookups == lookups, "geometry refusal precedes the production lookup boundary");
+	EXPECT(CustomTrack_GarageVenueReady(0), "load failure does not close the garage");
+	EXPECT(!CustomTrack_GetOverride(group, &ctx, &path, &trackSize) &&
+	       !CustomTrack_GetOverride(group + 1, &ctx, &path, &trackSize),
+	       "reject both custom geometry files for that load");
+	if (rename(displaced, s_pkgLev) != 0) { EXPECT(0, "can restore the LEV fixture"); return; }
+	CustomTrack_ResetBossVenueLoad();
+	bytes = CustomTrack_ReadBossMusic(PKG_HOST, 0, &size, &reason);
+	EXPECT(bytes && !reason, "a restored file can be used at the next load without arming again");
+	free(bytes);
+	CustomTrack_ResetBossVenueLoad();
+	bossMusicBytes--;
+	EXPECT(!CustomTrack_ReadBossMusic(PKG_HOST, 0, &size, &reason) && reason && strstr(reason, "size"),
+	       "size verification failure has a diagnostic");
+	CustomTrack_ResetBossVenueLoad();
+	bossMusicBytes = SCA_BYTES;
+	memset(bossMusicHash, '0', sizeof bossMusicHash - 1);
+	EXPECT(!CustomTrack_ReadBossMusic(PKG_HOST, 0, &size, &reason) && reason && strstr(reason, "SHA-256"),
+	       "digest verification failure has a diagnostic");
+	CustomTrack_ResetBossVenueLoad();
+
+	snprintf(venue.levPath, sizeof venue.levPath, "%s", s_lev);
+	snprintf(venue.vrmPath, sizeof venue.vrmPath, "%s", s_vrm);
+	snprintf(venue.levSha256, sizeof venue.levSha256, "%s", CORTEX_LEV_SHA256);
+	snprintf(venue.vrmSha256, sizeof venue.vrmSha256, "%s", CORTEX_VRM_SHA256);
+	venue.musicPackageRevision[0] = 0;
+	EXPECT(CustomTrack_ApplyGarageVenueDescriptor(0, &venue), "assign an ordinary venue using the Cortex files");
+	EXPECT(!CustomTrack_ReadBossMusic(PKG_HOST, 0, &size, &reason), "matching geometry alone does not select bundled music");
+	CustomTrack_ResetBossVenueLoad();
+	venue.cortex = 1;
+	EXPECT(CustomTrack_ApplyGarageVenueDescriptor(0, &venue), "assign the bundled boss venue");
+	bytes = CustomTrack_ReadBossMusic(PKG_HOST, 0, &size, &reason);
+	EXPECT(bytes && size == SCA_BYTES, "the bundled boss venue reads its bundled music");
+	free(bytes);
+	CustomTrack_ResetBossVenueLoad();
+	CustomTrack_ClearGarageVenueDescriptors();
+	EXPECT(!CustomTrack_ReadBossMusic(PKG_HOST, 0, &size, &reason), "withdrawing the venue withdraws its music");
+}
+
 static void pins(void)
 {
 	char line[512];
 	int lev = 0, vrm = 0, notices = 0;
-	FILE *f = fopen("ap/ap_seedcfg.h", "r");
+	FILE *f = fopen("include/platform/native_cortex_asset_pins.h", "r");
 
-	// The loader's pins are the client's (ap/ap_seedcfg.h) and the notices'.
+	// The loader uses the client's shared geometry pins and the notices' SCA pin.
 	while (f && fgets(line, sizeof line, f))
 	{
 		if (strstr(line, "#define CTR_CFG_CORTEX_LEV_SHA256") && strstr(line, CORTEX_LEV_SHA256))
@@ -438,6 +634,8 @@ static void selection(void)
 	EXPECT(CortexMusic_Banks(1, adv | cup, 4, 0) == CORTEX_MUSIC_ROSTER5, "undisplaced purple roster");
 }
 
+static char s_relicLev[700], s_relicVrm[700];
+
 int main(void)
 {
 	char tracks[600], folder[600];
@@ -454,15 +652,23 @@ int main(void)
 	if (harness_copy_file(BUNDLED "lev", s_lev) != 0 || harness_copy_file(BUNDLED "vrm", s_vrm) != 0 ||
 	    harness_copy_file(BUNDLED "sca", s_sca) != 0)
 		return 2;
+	snprintf(s_relicLev, sizeof s_relicLev, "%s/" CTR_CFG_CORTEX_RELIC_LEV_FILE, folder);
+	snprintf(s_relicVrm, sizeof s_relicVrm, "%s/" CTR_CFG_CORTEX_RELIC_VRM_FILE, folder);
+	if (harness_copy_file("assets/tracks/cortex-vortex/" CTR_CFG_CORTEX_RELIC_LEV_FILE, s_relicLev) != 0 ||
+	    harness_copy_file("assets/tracks/cortex-vortex/" CTR_CFG_CORTEX_RELIC_VRM_FILE, s_relicVrm) != 0)
+		return 2;
 
 	loader();
 	package_music();
+	boss_music();
 	pins();
 	selection();
 
 	remove(s_lev);
 	remove(s_vrm);
 	remove(s_sca);
+	remove(s_relicLev);
+	remove(s_relicVrm);
 	remove(s_pkgLev);
 	remove(s_pkgVrm);
 	remove(s_pkgSca);

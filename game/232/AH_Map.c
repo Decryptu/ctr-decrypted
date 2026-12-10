@@ -490,13 +490,9 @@ void AH_Map_HubItems(struct UIMap *map, s16 *arrowCounter)
 						beaten = CHECK_ADV_BIT(GAME_ADV_PROGRESS.rewards, GAME_TRACKER->levelID + ADV_REWARD_FIRST_BOSS_KEY - N_SANITY_BEACH) != 0;
 					if (beaten)
 					{
+						// AP (#704): a collected boss garage star turns red
+						// like vanilla instead of vanishing.
 						bossState = AH_MAP_BOSS_ITEM_COMPLETE;
-#ifdef CTR_AP
-						// AP: a checked boss-race location removes the star
-						// entirely. Garages only; the Oxide icon keeps its marker.
-						if (ctr_cfg_active())
-							bossState = AH_MAP_BOSS_ITEM_NONE;
-#endif
 					}
 				}
 				else

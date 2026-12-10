@@ -126,29 +126,38 @@ this guide.
 Launch `ctr_native_ap.exe`. On the first start a setup screen opens on the
 title screen: it asks for your room details, then a few options (fullscreen,
 aspect ratio, render scale, 60 FPS, skipping the intros, Discord status). Skip
-it, or come back later, in **OPTIONS → Connection**. The room details are:
+it, or come back later, in **OPTIONS → Connection**: there you choose one of the
+four Adventure saves on memory card 1, select **Hosted room**, and fill in the
+fields below. The room details are:
 
 - **Server**: the address of your room, for example `archipelago.gg:38281`
   (the port is on your room page). Secure connections (`wss://`) are used
   automatically for hosted rooms; for a server on your own machine use
   `ws://localhost:38281` or just `localhost:38281`.
-- **Slot**: your player name in the room, spelled exactly as it appears there.
+- **AP player** is your player name in the room, spelled exactly as it appears there.
   Slot names are case-sensitive, so copy the capitalization exactly. The in-game
   font marks uppercase letters with a short outlined white line underneath.
 - **Password**: the room password, or leave it blank if there is none.
 
 Select **Connect** (in the setup, **Next** connects too). The status line on
 the same screen shows the connection
-state (Connecting… / Connected / an error message). Your settings are saved to
-`config.ini` next to the executable, and the game dials automatically on later
-launches. A startup dial that cannot reach the room stops after a few automatic
-attempts instead of retrying forever: the status line then says that automatic
-attempts stopped, and selecting **Connect** retries with the same settings.
+state (Connecting… / Connected / an error message). A dial that cannot reach
+the room stops after a few automatic attempts instead of retrying
+forever: the status line then says that automatic attempts stopped, and
+selecting **Connect** retries with the same settings.
+
+Each of the four card-1 Adventure saves remembers its own room. Choose
+**Adventure** on the title screen, then pick the save: loading it connects to its
+room. An occupied save offers **Continue**, **Overwrite** and **Back**. When
+starting over, you can keep that save's room and player or choose another
+connection for the same save; keeping the same AP player keeps its server-side
+items and completed checks. An empty save starts a new Adventure, and a save
+with no room can get one or play offline. Turn off **Show server on Load** in
+the Connection settings to hide the address on all four saves while streaming.
 
 ## Your first five minutes
 
-Once the status says **Connected**, return to the main menu and start Adventure
-mode. Use the normal save station in the hub to save your local Adventure
+Use the normal save station in the hub to save your local Adventure
 progress. The Archipelago server remains authoritative for received items and
 completed locations, and rebuilds your received-item counts when you reconnect.
 
@@ -160,13 +169,10 @@ you receive, and the ones your checks send to other players, appear in the feed
 during the race as well as in the Adventure hub. Progression items update your
 available gates; traps arm silently and fire during a later race.
 
-If the connection drops, checks completed offline are retained and sent after
-you reconnect to the same seed and slot. The Connection screen shows the
-current state and any error message. A drop after you have connected once keeps
-the client recovering in the background, so a player mid-seed is not stranded
-away from the main-menu Connection screen; a startup or manual dial that never
-reached a room stops after a few automatic attempts and waits for you to select
-Connect.
+If the connection drops during a race, the client keeps trying in the
+background. It remembers unconfirmed checks on disk and resends them when
+that same seed and AP player reconnect, even after a restart. If a saved room
+cannot be reached on load, use **Retry** or edit its connection details.
 
 The client verifies the seed after connecting. If the hub shows a red **SEED NOT
 COMPLETABLE** warning, stop and report it with your YAML and spoiler log. For a
@@ -176,14 +182,12 @@ questions and reproducible bugs can go to the
 [GitHub issue tracker](https://github.com/Decryptu/ctr-decrypted/issues); if you
 are unsure which repository is responsible, file it there anyway.
 
-### Alternative: config file
+### Upgrading an existing connection
 
-If you prefer a text file, copy `ap-config.example.txt` to `ap-config.txt` in
-the same folder as `ctr_native_ap.exe` and set `uri`, `slot`, and `password`
-there; the game reads it at startup. Values saved from the in-game Connection
-screen (`config.ini`) take precedence when both exist. The example file also
-documents a few optional quality of life toggles (`skip_hints`, `map_flash`),
-which can equally be changed in the in-game options menu.
+The first time the client creates per-save room settings, Slot 1 inherits the
+previous hosted connection from `config.ini` or `ap-config.txt`. Set up other
+slots through **Options → Connection**. Back up the whole memory card folder
+to keep your saves, room settings and pending hosted checks together.
 
 ## Item boxes
 
@@ -218,6 +222,16 @@ connecting. To see every box pink instead, turn off **OPTIONS → Archipelago �
 Item Box Colours**; the setting is saved in `config.ini`. The seed can also
 turn colours off for everyone with the YAML option `color_boxes_by_item`, for
 example for a race. Then the row shows **OFF (SEED)** and cannot be turned on.
+
+To number ordinary weapon crates, Wumpa crates and loose fruit that are checks,
+turn on **OPTIONS → Archipelago → Crate / Fruit Numbers**. It is off by default
+and saves as `sanity_numbers` under `[Archipelago]` in `config.ini`. Each number
+matches the permanent crate or fruit ordinal in its location name, even when
+earlier objects were not selected for the seed. The number disappears once
+checked, and the object returns to its retail colour. Open objects keep the
+green in-logic or red out-of-logic tint. Labels use the AP box style and distance
+limit, in unpaused single-player Adventure races. **Update Check** is on the
+Gameplay page.
 
 AP boxes break when your kart touches their collection area, when your moving
 bomb, missile or thrown shield hits them, or when your weapon explodes close
@@ -273,6 +287,23 @@ shows its contributor's name, so a name never appears twice. The finish line
 of each lap is blended so the line does not jump there, and recorded lines
 break crates where the track's own lines do. If no usable recording loads, the
 track's own navigation remains in use.
+
+By default each contributor races at most one lap, so a track with a single
+contributor has one recorded opponent. To fill the other recorded lines from the
+same people, turn on **Several Laps Per Driver** (`nav_repeat_laps` under
+`[Authoring]`, off by default). After every contributor has a lane, the free
+lanes get other laps from the same contributors, a recording not used yet before
+another lap of one that is, and never the same lap twice in one race. The race
+seed decides, so the same seed gives the same field. With this on, one name can
+appear on more than one opponent. It changes nothing when three or more
+contributors have recordings.
+
+**Only My Recordings** (`nav_only_mine` under `[Authoring]`, off by default)
+keeps recordings whose driver name matches your Driver Name or, when it is
+empty, your configured Archipelago slot name. Matching ignores case, spaces
+at the ends, and repeated spaces. It works with **Several Laps Per Driver**.
+With no matching name or no matching laps, opponents drive the track's own
+lines.
 
 Recorded lines do not guarantee the original lap time. Crate contact and the
 finish blend still need gameplay testing. A separate recorded line for every
@@ -371,9 +402,12 @@ them in:
 - **Items and traps, characters and stats, boost, DeathLink, display.**
 
 Every option explains itself in the YAML builder and in the generated template.
-Three presets give you a start: **Quick** (a short goal with few locks),
-**Standard** (the defaults) and **Full Adventure** (everything on, every
-location reachable). They are the same three that Play Solo offers.
+Four presets give you a start: **Quick** (a short goal with few locks),
+**Standard** (the defaults), **Full Adventure** (everything on, every location
+reachable) and **Trophy Hunt** (a trophy-gated 101% run with chaotic bosses and
+many checks). They are the same four that Play Solo offers. An option name the
+world does not know is ignored without a message, so read an older YAML again
+before you reuse it, or build a new one.
 
 ## If an in-game update is interrupted
 
@@ -403,17 +437,18 @@ saves, solo seeds and the disc image are never touched by an update.
 
 ## Playing solo, without a server
 
-From 0.3.0 the client can make and host a single-player seed itself. Choose
-**PLAY SOLO** on the title screen, or open **Options > Connection > Play Solo**:
+Play Solo can host one to four CTR players on your computer. Choose
+**PLAY SOLO** on the title screen, or choose **Play Solo seed → Choose seed**
+for a save in **Options → Connection**.
 
 - **New solo seed** offers the bundled presets (Quick, Standard, Full
-  Adventure), any YAML you imported, and any YAML you drop into the `solo/inbox`
+  Adventure, Trophy Hunt), any YAML you imported, and any YAML you drop into the `solo/inbox`
   folder next to the game (the screen shows the path). A preset opens an
   options screen with every setting of the world, in groups (Goal, Cups and
   Arenas, Bosses and so on). Cross opens a group, Left and Right change a
   value, Square shows what an option does, and Continue goes on. Settings that
   are lists, such as the track and weapon pools, are not on the screen; set
-  them in a YAML. DeathLink is off in solo, because nobody else is in the room.
+  them in a YAML. DeathLink is off for every local player.
 - When custom tracks are installed, a preset or a YAML then shows **Custom
   Tracks**, with Cortex Vortex once its files are installed. Cross on a track
   cycles: not used, **In pool** (the seed may use it) and **Own pad** (it gets
@@ -427,10 +462,25 @@ From 0.3.0 the client can make and host a single-player seed itself. Choose
   its descriptor: from a room that used the track, or a descriptor file in the
   `solo/tracks` folder.
 - **Import YAML file** takes a YAML you made with the [YAML builder](https://decryptu.github.io/ctr-decrypted/builder.html).
-- **Import room file** takes a one-player CTR room (`.archipelago` or
-  `AP_*.zip`) generated elsewhere.
 - Your solo seeds are listed with their progress. Cross resumes one; Square shows
   its details and lets you delete it.
+- **Import room file** accepts a generated `.archipelago` or `AP_*.zip` with one
+  to four players, all playing Crash Team Racing.
+- To create a local multiworld, open **Players** on the **Review** screen. Set
+  the count, then select each player and enter their AP name. Left and Right on
+  a player change their preset or YAML. Custom-track picks and option edits
+  apply to everyone. Return to Review and choose **Generate**.
+- Starting such a seed from the title screen asks **Which save slots join?**:
+  a different Adventure save on memory card 1 for every player. Check each
+  save's existing room, confirm, then choose the player you play. Loading a
+  linked save connects as that player. Items and traps sent to another local
+  player wait until that player loads their save. Reaching your goal releases
+  your remaining items, and the seed list shows **Done** once every player has
+  reached theirs.
+- **Save YAML for a room** on the **Review** screen saves the current player
+  names, presets or imported options, option edits and track picks in
+  `solo/yamls` (one document per local player), for Archipelago's room
+  generator.
 
 The client starts a private Archipelago server on your own computer
 (127.0.0.1, ports 38301 to 38320) and connects to it; nothing goes over the

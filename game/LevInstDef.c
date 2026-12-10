@@ -1,8 +1,12 @@
 #include <common.h>
 
 // NOTE(aalhendi): These lists alternate between InstDef* and Instance* in place.
-// Shared PVS lists therefore toggle once per reference, just as retail does; do
-// not deduplicate the traversal.
+// Retail toggles each entry once per reference, so a list shared by several
+// quadblocks toggles several times. Retail levels never share one, but some
+// custom levels do (one list for every quadblock of a track), and an even
+// number of toggles leaves InstDefs where Instances belong: the renderer then
+// reads an InstDef as an Instance. Native therefore converts only the entries
+// still in the other form; a retail list sees the same single conversion.
 // A slot is the PSX address of either record, and each knows the other. Retail
 // reads the peer at 0x2c of both; here an Instance is told apart by coming from
 // the instance pool, since only the InstDef keeps retail's layout.
@@ -20,6 +24,22 @@ static u32 LevInstDef_Peer(u32 record)
 	}
 	return PSX_ADDR(((const struct InstDef *)host)->ptrInstance);
 }
+
+// 1 when the slot holds an Instance (from the instance pool), 0 for an InstDef.
+static int LevInstDef_IsInstance(u32 record)
+{
+	const struct JitPool *pool = &GAME_TRACKER->JitPools.instance;
+	const u8 *host = PsxSpace_ToHost(record);
+	const u8 *poolData = pool->ptrPoolData;
+
+	return (host >= poolData) && (host < poolData + pool->poolSize);
+}
+
+#if defined(CTR_NATIVE)
+#define LEVINSTDEF_SKIP_IF(cond) if (cond) continue
+#else
+#define LEVINSTDEF_SKIP_IF(cond) (void)0
+#endif
 
 
 void LevInstDef_UnPack(struct mesh_info *ptr_mesh_info)
@@ -44,6 +64,7 @@ void LevInstDef_UnPack(struct mesh_info *ptr_mesh_info)
 			// loop through all instance pointers visible on quadblock
 			for (visInstSrc = (LevInstDefLink *)PSX_GET(PSX_GET(qbCurr->pvs)->visInstSrc); PSX_ADDR(visInstSrc[0]) != 0; visInstSrc++)
 			{
+				LEVINSTDEF_SKIP_IF(LevInstDef_IsInstance(PSX_ADDR(visInstSrc[0])));
 				PSX_ADDR(visInstSrc[0]) = LevInstDef_Peer(PSX_ADDR(visInstSrc[0]));
 			}
 		}
@@ -57,6 +78,7 @@ void LevInstDef_UnPack(struct mesh_info *ptr_mesh_info)
 		// loop through all instDef pointers in the LEV
 		for (; PSX_ADDR(visInstSrc[0]) != 0; visInstSrc++)
 		{
+			LEVINSTDEF_SKIP_IF(LevInstDef_IsInstance(PSX_ADDR(visInstSrc[0])));
 			PSX_ADDR(visInstSrc[0]) = LevInstDef_Peer(PSX_ADDR(visInstSrc[0]));
 		}
 	}
@@ -82,6 +104,7 @@ void LevInstDef_RePack(struct mesh_info *ptr_mesh_info, b32 boolAdvHub)
 			// loop through all instance pointers visible on quadblock
 			for (visInstSrc = (LevInstDefLink *)PSX_GET(PSX_GET(qbCurr->pvs)->visInstSrc); PSX_ADDR(visInstSrc[0]) != 0; visInstSrc++)
 			{
+				LEVINSTDEF_SKIP_IF(!LevInstDef_IsInstance(PSX_ADDR(visInstSrc[0])));
 				PSX_ADDR(visInstSrc[0]) = LevInstDef_Peer(PSX_ADDR(visInstSrc[0]));
 			}
 		}
@@ -96,7 +119,20 @@ void LevInstDef_RePack(struct mesh_info *ptr_mesh_info, b32 boolAdvHub)
 		for (; PSX_ADDR(visInstSrc[0]) != 0; visInstSrc++)
 		{
 			struct Instance *inst = PSX_GET(visInstSrc[0]);
-			struct InstDef *instDef = inst->instDef;
+			struct InstDef *instDef;
+#ifdef CTR_NATIVE
+			// This array is also a quadblock list, already converted back above:
+			// the entry is the InstDef, and a hub still frees its Instance.
+			if (!LevInstDef_IsInstance(PSX_ADDR(visInstSrc[0])))
+			{
+				instDef = (struct InstDef *)inst;
+				inst = PSX_GET(instDef->ptrInstance);
+				if (inst == NULL)
+					continue;
+			}
+			else
+#endif
+				instDef = inst->instDef;
 
 			// if on adv hub
 			if (boolAdvHub != 0)

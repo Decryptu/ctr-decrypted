@@ -65,6 +65,13 @@ as a development base.
 
 ## 3. Build
 
+- [ ] Before cutting the candidate, review any Saphi source updates in
+      `dowlle/ctr-track-registry`. To take them, set `REGISTRY_COMMIT` in
+      `tools/generate-saphi-table.py` to the reviewed full commit SHA from
+      registry main, run `python3 tools/generate-saphi-table.py`, and review
+      the pin and generated C table together in a native PR. Check coverage
+      of both file pairs for split tracks. The runtime registry and download
+      permission list continue to refresh from registry main.
 - [ ] Build the AP executable from the tagged commit (MinGW32, `-DCTR_AP=ON`);
       the version string is compiled in, so the commit must be final first.
 - [ ] Verify the version string is embedded in the binary and both build
@@ -244,7 +251,7 @@ and upload steps are scoped to a complete release of every target in section 7.
 - [ ] Confirm the assembly output contains `manifest.json` with a trailing
       newline and exactly the four client archive names above.
 - [ ] The preparation workflow already ran
-      `python3 tools/verify-release.py release --version vX.Y.Z --pre-sign --require-solo-runtime` on
+      `python3 tools/verify-release.py release --version vX.Y.Z --pre-sign --require-solo-runtime --apworld-source . --apworld-commit <release commit>` on
       the twenty-file unsigned assembly. Run it again yourself if you assembled
       by hand. `--pre-sign` verifies the archive hashes and the standard
       sidecars without a signature and prints that it is not a signed release.
@@ -253,8 +260,12 @@ and upload steps are scoped to a complete release of every target in section 7.
       the standalone asset.
 - [ ] Solo runtime (#89): the preparation workflow builds `solo-runtime/` for
       each target with `tools/solo/build-runtime.py` from the exact
-      `ctr.apworld` and the pins in `tools/solo/runtime-lock.json`, and the
-      assembler puts it inside every client archive, so the signed manifest
+      `ctr.apworld` and the pins in `tools/solo/runtime-lock.json`. Pass
+      `--apworld-source . --apworld-commit <release commit>`: the builder repacks
+      `apworld/ctr` at that commit, refuses an archive whose members differ, and
+      reads the Solo wrapper, core trimmer and overlay from
+      `apworld/ctr/tools/solo/` and the presets from `apworld/ctr/solo/presets/`.
+      The assembler puts it inside every client archive, so the signed manifest
       covers it. Before the tag, add the new archives to the VirusTotal and
       Microsoft false-positive routine. Change the Archipelago core or the
       interpreter pin only in its own PR, with a full fuzz run on that core.

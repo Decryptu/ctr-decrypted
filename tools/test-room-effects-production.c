@@ -14,6 +14,8 @@ int ap_net_statselect_known(int *out, int n) { (void)out; (void)n; return 0; }
 unsigned ap_net_statselect_revision(void) { return 0; }
 int AP_TrapWeakenedActive(struct Driver *driver) { (void)driver; return 0; }
 ctr_seed_config ctr_cfg;
+static int recorded_surface_changes;
+void AP_NavRec_NotePhysicsEffect(void) { recorded_surface_changes++; }
 int ctr_cfg_active(void) { return ctr_cfg.schema_version > 0; }
 void AP_LogLine(const char *line) { (void)line; }
 int AP_TrapWeakenBoostTier(int tier) { return tier; }
@@ -34,6 +36,7 @@ int main(void)
     AP_CapabilityReset();
     AP_CapabilitySelectConnectReset();
     AP_SurfaceReceive(AP_SURFACE_WATER);
+    AP_SurfaceResetLapObservation();
     for (unsigned i = 0; i < sizeof outside / sizeof outside[0]; ++i)
     {
         int reserve = 50000, fire = 0x800;
@@ -63,6 +66,21 @@ int main(void)
     assert(AP_CapabilityBoostTier() == 1 && AP_CapabilityAppliedBoostTier() == -1);
     gt.gameMode1 = ADVENTURE_MODE;
     assert(AP_CapabilityAppliedBoostTier() == 1);
+    sdata->Loading.stage = LOAD_IDLE;
+    AP_SurfaceReceive(AP_SURFACE_ICE);
+    assert(AP_SurfaceTerrain(&local, TERRAIN_ICE, 0) == TERRAIN_ICE && recorded_surface_changes == 0);
+    assert(AP_SurfaceTerrain(&local, TERRAIN_WATER, 1) == TERRAIN_ASPHALT && recorded_surface_changes == 0);
+    assert(AP_SurfaceTerrain(&local, TERRAIN_ICE, 1) == TERRAIN_ASPHALT && recorded_surface_changes == 1);
+    AP_SurfaceReceive(AP_SURFACE_ICE);
+    assert(AP_SurfaceTerrain(&local, TERRAIN_ICE, 1) == TERRAIN_ASPHALT && recorded_surface_changes == 1);
+    AP_SurfaceReceive(AP_SURFACE_DIRT);
+    AP_SurfaceResetLapObservation();
+    assert(AP_SurfaceTerrain(&local, TERRAIN_DIRT, 1) == TERRAIN_ASPHALT && recorded_surface_changes == 1);
+    AP_SurfaceReset();
+    AP_SurfaceReceive(AP_SURFACE_ICE);
+    assert(AP_SurfaceTerrain(&local, TERRAIN_ICE, 1) == TERRAIN_ASPHALT && recorded_surface_changes == 1);
+    AP_SurfaceReset();
+    assert(AP_SurfaceTerrain(&local, TERRAIN_ICE, 1) == TERRAIN_ICE && recorded_surface_changes == 2);
     puts("PASS: production boost and surface effects stay in Adventure; inventory survives");
     return 0;
 }

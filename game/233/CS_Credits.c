@@ -251,8 +251,31 @@ void CS_Credits_NewDancer(struct Thread *dancerTh, s16 dancerModelID)
 
 	// store globally, make instance invisible
 	CS_CREDITS_DANCER_THREAD = dancerTh;
-	CS_CREDITS_DANCER = dancerTh->inst;
-	CS_CREDITS_DANCER->flags |= HIDE_MODEL;
+#if defined(CTR_NATIVE)
+	// CS_Thread_Init returns NULL when the dancer's model is not in the loaded
+	// level or a pool is full (#677). Retail reads through address 0 here
+	// without faulting. Native keeps no dancer: CS_Credits_ThTick and
+	// CS_Credits_NewCreditGhosts treat a NULL dancer as "none yet", the way the
+	// credits start. The epilogue text below still advances.
+	if (dancerTh == NULL)
+	{
+		CS_CREDITS_DANCER = NULL;
+#if defined(CTR_AP)
+		{
+			char apmsg[128];
+			snprintf(apmsg, sizeof apmsg,
+			         "[AP CREDITS] dancer birth NULL model=%d level=%d (no dancer, epilogue goes on)\n",
+			         dancerModelID, GAME_TRACKER->levelID);
+			AP_LogLine(apmsg);
+		}
+#endif
+	}
+	else
+#endif
+	{
+		CS_CREDITS_DANCER = dancerTh->inst;
+		CS_CREDITS_DANCER->flags |= HIDE_MODEL;
+	}
 
 	creditsObj->countdown = CS_CREDITS_COUNTDOWN_FRAMES;
 
@@ -276,7 +299,14 @@ int CS_Credits_NewCreditGhosts(void)
 {
 	s16 i;
 	struct CreditsObj *co = &creditsBSS.creditsObj;
-	struct Model *model = CS_CREDITS_DANCER->model;
+	struct Model *model;
+#if defined(CTR_NATIVE)
+	// No dancer after a failed birth (#677, CS_Credits_NewDancer): the ghost
+	// trail has no new model to catch up to, so the wait is over.
+	if (CS_CREDITS_DANCER == NULL)
+		return 1;
+#endif
+	model = CS_CREDITS_DANCER->model;
 	for (i = 0; i < CS_CREDITS_GHOST_COUNT; i++)
 	{
 		if (co->creditGhostModel[i] != model)

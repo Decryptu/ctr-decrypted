@@ -1,7 +1,7 @@
 #ifndef NATIVE_DRAW_DISTANCE_H
 #define NATIVE_DRAW_DISTANCE_H
 
-#include <platform/native_config.h>
+#include "native_config.h"
 
 // increase_draw_distance (config.ini): every distance limit of the renderer
 // moves out by the one factor, so none of them cuts in before the others

@@ -37,6 +37,13 @@
 #define QUAD_SIZE 0x5c
 #define QUAD_FLAGS 0x12
 #define QUAD_TERRAIN 0x38
+/* Texture pointers (ptr_texture_mid[4], ptr_texture_low). A nonzero one the
+   pointer map does not relocate is never a pointer into the level. Coco Team
+   Racing's track 5 (LEV 92d12259...) holds fixed PS1 addresses (0x80107d00 to
+   0x8051xxxx) in every quad, filled at runtime by the pack's own code, and
+   faults the first frame it draws. */
+#define QUAD_TEX_MID 0x1c
+#define QUAD_TEX_LOW 0x40
 #define QUAD_FLAG_NO_COLLISION_RESPONSE 0x0010u
 #define QUAD_FLAG_TRIGGER 0x0040u
 #define QUAD_FLAG_GROUND_OR_SURFACE 0x3000u
@@ -104,6 +111,93 @@ static int lev_map(const unsigned char*f,size_t n,struct LevView*l,char*e,size_t
 }
 static int pointer(const struct LevView*l,size_t slot,size_t need,size_t*out,char*e,size_t en){uint32_t v;if(!fits(slot,4,l->map)){seterr(e,en,"required pointer slot outside LEV");return 0;}v=rd32(l->p+slot);if(!v){*out=0;return 1;}if(!has_slot(l,slot)||!fits(v,need,l->map)){seterr(e,en,"required pointer missing from map or out of range");return 0;}*out=v;return 1;}
 
+struct RoadVertex { unsigned char position[6]; };
+
+static int compare_road_vertices(const void *left, const void *right)
+{
+	const struct RoadVertex *a = left, *b = right;
+	for (int lane = 0; lane < 6; lane += 2)
+	{
+		int difference = rd16s(a->position + lane) - rd16s(b->position + lane);
+		if (difference) return difference;
+	}
+	return 0;
+}
+
+int CustomContentVerify_RoadHash(const unsigned char *lev, size_t bytes,
+                                char out[NATIVE_SHA256_HEX_BYTES])
+{
+	static const char domain[] = "CTR road v1";
+	struct LevView view;
+	size_t mesh, quads, vertices, count = 0;
+	unsigned char seen[65536 / 8] = {0};
+	struct NativeSha256Ctx hash;
+	unsigned char result[NATIVE_SHA256_DIGEST_BYTES];
+	if (!out) return 0;
+	out[0] = 0;
+	if (!lev || bytes > LEV_MAX || !lev_map(lev, bytes, &view, NULL, 0) ||
+	    !pointer(&view, MESH_P, MESH_SIZE, &mesh, NULL, 0) || !mesh) return 0;
+	uint32_t quad_count = rd32(view.p + mesh + MESH_QUAD_N);
+	uint32_t vertex_count = rd32(view.p + mesh + 4);
+	if (!quad_count || quad_count > QUAD_MAX || !vertex_count || vertex_count > view.map / 16 ||
+	    !pointer(&view, mesh + MESH_QUAD_P, quad_count * QUAD_SIZE, &quads, NULL, 0) || !quads ||
+	    !pointer(&view, mesh + 0x10, vertex_count * 16, &vertices, NULL, 0) || !vertices) return 0;
+	size_t capacity = vertex_count < 65536 ? vertex_count : 65536;
+	struct RoadVertex *road = malloc(capacity * sizeof(*road));
+	if (!road) return 0;
+	for (uint32_t q = 0; q < quad_count; ++q)
+	{
+		const unsigned char *quad = view.p + quads + q * QUAD_SIZE;
+		if (!(quad[QUAD_FLAGS + 1] & 0x10)) continue;
+		for (int lane = 0; lane < 18; lane += 2)
+		{
+			unsigned index = quad[lane] | ((unsigned)quad[lane + 1] << 8);
+			if (index >= vertex_count) { free(road); return 0; }
+			unsigned mask = 1u << (index % 8);
+			if (seen[index / 8] & mask) continue;
+			seen[index / 8] |= mask;
+			memcpy(road[count++].position, view.p + vertices + index * 16, 6);
+		}
+	}
+	if (!count) { free(road); return 0; }
+	qsort(road, count, sizeof(*road), compare_road_vertices);
+	NativeSha256_Init(&hash);
+	NativeSha256_Update(&hash, domain, sizeof domain);
+	for (size_t i = 0; i < count; ++i)
+		if (!i || compare_road_vertices(&road[i - 1], &road[i]))
+			NativeSha256_Update(&hash, road[i].position, sizeof road[i].position);
+	NativeSha256_Final(&hash, result);
+	NativeSha256_ToHex(result, out);
+	free(road);
+	return 1;
+}
+
+static int nav_pointer(const struct LevView *l, size_t slot, size_t need, size_t *out, char *e, size_t en)
+{
+	if (!pointer(l, slot, need, out, e, en))
+		return 0;
+	// A null navigation pointer must be omitted from the relocation map.
+	if (!*out && has_slot(l, slot))
+	{
+		seterr(e, en, "null navigation pointer in relocation map");
+		return 0;
+	}
+	return 1;
+}
+
+/* A4-39: every nonzero quad texture pointer (QUAD_TEX_MID[4], QUAD_TEX_LOW)
+   must be a slot the map relocates; the whole-map check already keeps every
+   mapped target inside the payload. One pass over the map marks the texture
+   fields it covers, so the cost is linear. */
+static int quad_textures_mapped(const struct LevView*l,size_t quads,uint32_t nq,char*e,size_t en)
+{
+	static const unsigned char tex[5]={QUAD_TEX_MID,QUAD_TEX_MID+4,QUAD_TEX_MID+8,QUAD_TEX_MID+12,QUAD_TEX_LOW};
+	unsigned char*marks=(unsigned char*)calloc((size_t)nq*5u,1);size_t i,k;
+	if(!marks){seterr(e,en,"out of memory");return 0;}
+	for(i=0;i<l->slotCount;i++){size_t s=((size_t)rd32(l->slots+4*i)>>2)<<2,at,q;if(s<quads)continue;at=s-quads;q=at/QUAD_SIZE;if(q>=nq)continue;for(k=0;k<5;k++)if(at%QUAD_SIZE==tex[k])marks[q*5+k]=1;}
+	for(i=0;i<nq;i++)for(k=0;k<5;k++)if(rd32(l->p+quads+i*QUAD_SIZE+tex[k])&&!marks[i*5+k]){free(marks);seterr(e,en,"quad texture address outside the LEV");return 0;}
+	free(marks);return 1;
+}
 static int vrm_image(const unsigned char*p,size_t n,char*e,size_t en){unsigned x,y,w,h;size_t px;if(n<20){seterr(e,en,"VRM header truncated");return 0;}x=p[12]|p[13]<<8;y=p[14]|p[15]<<8;w=p[16]|p[17]<<8;h=p[18]|p[19]<<8;if(!w||!h||x+w>1024||y+h>512||(size_t)w>SIZE_MAX/(size_t)h/2){seterr(e,en,"VRM rectangle invalid");return 0;}px=(size_t)w*h*2;if(n!=20+px){seterr(e,en,"VRM pixel size invalid");return 0;}return 1;}
 /* A4-8 M04: the shortest distance from a checkpoint on the forward loop
    walked from node 0 (`onLoop`) that links forward to node 0, to node 0
@@ -122,8 +216,31 @@ static int analyze(const unsigned char*f,size_t n,struct CustomContentVerificati
 	for(i=0;i<count;i++){size_t model=0;uint32_t m;if(!pointer(&l,inst+i*INST_SIZE+INST_MODEL_P,MODEL_ID+2,&model,e,en)||!model){seterr(e,en,"invalid instance model pointer");return 0;}m=(uint32_t)l.p[model+MODEL_ID]|((uint32_t)l.p[model+MODEL_ID+1]<<8);switch(m){case PU_WUMPA:o->measured.looseWumpa++;break;case PU_FRUIT:o->measured.fruitCrates++;o->measured.ordinaryCrates++;break;case PU_RANDOM:o->measured.weaponCrates++;o->measured.ordinaryCrates++;break;case PU_TNT:case STATIC_TNT:o->measured.ordinaryCrates++;break;case PU_TIME1:case PU_TIME2:case PU_TIME3:case STATIC_TIME1:case STATIC_TIME2:case STATIC_TIME3:o->measured.relicCrates++;break;case LETTER_C:o->measured.letterC++;break;case LETTER_T:o->measured.letterT++;break;case LETTER_R:o->measured.letterR++;break;case CRYSTAL:o->measured.crystals++;break;case START:o->measured.startLines++;break;case FINISH:o->measured.finishLines++;break;}}
 	count=rd32(l.p+CHECK_N);if(count){unsigned char seen[255]={0};size_t cur=0,steps=0;if(count>255||!pointer(&l,CHECK_P,(size_t)count*CHECK_SIZE,&cp,e,en)||!cp){seterr(e,en,"invalid checkpoint table");return 0;}for(i=0;i<count;i++){size_t k;for(k=8;k<12;k++){unsigned v=l.p[cp+i*12+k];if(v!=0xff&&v>=count){seterr(e,en,"checkpoint index out of range");return 0;}}}while(!seen[cur]&&steps<count){seen[cur]=1;cur=l.p[cp+cur*12+8];steps++;if(cur==0xff||cur>=count){seterr(e,en,"checkpoint chain does not cycle");return 0;}}o->measured.checkpoints=count;o->measured.finishGap=finish_gap(l.p+cp,count,seen);}
 	for(i=0;i<8;i++){size_t j;int nz=0;for(j=0;j<12;j++)nz|=l.p[SPAWN_P+i*12+j];if(nz)o->measured.spawns++;}
-	if(!pointer(&l,NAV_P,12,&nav,e,en))return 0;
-	if(nav)for(i=0;i<3;i++){size_t h=0;unsigned points;if(!pointer(&l,nav+i*4,NAV_HEAD,&h,e,en))return 0;if(!h||rd16s(l.p+h)!=-0x1303)continue;points=l.p[h+2]|l.p[h+3]<<8;if(!points||!fits(h,NAV_HEAD+((size_t)points+1)*NAV_FRAME,l.map)){seterr(e,en,"navigation frame range invalid");return 0;}o->measured.navPaths++;}
+	if(!nav_pointer(&l,NAV_P,12,&nav,e,en))return 0;
+	if (nav)
+	{
+		for (i = 0; i < 3; i++)
+		{
+			size_t h = 0;
+			int points;
+			if (!nav_pointer(&l, nav + i * 4, NAV_HEAD, &h, e, en))
+				return 0;
+			if (!h || rd16s(l.p + h) != -0x1303)
+				continue;
+			points = rd16s(l.p + h + 2);
+			if (points <= 0)
+			{
+				seterr(e, en, "navigation frame count invalid");
+				return 0;
+			}
+			if (!fits(h, NAV_HEAD + ((size_t)points + 1) * NAV_FRAME, l.map))
+			{
+				seterr(e, en, "navigation frame range invalid");
+				return 0;
+			}
+			o->measured.navPaths++;
+		}
+	}
 	{
 		size_t mesh = 0, quads = 0;
 		uint32_t nq;
@@ -139,6 +256,8 @@ static int analyze(const unsigned char*f,size_t n,struct CustomContentVerificati
 			return 0;
 		}
 		o->measured.quadBlocks = nq;
+		if (nq && !quad_textures_mapped(&l, quads, nq, e, en))
+			return 0;
 		for (i = 0; i < nq; i++) {
 			const unsigned char *q = l.p + quads + i * QUAD_SIZE;
 			unsigned flags = q[QUAD_FLAGS] | ((unsigned)q[QUAD_FLAGS + 1] << 8);
@@ -164,6 +283,28 @@ int CustomContentVerify_AnalyzePair(struct CustomContentOwnedPair*p,char*e,size_
 int CustomContentVerify_ValidateLoadablePair(struct CustomContentOwnedPair*p,char*e,size_t en){if(!CustomContentVerify_AnalyzePair(p,e,en))return 0;if(!vrm_valid(p->vrm,p->vrmBytes,e,en)){p->report.loadable=0;return 0;}p->report.loadable=1;seterr(e,en,"");return 1;}
 int CustomContentVerify_ReadPair(const char*a,const char*b,struct CustomContentOwnedPair*p,char*e,size_t en){if(!CustomContentVerify_AcquirePair(a,b,p,e,en))return 0;if(!CustomContentVerify_ValidateLoadablePair(p,e,en)){CustomContentVerify_FreePair(p);return 0;}return 1;}
 void CustomContentVerify_FreePair(struct CustomContentOwnedPair*p){if(!p)return;free(p->lev);free(p->vrm);memset(p,0,sizeof(*p));}
+/* INST_POS 0x30 (three s16) and INST_ROT 0x36 (three s16) in the 0x40-byte instance record. */
+long CustomContentVerify_WeaponCrates(const struct CustomContentOwnedPair*pair,short(*out)[4],long max)
+{
+	struct LevView l;size_t inst=0,i;uint32_t count;long found=0;
+	if(!pair||!pair->lev||!lev_map(pair->lev,pair->levBytes,&l,NULL,0))return -1;
+	count=rd32(l.p+INST_N);
+	if(count>65536||!pointer(&l,INST_P,(size_t)count*INST_SIZE,&inst,NULL,0)||(count&&!inst))return -1;
+	for(i=0;i<count;i++)
+	{
+		size_t model=0;
+		if(!pointer(&l,inst+i*INST_SIZE+INST_MODEL_P,MODEL_ID+2,&model,NULL,0)||!model)return -1;
+		if((uint32_t)(l.p[model+MODEL_ID]|((uint32_t)l.p[model+MODEL_ID+1]<<8))!=PU_RANDOM)continue;
+		if(out&&found<max)
+		{
+			const unsigned char*r=l.p+inst+i*INST_SIZE;
+			out[found][0]=(short)rd16s(r+0x30);out[found][1]=(short)rd16s(r+0x32);
+			out[found][2]=(short)rd16s(r+0x34);out[found][3]=(short)rd16s(r+0x38);
+		}
+		found++;
+	}
+	return found;
+}
 int CustomContentVerify_Files(const char*a,const char*b,struct CustomContentVerification*o,char*e,size_t en){struct CustomContentOwnedPair p;if(!o){seterr(e,en,"output required");return 0;}if(!CustomContentVerify_ReadPair(a,b,&p,e,en)){memset(o,0,sizeof(*o));return 0;}*o=p.report;CustomContentVerify_FreePair(&p);return 1;}
 /* Most basic missing structure first; every text fits two 13-character menu
    lines, and the two usual ones fit one. Time Trial content often has a lap

@@ -6,6 +6,72 @@
 #endif
 
 #ifdef CTR_AP
+#include "../../ap/ap_warppad_digits_logic.h"
+#endif
+#if defined(CTR_AP) && defined(CTR_CUSTOM_PACKAGES)
+#include "../../ap/ap_pad_title_wrap.h"
+#endif
+
+#if defined(CTR_AP) && defined(CTR_CUSTOM_PACKAGES)
+static int AH_WarpPad_TextWidth(const struct GameTracker *gGT, int center, int y, int width)
+{
+	// Leave room for arrows alongside the map texture. Below its bottom
+	// edge and outline, the usual box clears the corner HUD.
+	if (y > AH_MAP_BOTTOM + 4) return width;
+
+	const struct Icon *top = gGT->ptrIcons[3];
+	const struct Icon *bottom = gGT->ptrIcons[4];
+	const int topWidth = top ? top->texLayout.u1 - top->texLayout.u0 : 0;
+	const int bottomWidth = bottom ? bottom->texLayout.u1 - bottom->texLayout.u0 : 0;
+	const int mapWidth = topWidth > bottomWidth ? topWidth : bottomWidth;
+	const int clearWidth = 2 * (AH_MAP_RIGHT - mapWidth - 16 - center);
+	return clearWidth < width ? clearWidth : width;
+}
+
+static int AH_WarpPad_TitleWidth(const char *text, int len, int font)
+{
+	return DecalFont_GetLineWidthStrlen((char *)text, len, font);
+}
+
+// A custom track or custom cup pad: its name comes from the room, not from the
+// retail tables, and can be as long as a room title (CN1).
+static int AH_WarpPad_CustomPadTitle(int levelID)
+{
+	if (!ap_content_plan_active())
+		return 0;
+	return ap_content_pad_custom_title(ap_content_plan_pad(levelID));
+}
+
+// CN1: the whole custom name at once. `bottomY` is where the single big line
+// always stood; a long name wraps and grows upward from there, and the extra
+// height (the rows above must lift by it) is returned.
+static int AH_WarpPad_DrawCustomTitle(const char *name, int x, int bottomY, int width)
+{
+	ap_pad_title_layout layout;
+	char line[ 644 ];
+	const int bigH = data.font_charPixHeight[FONT_BIG];
+	ap_pad_title_layout_for(name, width, FONT_BIG, FONT_SMALL, AH_WarpPad_TitleWidth, &layout);
+	const int glyphH = data.font_charPixHeight[layout.font];
+	const int pitch = ap_pad_title_pitch(glyphH);
+	const int lastTop = bottomY + (bigH - glyphH);
+	const int total = (int)strlen(name);
+	for (int i = 0; i < layout.count; i++)
+	{
+		int len = layout.len[i];
+		if (layout.overflow && i == layout.count - 1)
+			len = total - layout.start[i]; // the box shows the rest with "..."
+		if (len > (int)sizeof line - 1)
+			len = (int)sizeof line - 1;
+		memcpy(line, name + layout.start[i], (size_t)len);
+		line[len] = 0;
+		DecalFont_DrawLineBox(line, x, lastTop - (layout.count - 1 - i) * pitch, width, layout.font,
+		                      JUSTIFY_CENTER | ORANGE, TEXT_ELLIPSIS, TEXT_SLOT_PAD_TITLE, NULL);
+	}
+	return ap_pad_title_extra_lift(&layout, glyphH, bigH);
+}
+#endif
+
+#ifdef CTR_AP
 // Content-plan manual rule text (#463), defined beside the other requirement
 // display helpers below; the pad status line near the top of ThTick uses it.
 // The second-stage rule's item text (#133 PR 3), beside the manual rule's.
@@ -21,6 +87,9 @@ static struct {
 	int flags;
 	s16 split, camera;
 	s16 turnAngle, rotationY;
+	// the warp animation sets 2 after 800 frames and the emitter then skips the
+	// exhaust (A6-2 review)
+	s8 revEngineState;
 } apWarpSnapshot;
 
 static void AH_WarpPad_WarpCapture(struct GameTracker *gGT)
@@ -30,6 +99,7 @@ static void AH_WarpPad_WarpCapture(struct GameTracker *gGT)
 	apWarpSnapshot.positionY = driver->posCurr.y;
 	apWarpSnapshot.turnAngle = driver->turnAngleCurr;
 	apWarpSnapshot.rotationY = driver->rotCurr.y;
+	apWarpSnapshot.revEngineState = driver->revEngineState;
 	apWarpSnapshot.scale = driver->instSelf->scale;
 	apWarpSnapshot.flags = driver->instSelf->flags & (REFLECTIVE | HIDE_MODEL);
 	apWarpSnapshot.split = driver->instSelf->vertSplit;
@@ -43,11 +113,20 @@ static void AH_WarpPad_WarpRestore(struct GameTracker *gGT)
 	driver->posCurr.y = apWarpSnapshot.positionY;
 	driver->turnAngleCurr = apWarpSnapshot.turnAngle;
 	driver->rotCurr.y = apWarpSnapshot.rotationY;
+	driver->revEngineState = apWarpSnapshot.revEngineState;
 	driver->instSelf->scale = apWarpSnapshot.scale;
 	driver->instSelf->flags = (driver->instSelf->flags & ~(REFLECTIVE | HIDE_MODEL)) |
 	                         apWarpSnapshot.flags;
 	driver->instSelf->vertSplit = apWarpSnapshot.split;
 	gGT->cameraDC[driver->driverID].cameraMode = apWarpSnapshot.camera;
+	// Backing out of a pad (A6-2): VehStuckProc_Warp_Init stopped the kart's
+	// engine channel and only a level load (VehBirth_EngineAudio_AllPlayers)
+	// allocates it again, so the engine stayed silent in the hub. Give it back,
+	// but only when the warp init ran (kartState is still KS_WARP_PAD) and so
+	// stopped it, never a second channel.
+	if (driver->kartState == KS_WARP_PAD)
+		EngineAudio_InitOnce((data.MetaDataCharacters[data.characterIDs[driver->driverID]].engineID * 4) + driver->driverID,
+		                     HOWL_SFX_CENTER_NO_DISTORTION);
 	apWarpSnapshot.driver = NULL;
 }
 #endif
@@ -231,7 +310,7 @@ CTR_RETAIL_LAYOUT_ASSERT(offsetof(struct WarpPad, levelID) == 0x6c);
 // reuse the exact birth logic. Forward-declared here because AH_WarpPad_ThTick (the
 // re-birth caller, CTR_AP) is defined before it. Declared in both builds since
 // AH_WarpPad_LInB calls it unconditionally.
-static void AH_WarpPad_BuildInstances(struct Thread *t);
+static int AH_WarpPad_BuildInstances(struct Thread *t, int rebuilding);
 #ifdef CTR_AP
 static struct Instance *AH_WarpPad_ApFilterOf(struct Thread *t);
 static void AH_WarpPad_ApRefreshCopies(struct GameTracker *gGT);
@@ -281,6 +360,98 @@ static int AH_WarpPad_PhysOf(struct Thread *t)
 		levelID = levelID * 10 + t->inst->name[i] - '0';
 	return levelID;
 }
+
+static void AH_WarpPad_RecordChildSlots(struct WarpPad *wp)
+{
+	wp->childSlots = 0;
+	for (int i = 0; i < WPIS_NUM_INSTANCES; i++)
+		if (wp->slots.inst[i] != NULL)
+			wp->childSlots |= 1u << i;
+}
+
+// Compare against the taken list before dereferencing a cached child. A
+// recycled slot can still have its old thread pointer while on the free list.
+static int AH_WarpPad_LiveInstances(struct Thread *t, struct Instance **live, int hideRejected)
+{
+	static const char *const names[WPIS_NUM_INSTANCES] = {
+		"reqObj", "x", "warpnum", "warpnum", "beam",
+		"bottomRing", "bottomRing", "prize", "prize", "prize",
+	};
+	const struct WarpPad *wp = t->object;
+	const struct JitPool *pool = &sdata->gGT->JitPools.instance;
+	struct Instance *inst;
+	unsigned slots = 0;
+	int i, valid = 1, hasFilter = 0;
+
+	for (i = 0; i < WPIS_NUM_INSTANCES; i++)
+		live[i] = NULL;
+
+	for (inst = (struct Instance *)pool->taken.first; inst != NULL; inst = inst->next)
+	{
+		int slot = -1;
+
+		if (inst->thread != t || inst == t->inst)
+			continue;
+		if (strcmp(inst->name, "beamFilter") == 0)
+		{
+			hasFilter = 1;
+			continue;
+		}
+		for (i = 0; i < WPIS_NUM_INSTANCES; i++)
+		{
+			if (wp->slots.inst[i] == inst)
+			{
+				if (slot >= 0)
+				{
+					slot = -1;
+					break;
+				}
+				slot = i;
+			}
+		}
+		if (slot == WPIS_CLOSED_1S || slot == WPIS_CLOSED_10S)
+		{
+			int digit = slot == WPIS_CLOSED_1S ? wp->digit1s : wp->digit10s;
+			if (inst->model == NULL || inst->model->id != ap_warppad_digit_model(digit))
+				slot = -1;
+		}
+		if (slot < 0 || strncmp(inst->name, names[slot], strlen(names[slot])) != 0)
+		{
+			valid = 0;
+			if (hideRejected)
+				inst->flags |= HIDE_MODEL;
+		}
+		else
+		{
+			live[slot] = inst;
+			slots |= 1u << slot;
+		}
+	}
+
+	for (i = 0; i < WPIS_NUM_INSTANCES; i++)
+		if (wp->slots.inst[i] != live[i])
+			return 0;
+	return valid && slots == wp->childSlots && (!hasFilter || live[WPIS_OPEN_BEAM] != NULL);
+}
+
+static int AH_WarpPad_RebuildHasRoom(struct Thread *t, int needed)
+{
+	const struct JitPool *pool = &sdata->gGT->JitPools.instance;
+	struct Instance *inst;
+	int available = pool->free.count;
+	for (inst = (struct Instance *)pool->taken.first; inst != NULL && available < needed; inst = inst->next)
+		if (inst->thread == t && inst != t->inst)
+			available++;
+	return available >= needed;
+}
+
+static int AH_WarpPad_TryRebuild(struct Thread *t)
+{
+	if (!AH_WarpPad_BuildInstances(t, 1))
+		return 0;
+	AH_WarpPad_RecordChildSlots(t->object);
+	return 1;
+}
 #endif
 
 void AH_WarpPad_AllWarppadNum()
@@ -294,6 +465,35 @@ void AH_WarpPad_AllWarppadNum()
 		// DCxDemo says:
 		// 1 to 8 is taken from mpk i guess, 0, 9 and X are seprate models
 
+#ifdef CTR_AP
+		// A5-1: both digits pick their STATIC_BIG1 header by value, and never
+		// past the loaded model's headers (ap_warppad_digits_logic.h). The
+		// retail lines below read header `digit1s - 1` unchecked, which a pad
+		// count of 20 or more pushed past the eight digit headers.
+		{
+			struct Instance *live[WPIS_NUM_INSTANCES];
+			int d;
+
+			if (wp->slots.inst[WPIS_CLOSED_1S] == NULL && wp->slots.inst[WPIS_CLOSED_10S] == NULL)
+				continue;
+			AH_WarpPad_LiveInstances(t, live, 0);
+
+			for (d = 0; d < 2; d++)
+			{
+				struct Instance *inst = live[d == 0 ? WPIS_CLOSED_1S : WPIS_CLOSED_10S];
+				int header;
+				if (inst == NULL || inst->model == NULL || inst->model->id != AP_WARPPAD_DIGIT_MODEL_1TO8)
+					continue;
+				header = ap_warppad_digit_header(d == 0 ? wp->digit1s : wp->digit10s, inst->model->numHeaders);
+				if (header < 0)
+					continue;
+				INST_GETIDPP(inst)->ptrCommandList = PSX_GET(PSX_GET(inst->model->headers)[header].ptrCommandList);
+				INST_GETIDPP(inst)->ptrColorLayout = PSX_GET(PSX_GET(inst->model->headers)[header].ptrColors);
+				INST_GETIDPP(inst)->ptrTexLayout = PSX_GET(PSX_GET(inst->model->headers)[header].ptrTexLayout);
+				INST_GETIDPP(inst)->ptrCurrFrame = PSX_GET(PSX_GET(inst->model->headers)[header].ptrFrameData);
+			}
+		}
+#else
 		if ((wp->slots.inst[2] != 0) && (wp->digit1s != 0) && (wp->digit1s != 9))
 		{
 			INST_GETIDPP(wp->slots.inst[2])->ptrCommandList = PSX_GET(PSX_GET(wp->slots.inst[2]->model->headers)[wp->digit1s - 1].ptrCommandList);
@@ -309,6 +509,7 @@ void AH_WarpPad_AllWarppadNum()
 			INST_GETIDPP(wp->slots.inst[3])->ptrTexLayout = PSX_GET(PSX_GET(wp->slots.inst[3]->model->headers)[0].ptrTexLayout);
 			INST_GETIDPP(wp->slots.inst[3])->ptrCurrFrame = PSX_GET(PSX_GET(wp->slots.inst[3]->model->headers)[0].ptrFrameData);
 		}
+#endif
 	}
 }
 
@@ -470,6 +671,15 @@ void AH_WarpPad_ThTick(struct Thread *t)
 	s32 levelID;
 
 	u8 randKartSpawn[AH_WP_RACER_SLOT_COUNT];
+#ifdef CTR_AP
+	// The validated child instances (AH_WarpPad_LiveInstances); every read of
+	// the pad's slots below goes through this copy.
+	struct Instance *live[WPIS_NUM_INSTANCES];
+	__typeof__(((struct WarpPad *)0)->slots) apSlots;
+#define WP_SLOTS apSlots
+#else
+#define WP_SLOTS warppadObj->slots
+#endif
 	rewardScale = 0x100;
 	warppadObj = t->object;
 	visInstSrc = GAME_TRACKER->cameraDC[0].visInstSrc;
@@ -480,14 +690,31 @@ void AH_WarpPad_ThTick(struct Thread *t)
 	boolOpen = false;
 
 #ifdef CTR_AP
+	if (!AH_WarpPad_LiveInstances(t, live, 1))
+	{
+		if (live[WPIS_OPEN_BEAM] == NULL)
+		{
+			struct Instance *filter = AH_WarpPad_ApFilterOf(t);
+			if (filter != NULL)
+				filter->flags |= HIDE_MODEL;
+		}
+		if (!warppadObj->boolEnteredWarppad)
+		{
+			AH_WarpPad_TryRebuild(t);
+			return;
+		}
+		// An active warp uses the remaining live visuals and keeps its
+		// progress. Its pad was open when the warp started.
+		live[WPIS_CLOSED_1S] = NULL;
+	}
+	memcpy(apSlots.inst, live, sizeof apSlots.inst);
+
 	// AP live pad refresh: the locked/open/done look + gate instances are latched at
 	// birth. When an AP event changes THIS pad's state while the player is in the hub
 	// (a received gate item opens it; the last location checked makes it done),
 	// AP_StateGen() bumps. Re-derive by tearing down and rebuilding via the exact
-	// birth logic -- only on an actual AP_PadState change, and never mid-warp. Mid-
-	// tick INSTANCE_Death is already the norm in this proc (the locked-digit teardown
-	// below); the rebuild adds the matching births. AP_PadState is recomputed only on
-	// a gen change, so the steady-state cost is one integer compare per pad per frame.
+	// birth logic when the birth key changes. AP_PadState is recomputed only on
+	// a generation change, and a rebuild waits until the pad is out of its warp.
 	if (ctr_cfg_active() && warppadObj->boolEnteredWarppad == 0)
 	{
 		int rbPhys = AH_WarpPad_PhysOf(t);
@@ -497,13 +724,13 @@ void AH_WarpPad_ThTick(struct Thread *t)
 			if (s_padRebirthGen[rbPhys] != rbGen)
 			{
 				int rbState = AH_WarpPad_RebirthKey(rbPhys, warppadObj->levelID);
-				s_padRebirthGen[rbPhys] = rbGen;
 				if (rbState != s_padRebirthState[rbPhys])
 				{
-					AH_WarpPad_ThDestroy(t);       // free current child instances
-					AH_WarpPad_BuildInstances(t);  // rebuild for the new state
-					return; // render fresh next frame; instArr is now the new set
+					if (AH_WarpPad_TryRebuild(t))
+						s_padRebirthGen[rbPhys] = rbGen;
+					return; // retry next tick if the instance pool was full
 				}
+				s_padRebirthGen[rbPhys] = rbGen;
 			}
 		}
 	}
@@ -530,28 +757,28 @@ void AH_WarpPad_ThTick(struct Thread *t)
 	// make instances visible
 	if (boolOpen)
 	{
-		if (warppadObj->slots.visuals.closed[0])
-			warppadObj->slots.visuals.closed[0]->flags &= ~HIDE_MODEL;
-		if (warppadObj->slots.visuals.closed[1])
-			warppadObj->slots.visuals.closed[1]->flags &= ~HIDE_MODEL;
-		if (warppadObj->slots.visuals.closed[2])
-			warppadObj->slots.visuals.closed[2]->flags &= ~HIDE_MODEL;
-		if (warppadObj->slots.visuals.closed[3])
-			warppadObj->slots.visuals.closed[3]->flags &= ~HIDE_MODEL;
-		if (warppadObj->slots.visuals.beam)
-			warppadObj->slots.visuals.beam->flags &= ~HIDE_MODEL;
+		if (WP_SLOTS.visuals.closed[0])
+			WP_SLOTS.visuals.closed[0]->flags &= ~HIDE_MODEL;
+		if (WP_SLOTS.visuals.closed[1])
+			WP_SLOTS.visuals.closed[1]->flags &= ~HIDE_MODEL;
+		if (WP_SLOTS.visuals.closed[2])
+			WP_SLOTS.visuals.closed[2]->flags &= ~HIDE_MODEL;
+		if (WP_SLOTS.visuals.closed[3])
+			WP_SLOTS.visuals.closed[3]->flags &= ~HIDE_MODEL;
+		if (WP_SLOTS.visuals.beam)
+			WP_SLOTS.visuals.beam->flags &= ~HIDE_MODEL;
 		for (i = 0; i < 2; i++)
 		{
-			if (warppadObj->slots.visuals.rings[i] != 0)
+			if (WP_SLOTS.visuals.rings[i] != 0)
 			{
-				warppadObj->slots.visuals.rings[i]->flags &= ~HIDE_MODEL;
+				WP_SLOTS.visuals.rings[i]->flags &= ~HIDE_MODEL;
 			}
 		}
 		for (i = 0; i < 3; i++)
 		{
-			if (warppadObj->slots.visuals.prizes[i] != 0)
+			if (WP_SLOTS.visuals.prizes[i] != 0)
 			{
-				warppadObj->slots.visuals.prizes[i]->flags &= ~HIDE_MODEL;
+				WP_SLOTS.visuals.prizes[i]->flags &= ~HIDE_MODEL;
 			}
 		}
 	}
@@ -559,28 +786,28 @@ void AH_WarpPad_ThTick(struct Thread *t)
 	// make instances invisible
 	else
 	{
-		if (warppadObj->slots.visuals.closed[0])
-			warppadObj->slots.visuals.closed[0]->flags |= HIDE_MODEL;
-		if (warppadObj->slots.visuals.closed[1])
-			warppadObj->slots.visuals.closed[1]->flags |= HIDE_MODEL;
-		if (warppadObj->slots.visuals.closed[2])
-			warppadObj->slots.visuals.closed[2]->flags |= HIDE_MODEL;
-		if (warppadObj->slots.visuals.closed[3])
-			warppadObj->slots.visuals.closed[3]->flags |= HIDE_MODEL;
-		if (warppadObj->slots.visuals.beam)
-			warppadObj->slots.visuals.beam->flags |= HIDE_MODEL;
+		if (WP_SLOTS.visuals.closed[0])
+			WP_SLOTS.visuals.closed[0]->flags |= HIDE_MODEL;
+		if (WP_SLOTS.visuals.closed[1])
+			WP_SLOTS.visuals.closed[1]->flags |= HIDE_MODEL;
+		if (WP_SLOTS.visuals.closed[2])
+			WP_SLOTS.visuals.closed[2]->flags |= HIDE_MODEL;
+		if (WP_SLOTS.visuals.closed[3])
+			WP_SLOTS.visuals.closed[3]->flags |= HIDE_MODEL;
+		if (WP_SLOTS.visuals.beam)
+			WP_SLOTS.visuals.beam->flags |= HIDE_MODEL;
 		for (i = 0; i < 2; i++)
 		{
-			if (warppadObj->slots.visuals.rings[i] != 0)
+			if (WP_SLOTS.visuals.rings[i] != 0)
 			{
-				warppadObj->slots.visuals.rings[i]->flags |= HIDE_MODEL;
+				WP_SLOTS.visuals.rings[i]->flags |= HIDE_MODEL;
 			}
 		}
 		for (i = 0; i < 3; i++)
 		{
-			if (warppadObj->slots.visuals.prizes[i] != 0)
+			if (WP_SLOTS.visuals.prizes[i] != 0)
 			{
-				warppadObj->slots.visuals.prizes[i]->flags |= HIDE_MODEL;
+				WP_SLOTS.visuals.prizes[i]->flags |= HIDE_MODEL;
 			}
 		}
 	}
@@ -602,6 +829,9 @@ void AH_WarpPad_ThTick(struct Thread *t)
 		z = (s32)((u32)portalZ - (u32)playerZ);
 	}
 	dist = (s32)((u32)CTR_MipsMulLo(x, x) + (u32)CTR_MipsMulLo(y, y) + (u32)CTR_MipsMulLo(z, z));
+#if defined(CTR_AP) && defined(CTR_CUSTOM_PACKAGES)
+	const int legacyCortex = ctr_cfg_active() && ctr_cfg.cortex_track.option && levelID == AP_CORTEX_DEST;
+#endif
 
 #ifdef CTR_AP
 	// #375: a start from the in-game tracker arrives at this pad. The kart is
@@ -632,6 +862,9 @@ void AH_WarpPad_ThTick(struct Thread *t)
 	unsignedLevel = (u16)warppadObj->levelID;
 	// if near a portal
 	if (
+#if defined(CTR_AP) && defined(CTR_CUSTOM_PACKAGES)
+	    (legacyCortex && dist < AH_WP_LONG_RANGE_NEAR_DIST_SQ) ||
+#endif
 	    // Trophy tracks (-16)
 	    ((rangeLevel < AH_WP_ID_SLIDE_COLISEUM) && (dist < AH_WP_LONG_RANGE_NEAR_DIST_SQ)) ||
 
@@ -661,15 +894,26 @@ void AH_WarpPad_ThTick(struct Thread *t)
 			{
 				struct PushBuffer *pushBuffer = &GAME_TRACKER->pushBuffer[0];
 #ifdef CTR_AP
+				// AP draws the name below, with the lines under it (A4-59).
+				const char *apTitle = NULL;
+#define AH_WP_TITLE(text) (apTitle = (const char *)(text))
+#else
+#define AH_WP_TITLE(text)                                                                                                  \
+	DecalFont_DrawLine((char *)(text), pushBuffer->rect.x + (pushBuffer->rect.w >> 1), pushBuffer->rect.y + pushBuffer->rect.h - 30, \
+	                   FONT_BIG, JUSTIFY_CENTER | ORANGE)
+#endif
+#if defined(CTR_AP) && defined(CTR_CUSTOM_PACKAGES)
+				if (legacyCortex)
+					AH_WP_TITLE("CORTEX VORTEX");
+				else
+#endif
+#ifdef CTR_AP
 				// A content-plan pad is titled by its plan entry; the retail
 				// destination's name and hints do not describe what it races.
 				if (ap_content_plan_active())
 				{
-					const ctr_content_pad *pad = ap_content_plan_pad(warppadObj->levelID);
 					if (AH_HINT_STATE == 0)
-						DecalFont_DrawLine((char *)(pad && pad->occupied ? pad->display_name : "No entry selected"),
-						                   pushBuffer->rect.x + (pushBuffer->rect.w >> 1), pushBuffer->rect.y + pushBuffer->rect.h - 30, FONT_BIG,
-						                   JUSTIFY_CENTER | ORANGE);
+						AH_WP_TITLE(UI_TrackName(warppadObj->levelID));
 				}
 				else
 #endif
@@ -692,18 +936,15 @@ void AH_WarpPad_ThTick(struct Thread *t)
 					}
 #endif
 					if (AH_HINT_STATE == 0)
-						DecalFont_DrawLine(cupName, pushBuffer->rect.x + (pushBuffer->rect.w >> 1),
-						                   pushBuffer->rect.y + pushBuffer->rect.h - 30, FONT_BIG, JUSTIFY_CENTER | ORANGE);
+						AH_WP_TITLE(cupName);
 					if (!(GAME_ADV_PROGRESS.rewards[ADV_REWARD_HINT_GEM_CUPS_CHALLENGE / 32] & MEMCARD_BIT_MASK(ADV_REWARD_HINT_GEM_CUPS_CHALLENGE)) &&
-					    warppadObj->slots.inst[WPIS_CLOSED_1S])
+					    WP_SLOTS.inst[WPIS_CLOSED_1S])
 						MainFrame_RequestMaskHint(ADV_MASK_HINT_ID_GEM_CUPS_CHALLENGE, 0);
 				}
 				else
 				{
 					if (AH_HINT_STATE == 0)
-						DecalFont_DrawLine(GAME_LANGUAGE_STRINGS[AH_LEVEL_METADATA[warppadObj->levelID].name_LNG],
-						                   pushBuffer->rect.x + (pushBuffer->rect.w >> 1), pushBuffer->rect.y + pushBuffer->rect.h - 30, FONT_BIG,
-						                   JUSTIFY_CENTER | ORANGE);
+						AH_WP_TITLE(GAME_LANGUAGE_STRINGS[AH_LEVEL_METADATA[warppadObj->levelID].name_LNG]);
 					if (warppadObj->levelID == AH_WP_ID_SLIDE_COLISEUM)
 					{
 						if (!(GAME_ADV_PROGRESS.rewards[ADV_REWARD_HINT_MUST_GET_10_RELICS / 32] & MEMCARD_BIT_MASK(ADV_REWARD_HINT_MUST_GET_10_RELICS)) &&
@@ -714,45 +955,125 @@ void AH_WarpPad_ThTick(struct Thread *t)
 						    // the real count on the pad instead.
 						    (ctr_cfg_slide_coliseum_req() == 0) &&
 #endif
-						    warppadObj->slots.inst[WPIS_CLOSED_1S])
+						    WP_SLOTS.inst[WPIS_CLOSED_1S])
 							MainFrame_RequestMaskHint(ADV_MASK_HINT_ID_MUST_GET_10_RELICS, 0);
 					}
 					else if ((u16)(warppadObj->levelID - AH_WP_ID_TURBO_TRACK) >= 8)
 					{
 						if (!(GAME_ADV_PROGRESS.rewards[ADV_REWARD_HINT_NEED_MORE_TROPHIES / 32] & MEMCARD_BIT_MASK(ADV_REWARD_HINT_NEED_MORE_TROPHIES)) &&
-						    warppadObj->slots.inst[WPIS_CLOSED_1S] && warppadObj->slots.inst[WPIS_CLOSED_ITEM]->model->id != STATIC_KEY)
+						    WP_SLOTS.inst[WPIS_CLOSED_1S] &&
+#ifdef CTR_AP
+						    WP_SLOTS.inst[WPIS_CLOSED_ITEM] != NULL && WP_SLOTS.inst[WPIS_CLOSED_ITEM]->model != NULL &&
+#endif
+						    WP_SLOTS.inst[WPIS_CLOSED_ITEM]->model->id != STATIC_KEY)
 							MainFrame_RequestMaskHint(ADV_MASK_HINT_ID_NEED_MORE_TROPHIES, 0);
 					}
 				}
+#undef AH_WP_TITLE
 
 #ifdef CTR_AP
 				{
 					s32 apLevelID = warppadObj->levelID;
+					// The lines under the name (A4-59): the stage 2 line first, then
+					// AP BOXES LEFT. With both, the name and everything above it move
+					// up one small line, as the garage panel moves its title; with one
+					// line or none the layout is the old one.
 					int apBoxesLeft = 0;
-
-					// Pad Approach Hints (#124, ruling of 2026-07-20): the name is on
-					// screen, so the pad hints its open checks (off by default).
-					if (AH_HINT_STATE == 0)
-						AP_PadApproachHints(apLevelID);
-
+					char apStage2Line[64];
+					int apStage2 = AP_PadStage2Line(apLevelID, apStage2Line, (int)sizeof apStage2Line);
 					// A trophy-complete pad can deliberately stay raceable while this
 					// destination still owns unchecked AP boxes (#232). Without an
 					// explanation that looks like a pad which failed to advance. Show the
 					// exact server-truth count below the title only in that transitional
 					// state; before the trophy it is ordinary race content, and at zero
 					// the line disappears as the pad advances normally.
-					// Plan pads show this line and no other (ruled 2026-10-30).
 					if (ap_content_plan_active())
 						apBoxesLeft = AP_ContentBoxesLine(ap_content_plan_pad(apLevelID));
+					// A6-25: a pad whose track is not installed keeps its grey look,
+					// but standing on it says so and where to go. Entering still does
+					// nothing. Such a pad reads Done in AP_PadState, so its stage 2
+					// line is always AP_S2LINE_NONE. The message takes both small-line
+					// slots; a stale AP BOXES LEFT count (files removed after the
+					// trophy) yields to it.
+					int apContentMissing = 0;
+#ifdef CTR_CUSTOM_TRACKS
+					if (ap_content_plan_active())
+					{
+						int apMissingPhys = ctr_cfg_warp_phys(apLevelID);
+						const ctr_content_pad *apMissingPad = ap_content_plan_pad(apMissingPhys);
+						apContentMissing = apMissingPad && apMissingPad->occupied && !AP_ContentPadReady(apMissingPhys);
+					}
+#endif
+					int apLift = ap_pad_title_block_lift(apContentMissing ? 2 : (apStage2 != AP_S2LINE_NONE) + (apBoxesLeft > 0),
+					                                     data.font_charPixHeight[FONT_SMALL]);
+					int apPadFeedY = 120;
+					const RECT *padView = &pushBuffer->rect;
+					const int padX = padView->x + padView->w / 2;
+					const int padBottom = padView->y + padView->h;
+					const int requirementY = padBottom - 15 - apLift;
+					int requirementWidth = padView->w - 160;
+#ifdef CTR_CUSTOM_PACKAGES
+					const char *credit = UI_TrackCredit(ap_content_plan_active() ? ctr_cfg_warp_phys(apLevelID) : apLevelID);
+					// CN1: rows above the name lift by the height a wrapped custom name adds.
+					int apTitleExtra = 0;
+					if (apTitle != NULL && (credit || AH_WarpPad_CustomPadTitle(apLevelID)))
+					{
+						const int titleY = padBottom - apLift - 30 - (credit ? 11 : 0);
+						const int titleWidth = AH_WarpPad_TextWidth(gGT, padX, titleY, requirementWidth);
+						if (credit)
+						{
+							const int creditY = padBottom - apLift - 23;
+							const int creditWidth = AH_WarpPad_TextWidth(gGT, padX, creditY, requirementWidth);
+							requirementWidth = AH_WarpPad_TextWidth(gGT, padX, requirementY, requirementWidth);
+							apTitleExtra = AH_WarpPad_DrawCustomTitle(apTitle, padX, titleY, titleWidth);
+							UI_DrawTrackCredit(credit, padX, creditY, creditWidth, TEXT_MARQUEE);
+						}
+						else
+						{
+							apTitleExtra = AH_WarpPad_DrawCustomTitle(apTitle, padX, titleY, titleWidth);
+						}
+						if (apTitleExtra > 0)
+						{
+							// the name block's top; a feed line must not climb into it
+							const int clearY = titleY - apTitleExtra - data.font_charPixHeight[FONT_SMALL] - 4;
+							if (clearY < apPadFeedY) apPadFeedY = clearY;
+						}
+					}
+					else
+#endif
+					if (apTitle != NULL)
+						DecalFont_DrawLine((char *)apTitle, padX, padBottom - 30 - apLift, FONT_BIG, JUSTIFY_CENTER | ORANGE);
 
-					if (apBoxesLeft > 0)
+					// Pad Approach Hints (#124, ruling of 2026-07-20): the name is on
+					// screen, so the pad hints its open checks (off by default).
+					if (AH_HINT_STATE == 0)
+						AP_PadApproachHints(apLevelID);
+
+					// A4-59: what stage 2 asks for, in the A4-10 pad colours: green
+					// met, red not met, grey when its races have nothing left. A long
+					// line scrolls in the shared A4-44 box instead of running off.
+					if (apContentMissing)
+					{
+						// A6-25: two lines in the unmet red, using the stage 2
+						// and boxes rows. The pad stays closed until installed.
+						DecalFont_DrawLineBox("TRACK NOT INSTALLED", padX, requirementY, requirementWidth, FONT_SMALL,
+						                      JUSTIFY_CENTER | RED, TEXT_MARQUEE, TEXT_SLOT_PAD, NULL);
+						DecalFont_DrawLineBox("OPTIONS > MODS", padX, padBottom - 15, padView->w - 160, FONT_SMALL,
+						                      JUSTIFY_CENTER | RED, TEXT_MARQUEE, TEXT_SLOT_PAD_INSTALL, NULL);
+					}
+					else if (apStage2 != AP_S2LINE_NONE)
+					{
+						DecalFont_DrawLineBox(apStage2Line, padX, requirementY, requirementWidth, FONT_SMALL,
+						                      JUSTIFY_CENTER | (apStage2 == AP_S2LINE_MET ? LIGHT_GREEN
+						                                        : apStage2 == AP_S2LINE_DONE ? GRAY : RED),
+						                      TEXT_MARQUEE, TEXT_SLOT_PAD, NULL);
+					}
+
+					if (apBoxesLeft > 0 && !apContentMissing)
 					{
 						char apBoxLine[32];
 						snprintf(apBoxLine, sizeof apBoxLine, "AP BOXES LEFT: %d", apBoxesLeft);
-						DecalFont_DrawLine(apBoxLine,
-						                   pushBuffer->rect.x + pushBuffer->rect.w / 2,
-						                   pushBuffer->rect.y + pushBuffer->rect.h - 15,
-						                   FONT_SMALL, (JUSTIFY_CENTER | ORANGE));
+						DecalFont_DrawLine(apBoxLine, padX, padBottom - 15, FONT_SMALL, (JUSTIFY_CENTER | ORANGE));
 					}
 
 					// Racer lock (#237). The pad's ITEM requirement already has a
@@ -771,27 +1092,40 @@ void AH_WarpPad_ThTick(struct Thread *t)
 					{
 						int apLockPhys = ctr_cfg_warp_phys(apLevelID);
 						int apLockRacer = ctr_cfg_racer_lock(apLockPhys);
-						// A content-plan pad with second-stage modes draws their line
-						// at h-45 (above), so its racer line and portrait sit 15
-						// pixels higher (#133 PR 4b). Normal rooms are unchanged.
+						// With two lines under the name (A4-59) the racer line and
+						// portrait move up with the name by apLift.
 
 						if (apLockRacer >= 0)
 						{
+							int racerLift = apLift;
+#ifdef CTR_CUSTOM_PACKAGES
+							if (credit) racerLift += 11;
+							racerLift += apTitleExtra;
+#endif
 							char apRacerLine[32];
 							int apHave = AP_CharacterUnlocked(apLockRacer);
-							short apCx = (short)(pushBuffer->rect.x + pushBuffer->rect.w / 2);
-							// The icon anchors at its TOP-LEFT and is up to ~32 high
-							// (DecalHUD_DrawPolyGT4 sizes it from the icon's own
-							// texture layout), so its bottom lands near y + 32. The
-							// RACER text below sits at h-45; h-82 keeps a clear gap.
-							// h-62 planted the icon straight through the text (Deck
-							// field check, 2026-08-17).
-							short apCy = (short)(pushBuffer->rect.y + pushBuffer->rect.h - 82);
+							short apCx = (short)padX;
+							// The icon anchors at its TOP-LEFT and is up to ~32 high,
+							// so its bottom lands near y + 32. The RACER text below
+							// sits at h-45; h-82 keeps a clear gap. h-62 planted the
+							// icon straight through the text (Deck field check,
+							// 2026-08-17).
+							short apCy = (short)(padBottom - 82 - racerLift);
 
-							// Portrait centred above the title, dimmed until owned so
-							// "can I use this pad yet" reads without counting items.
-							AP_CharSwap_DrawPortraitAt(apLockRacer,
-							                           (short)(apCx - 16), apCy, !apHave);
+#ifdef CTR_CUSTOM_PACKAGES
+							if (credit || apTitleExtra > 0)
+							{
+								const int clearY = apCy - data.font_charPixHeight[FONT_SMALL] - 4;
+								if (clearY < apPadFeedY) apPadFeedY = clearY;
+							}
+#endif
+							// The credited pad uses the portrait's own width to
+							// align it with the text.
+							int centerPortrait = 0;
+#ifdef CTR_CUSTOM_PACKAGES
+							centerPortrait = credit != NULL;
+#endif
+							AP_CharSwap_DrawPortraitAt(apLockRacer, apCx, apCy, !apHave, centerPortrait);
 
 							if (!apHave)
 							{
@@ -806,12 +1140,21 @@ void AH_WarpPad_ThTick(struct Thread *t)
 								snprintf(apRacerLine, sizeof apRacerLine, "REQUIRES %s", apRacerName);
 							}
 
-							DecalFont_DrawLine(apHave ? "RACER READY" : apRacerLine,
-							                   apCx,
-							                   (short)(pushBuffer->rect.y + pushBuffer->rect.h - 45),
-							                   FONT_SMALL, (JUSTIFY_CENTER | ORANGE));
+							const char *racerLine = apHave ? "RACER READY" : apRacerLine;
+							const int racerY = padBottom - 45 - racerLift;
+#ifdef CTR_CUSTOM_PACKAGES
+							if (credit)
+							{
+								const int racerWidth = AH_WarpPad_TextWidth(gGT, padX, racerY, padView->w - 160);
+								DecalFont_DrawLineBox(racerLine, apCx, racerY, racerWidth, FONT_SMALL,
+								                      JUSTIFY_CENTER | ORANGE, TEXT_MARQUEE, TEXT_SLOT_PAD_RACER, NULL);
+							}
+							else
+#endif
+							DecalFont_DrawLine((char *)racerLine, apCx, racerY, FONT_SMALL, (JUSTIFY_CENTER | ORANGE));
 						}
 					}
+					AP_FeedHubPadTitle(apPadFeedY);
 				}
 #endif
 			}
@@ -825,44 +1168,50 @@ void AH_WarpPad_ThTick(struct Thread *t)
 	}
 
 	// if warppad is locked
-	if (warppadObj->slots.inst[WPIS_CLOSED_1S] != 0)
+	if (WP_SLOTS.inst[WPIS_CLOSED_1S] != 0)
 	{
 		struct Instance *closedItemInst;
+#ifdef CTR_AP
+		// An incomplete lock display must still block entry.
+		if (WP_SLOTS.inst[WPIS_CLOSED_ITEM] == NULL || WP_SLOTS.inst[WPIS_CLOSED_ITEM]->model == NULL ||
+		    (WP_SLOTS.inst[WPIS_CLOSED_10S] != NULL && WP_SLOTS.inst[WPIS_CLOSED_X] == NULL))
+			return;
+#endif
 		angleCamToWarppad = ratan2(warppadInst->matrix.t[0] - GAME_TRACKER->pushBuffer[0].pos.x, warppadInst->matrix.t[2] - GAME_TRACKER->pushBuffer[0].pos.z);
 
 		angleCamToWarppad = -angleCamToWarppad;
 
 
-		if (warppadObj->slots.inst[WPIS_CLOSED_10S] != 0)
+		if (WP_SLOTS.inst[WPIS_CLOSED_10S] != 0)
 		{
-			warppadObj->slots.inst[WPIS_CLOSED_ITEM]->matrix.t[0] =
+			WP_SLOTS.inst[WPIS_CLOSED_ITEM]->matrix.t[0] =
 			    warppadInst->matrix.t[0] + (MATH_Cos(angleCamToWarppad) * AH_WP_CLOSED_ITEM_WITH_TENS_OFFSET >> 0xC);
-			warppadObj->slots.inst[WPIS_CLOSED_ITEM]->matrix.t[2] =
+			WP_SLOTS.inst[WPIS_CLOSED_ITEM]->matrix.t[2] =
 			    warppadInst->matrix.t[2] + (MATH_Sin(angleCamToWarppad) * AH_WP_CLOSED_ITEM_WITH_TENS_OFFSET >> 0xC);
 
-			warppadObj->slots.inst[WPIS_CLOSED_X]->matrix.t[0] =
+			WP_SLOTS.inst[WPIS_CLOSED_X]->matrix.t[0] =
 			    warppadInst->matrix.t[0] + (MATH_Cos(angleCamToWarppad) * AH_WP_CLOSED_X_WITH_TENS_OFFSET >> 0xC);
-			warppadObj->slots.inst[WPIS_CLOSED_X]->matrix.t[2] =
+			WP_SLOTS.inst[WPIS_CLOSED_X]->matrix.t[2] =
 			    warppadInst->matrix.t[2] + (MATH_Sin(angleCamToWarppad) * AH_WP_CLOSED_X_WITH_TENS_OFFSET >> 0xC);
 
-			warppadObj->slots.inst[WPIS_CLOSED_10S]->matrix.t[0] = warppadInst->matrix.t[0] + (MATH_Cos(angleCamToWarppad) * AH_WP_CLOSED_TENS_OFFSET >> 0xC);
-			warppadObj->slots.inst[WPIS_CLOSED_10S]->matrix.t[2] = warppadInst->matrix.t[2] + (MATH_Sin(angleCamToWarppad) * AH_WP_CLOSED_TENS_OFFSET >> 0xC);
+			WP_SLOTS.inst[WPIS_CLOSED_10S]->matrix.t[0] = warppadInst->matrix.t[0] + (MATH_Cos(angleCamToWarppad) * AH_WP_CLOSED_TENS_OFFSET >> 0xC);
+			WP_SLOTS.inst[WPIS_CLOSED_10S]->matrix.t[2] = warppadInst->matrix.t[2] + (MATH_Sin(angleCamToWarppad) * AH_WP_CLOSED_TENS_OFFSET >> 0xC);
 
-			warppadObj->slots.inst[WPIS_CLOSED_1S]->matrix.t[0] =
+			WP_SLOTS.inst[WPIS_CLOSED_1S]->matrix.t[0] =
 			    warppadInst->matrix.t[0] + (MATH_Cos(angleCamToWarppad) * AH_WP_CLOSED_ONES_WITH_TENS_OFFSET >> 0xC);
-			warppadObj->slots.inst[WPIS_CLOSED_1S]->matrix.t[2] =
+			WP_SLOTS.inst[WPIS_CLOSED_1S]->matrix.t[2] =
 			    warppadInst->matrix.t[2] + (MATH_Sin(angleCamToWarppad) * AH_WP_CLOSED_ONES_WITH_TENS_OFFSET >> 0xC);
 		}
 		else
 		{
-			warppadObj->slots.inst[WPIS_CLOSED_1S]->matrix.t[0] =
+			WP_SLOTS.inst[WPIS_CLOSED_1S]->matrix.t[0] =
 			    warppadInst->matrix.t[0] + (MATH_Cos(angleCamToWarppad) * AH_WP_CLOSED_SINGLE_DIGIT_OFFSET >> 0xC);
-			warppadObj->slots.inst[WPIS_CLOSED_1S]->matrix.t[2] =
+			WP_SLOTS.inst[WPIS_CLOSED_1S]->matrix.t[2] =
 			    warppadInst->matrix.t[2] + (MATH_Sin(angleCamToWarppad) * AH_WP_CLOSED_SINGLE_DIGIT_OFFSET >> 0xC);
 
-			warppadObj->slots.inst[WPIS_CLOSED_ITEM]->matrix.t[0] =
+			WP_SLOTS.inst[WPIS_CLOSED_ITEM]->matrix.t[0] =
 			    warppadInst->matrix.t[0] + (MATH_Cos(angleCamToWarppad) * AH_WP_CLOSED_SINGLE_ITEM_OFFSET >> 0xC);
-			warppadObj->slots.inst[WPIS_CLOSED_ITEM]->matrix.t[2] =
+			WP_SLOTS.inst[WPIS_CLOSED_ITEM]->matrix.t[2] =
 			    warppadInst->matrix.t[2] + (MATH_Sin(angleCamToWarppad) * AH_WP_CLOSED_SINGLE_ITEM_OFFSET >> 0xC);
 		}
 
@@ -871,8 +1220,8 @@ void AH_WarpPad_ThTick(struct Thread *t)
 
 		warppadObj->spinRot_Prize.y += FPS_HALF(AH_WP_SPIN_PRIZE_STEP);
 
-		ConvertRotToMatrix(&warppadObj->slots.inst[WPIS_CLOSED_ITEM]->matrix, &warppadObj->spinRot_Prize);
-		closedItemInst = warppadObj->slots.inst[WPIS_CLOSED_ITEM];
+		ConvertRotToMatrix(&WP_SLOTS.inst[WPIS_CLOSED_ITEM]->matrix, &warppadObj->spinRot_Prize);
+		closedItemInst = WP_SLOTS.inst[WPIS_CLOSED_ITEM];
 		if (closedItemInst->model->id == STATIC_GEM)
 		{
 			s16 colorIndex = ((u32)GAME_TRACKER->timer / FPS_DOUBLE(60)) % 5;
@@ -893,11 +1242,11 @@ void AH_WarpPad_ThTick(struct Thread *t)
 			closedItemInst->colorRGBA =
 			    ((u32)AH_WARP_CUPS[colorIndex].color[0] << 20) | ((u32)AH_WARP_CUPS[colorIndex].color[1] << 12) | ((u32)AH_WARP_CUPS[colorIndex].color[2] << 4);
 		}
-		modelID = warppadObj->slots.inst[WPIS_CLOSED_ITEM]->model->id;
+		modelID = WP_SLOTS.inst[WPIS_CLOSED_ITEM]->model->id;
 		if (modelID == STATIC_TROPHY)
 			return;
 		if (modelID == STATIC_KEY)
-			Vector_SpecLightSpin3D(warppadObj->slots.inst[WPIS_CLOSED_ITEM], &warppadObj->spinRot_Prize, &warppadObj->lightDirGem);
+			Vector_SpecLightSpin3D(WP_SLOTS.inst[WPIS_CLOSED_ITEM], &warppadObj->spinRot_Prize, &warppadObj->lightDirGem);
 		else if (modelID == STATIC_RELIC)
 		{
 #ifdef CTR_AP
@@ -921,7 +1270,7 @@ void AH_WarpPad_ThTick(struct Thread *t)
 					closedItemInst->colorRGBA = s_relicTierTint[(GAME_TRACKER->timer / FPS_DOUBLE(0x3C)) % 3]; // AnyRelic -> cycle
 			}
 #endif
-			Vector_SpecLightSpin3D(warppadObj->slots.inst[WPIS_CLOSED_ITEM], &warppadObj->spinRot_Prize, &warppadObj->lightDirRelic);
+			Vector_SpecLightSpin3D(WP_SLOTS.inst[WPIS_CLOSED_ITEM], &warppadObj->spinRot_Prize, &warppadObj->lightDirRelic);
 		}
 		else if (modelID == STATIC_TOKEN)
 		{
@@ -945,10 +1294,10 @@ void AH_WarpPad_ThTick(struct Thread *t)
 				}
 			}
 #endif
-			Vector_SpecLightSpin3D(warppadObj->slots.inst[WPIS_CLOSED_ITEM], &warppadObj->spinRot_Prize, &warppadObj->lightDirToken);
+			Vector_SpecLightSpin3D(WP_SLOTS.inst[WPIS_CLOSED_ITEM], &warppadObj->spinRot_Prize, &warppadObj->lightDirToken);
 		}
 		else if (modelID == STATIC_GEM)
-			Vector_SpecLightSpin3D(warppadObj->slots.inst[WPIS_CLOSED_ITEM], &warppadObj->spinRot_Prize, &warppadObj->lightDirGem);
+			Vector_SpecLightSpin3D(WP_SLOTS.inst[WPIS_CLOSED_ITEM], &warppadObj->spinRot_Prize, &warppadObj->lightDirGem);
 		return;
 	}
 
@@ -1193,7 +1542,7 @@ void AH_WarpPad_ThTick(struct Thread *t)
 			GAME_ADD_CONFIG_0 |= RELIC_RACE;
 			GAME_REMOVE_CONFIG_0 &= ~RELIC_RACE;
 		}
-		gGT->numLaps = (char)pad->laps;
+		gGT->numLaps = (char)ap_content_mode_laps(pad, mode);
 		// A content-plan cup (#133 PR 5) runs on the Adventure Cup machinery:
 		// engine cup 0 (never the Purple Cup's boss field), its legs and laps
 		// from the plan through the cup race context, its Win paid on points
@@ -1460,7 +1809,7 @@ WarpPad_TrophyAnimateOnly:
 
 WarpPad_AnimateOpen:
 
-	if ((warppadObj->slots.inst[WPIS_OPEN_BEAM] != 0) &&
+	if ((WP_SLOTS.inst[WPIS_OPEN_BEAM] != 0) &&
 	    ((!CTR_NATIVE_60FPS_ACTIVE && ((GAME_TRACKER->timer & 1) != 0)) || (CTR_NATIVE_60FPS_ACTIVE && ((GAME_TRACKER->timer & 3) == 3))))
 	{
 		s32 beamRng;
@@ -1470,17 +1819,20 @@ WarpPad_AnimateOpen:
 		warppadObj->spinRot_Beam.z = 0;
 		warppadObj->spinRot_Beam.y += ((beamRng >> 3) % 6 + 1) * AH_WP_SPIN_BEAM_STEP;
 
-		ConvertRotToMatrix(&warppadObj->slots.inst[WPIS_OPEN_BEAM]->matrix, &warppadObj->spinRot_Beam);
+		ConvertRotToMatrix(&WP_SLOTS.inst[WPIS_OPEN_BEAM]->matrix, &warppadObj->spinRot_Beam);
 #ifdef CTR_AP
 		// the state beam's subtractive copy turns with it (ap_pad_colour.h)
 		{
 			struct Instance *apFilter = AH_WarpPad_ApFilterOf(t);
-			struct Instance *apBeam = warppadObj->slots.inst[WPIS_OPEN_BEAM];
+			struct Instance *apBeam = WP_SLOTS.inst[WPIS_OPEN_BEAM];
 			// after a savestate restore the copies may be stale
 			if (apBeam->model != GAME_TRACKER->modelPtr[STATIC_BEAM] || apFilter != 0)
 				AH_WarpPad_ApRefreshCopies(GAME_TRACKER);
 			if (apFilter != 0)
+			{
+				apFilter->flags &= ~HIDE_MODEL;
 				ConvertRotToMatrix(&apFilter->matrix, &warppadObj->spinRot_Beam);
+			}
 		}
 #endif
 	}
@@ -1492,7 +1844,7 @@ WarpPad_AnimateOpen:
 	{
 		wispRiseRate = FPS_HALF(i * AH_WP_WISP_RISE_RATE_STEP + AH_WP_WISP_RISE_RATE);
 
-		if (warppadObj->slots.visuals.rings[i] != 0)
+		if (WP_SLOTS.visuals.rings[i] != 0)
 		{
 			wispMaxHeight = AH_WP_WISP_FAR_MAX_HEIGHT;
 
@@ -1507,27 +1859,27 @@ WarpPad_AnimateOpen:
 
 			warppadObj->spinRot_Wisp[i].y += FPS_HALF(AH_WP_SPIN_WISP_STEP);
 
-			ConvertRotToMatrix(&warppadObj->slots.visuals.rings[i]->matrix,
+			ConvertRotToMatrix(&WP_SLOTS.visuals.rings[i]->matrix,
 			                   (SVec3 *)&warppadObj->spinRot_Wisp[i]);
 
 			// if height hasn't reached max height
-			if (warppadObj->slots.visuals.rings[i]->matrix.t[1] < (warppadInst->matrix.t[1] + wispMaxHeight))
+			if (WP_SLOTS.visuals.rings[i]->matrix.t[1] < (warppadInst->matrix.t[1] + wispMaxHeight))
 			{
-				warppadObj->slots.visuals.rings[i]->matrix.t[1] += wispRiseRate;
+				WP_SLOTS.visuals.rings[i]->matrix.t[1] += wispRiseRate;
 
 				// if height hasn't reached 4x RiseRate,
 				// first 4 frames of rising
-				if (warppadObj->slots.visuals.rings[i]->matrix.t[1] < (warppadInst->matrix.t[1] + wispRiseRate * FPS_DOUBLE(AH_WP_WISP_FIRST_FRAMES)))
+				if (WP_SLOTS.visuals.rings[i]->matrix.t[1] < (warppadInst->matrix.t[1] + wispRiseRate * FPS_DOUBLE(AH_WP_WISP_FIRST_FRAMES)))
 				{
 					// reduce transparency
-					warppadObj->slots.visuals.rings[i]->alphaScale -= FPS_HALF(AH_WP_WISP_FADE_IN_STEP);
+					WP_SLOTS.visuals.rings[i]->alphaScale -= FPS_HALF(AH_WP_WISP_FADE_IN_STEP);
 				}
 
 				// after first 4 frames
 				else
 				{
 					// add transparency as the wisp spirals upward (~0x60  per frame)
-					warppadObj->slots.visuals.rings[i]->alphaScale += AH_WP_WISP_FADE_OUT_RANGE / (wispMaxHeight / wispRiseRate);
+					WP_SLOTS.visuals.rings[i]->alphaScale += AH_WP_WISP_FADE_OUT_RANGE / (wispMaxHeight / wispRiseRate);
 				}
 			}
 
@@ -1535,10 +1887,10 @@ WarpPad_AnimateOpen:
 			else
 			{
 				// reset height
-				warppadObj->slots.visuals.rings[i]->matrix.t[1] = warppadInst->matrix.t[1];
+				WP_SLOTS.visuals.rings[i]->matrix.t[1] = warppadInst->matrix.t[1];
 
 				// full transparency
-				warppadObj->slots.visuals.rings[i]->alphaScale = AH_WP_FULL_ALPHA;
+				WP_SLOTS.visuals.rings[i]->alphaScale = AH_WP_FULL_ALPHA;
 
 				rng1 = MixRNG_Scramble() >> 3;
 
@@ -1632,14 +1984,14 @@ WarpPad_AnimateOpen:
 	{
 		warppadObj->spinRot_Prize.z = AH_WP_PRIZE_TILT_Z;
 
-		if (warppadObj->slots.visuals.prizes[i] != 0)
+		if (WP_SLOTS.visuals.prizes[i] != 0)
 		{
 			s32 prizeModel;
 #ifdef CTR_AP
 			// Apply the AP slot decision before spinning/scaling this instance.
 			if (apUncN >= 0)
 			{
-				struct Instance *apPrize = warppadObj->slots.visuals.prizes[i];
+				struct Instance *apPrize = WP_SLOTS.visuals.prizes[i];
 				if (apSlotBit[i] < 0 && !(apNeutral && i == 0 && AP_WarpPadShowNeutralMarker(apPrize)))
 				{
 					// Nothing to advertise in this slot -> force-hide and skip the
@@ -1865,9 +2217,9 @@ WarpPad_AnimateOpen:
 #endif
 			// NOTE(aalhendi): Position is a by-value vector, split between
 			// the last argument register and the stack on MIPS.
-			AH_WarpPad_SpinRewards(warppadObj->slots.visuals.prizes[i], warppadObj, i, *(const Vec3 *)warppadInst->matrix.t);
+			AH_WarpPad_SpinRewards(WP_SLOTS.visuals.prizes[i], warppadObj, i, *(const Vec3 *)warppadInst->matrix.t);
 
-			prizeModel = warppadObj->slots.visuals.prizes[i]->model->id;
+			prizeModel = WP_SLOTS.visuals.prizes[i]->model->id;
 
 			rewardScale2 = AH_WP_STANDARD_ITEM_SCALE;
 			if (prizeModel != STATIC_TOKEN)
@@ -1895,30 +2247,49 @@ WarpPad_AnimateOpen:
 #endif
 			}
 			rewardScale2 = (rewardScale2 * rewardScale) >> 8;
-			warppadObj->slots.visuals.prizes[i]->scale.x = rewardScale2;
-			warppadObj->slots.visuals.prizes[i]->scale.y = rewardScale2;
-			warppadObj->slots.visuals.prizes[i]->scale.z = rewardScale2;
+			WP_SLOTS.visuals.prizes[i]->scale.x = rewardScale2;
+			WP_SLOTS.visuals.prizes[i]->scale.y = rewardScale2;
+			WP_SLOTS.visuals.prizes[i]->scale.z = rewardScale2;
 			if (rewardScale == 0)
-				warppadObj->slots.visuals.prizes[i]->flags |= HIDE_MODEL;
+				WP_SLOTS.visuals.prizes[i]->flags |= HIDE_MODEL;
 			else
-				warppadObj->slots.visuals.prizes[i]->flags &= ~HIDE_MODEL;
+				WP_SLOTS.visuals.prizes[i]->flags &= ~HIDE_MODEL;
 		}
 
 		warppadObj->thirds[i] += FPS_HALF(AH_WP_REWARD_PHASE_STEP);
 		warppadObj->spinRot_Rewards.y += FPS_HALF(AH_WP_SPIN_REWARD_RING_STEP);
 	}
 
-	if (warppadObj->slots.inst[WPIS_CLOSED_1S] != 0)
+#ifndef CTR_AP
+	if (WP_SLOTS.inst[WPIS_CLOSED_1S] != 0)
 	{
-		INSTANCE_Death(warppadObj->slots.inst[WPIS_CLOSED_1S]);
-		INSTANCE_Death(warppadObj->slots.inst[WPIS_CLOSED_10S]);
-		INSTANCE_Death(warppadObj->slots.inst[WPIS_CLOSED_X]);
-		INSTANCE_Death(warppadObj->slots.inst[WPIS_CLOSED_ITEM]);
+		INSTANCE_Death(WP_SLOTS.inst[WPIS_CLOSED_1S]);
+		INSTANCE_Death(WP_SLOTS.inst[WPIS_CLOSED_10S]);
+		INSTANCE_Death(WP_SLOTS.inst[WPIS_CLOSED_X]);
+		INSTANCE_Death(WP_SLOTS.inst[WPIS_CLOSED_ITEM]);
 	}
+#endif
+#undef WP_SLOTS
 }
 
 void AH_WarpPad_ThDestroy(struct Thread *t)
 {
+#ifdef CTR_AP
+	struct WarpPad *wp = t->object;
+	struct Instance *inst = (struct Instance *)sdata->gGT->JitPools.instance.taken.first;
+
+	// This also frees the beam filter and any child whose cached slot was lost.
+	// Keep the level instance that owns the pad thread.
+	while (inst != NULL)
+	{
+		struct Instance *next = inst->next;
+		if (inst->thread == t && inst != t->inst)
+			INSTANCE_Death(inst);
+		inst = next;
+	}
+	memset(wp->slots.inst, 0, sizeof(wp->slots.inst));
+	wp->childSlots = 0;
+#else
 	struct WarpPad *warppadObj = t->object;
 
 	// array of instances in warppad object
@@ -1952,13 +2323,6 @@ void AH_WarpPad_ThDestroy(struct Thread *t)
 	{
 		INSTANCE_Death(instArr[WPIS_OPEN_BEAM]);
 		instArr[WPIS_OPEN_BEAM] = 0;
-#ifdef CTR_AP
-		{
-			struct Instance *apFilter = AH_WarpPad_ApFilterOf(t);
-			if (apFilter != 0)
-				INSTANCE_Death(apFilter);
-		}
-#endif
 	}
 
 	{
@@ -1984,6 +2348,7 @@ void AH_WarpPad_ThDestroy(struct Thread *t)
 			}
 		}
 	}
+#endif
 }
 
 static const s16 s_warpPadRewardModelIDs[3] = {STATIC_TROPHY, STATIC_RELIC, STATIC_TOKEN};
@@ -2234,14 +2599,41 @@ void AH_WarpPad_LInB(struct Instance *inst)
 
 	t->funcThDestroy = AH_WarpPad_ThDestroy;
 
-	AH_WarpPad_BuildInstances(t);
+	AH_WarpPad_BuildInstances(t, 0);
+#ifdef CTR_AP
+	AH_WarpPad_RecordChildSlots(t->object);
+#endif
 }
 
-// Build (or REBUILD) all of a warp pad's child instances for its CURRENT state.
-// Pure relocation of the original AH_WarpPad_LInB birth body -- the caller has set
-// up the thread already (LInB via a fresh thread; the ThTick re-birth path after
-// AH_WarpPad_ThDestroy) -- with inst / object recovered from the thread.
-static void AH_WarpPad_BuildInstances(struct Thread *t)
+// Check capacity before touching the old pad so a deferred refresh can retry.
+static int AH_WarpPad_BeginBirth(struct Thread *t, int levelID, int rebuilding, int needed)
+{
+	struct WarpPad *wp = t->object;
+#ifdef CTR_AP
+	if (rebuilding)
+	{
+		if (!AH_WarpPad_RebuildHasRoom(t, needed))
+			return 0;
+		AH_WarpPad_ThDestroy(t);
+	}
+	if (levelID >= 0 && levelID < 128)
+		s_padRebirthState[levelID] = ctr_cfg_active() ? AH_WarpPad_RebirthKey(levelID, levelID) : 0;
+#else
+	(void)rebuilding;
+	(void)needed;
+#endif
+	// locked; the level's red triangle (DCxDemo's LEV viewer) is hidden
+	t->modelIndex = AH_WP_VISUAL_LOCKED;
+	t->inst->flags |= HIDE_MODEL;
+	wp->levelID = levelID;
+	wp->boolEnteredWarppad = 0;
+	wp->framesWarping = 0;
+	memset(wp->slots.inst, 0, sizeof(wp->slots.inst));
+	return 1;
+}
+
+// Build the children for the current gate state with the existing birth logic.
+static int AH_WarpPad_BuildInstances(struct Thread *t, int rebuilding)
 {
 	int i;
 	int levelID;
@@ -2282,24 +2674,8 @@ static void AH_WarpPad_BuildInstances(struct Thread *t)
 	// 2 - unlocked all
 	// 3 - open for relic/token
 	// 4 - purple token or SlideCol/TurboTrack
-
-	// locked
-	t->modelIndex = AH_WP_VISUAL_LOCKED;
-
-	// make invisible
-	// this is the red triangle
-	// instance from DCxDemo's LEV Viewer
-	inst->flags |= HIDE_MODEL;
-
+	// AH_WarpPad_BeginBirth resets the pad to locked before each look births.
 	warppadObj = t->object;
-	warppadObj->levelID = 0; // this is dingo canyon
-	warppadObj->boolEnteredWarppad = 0;
-	warppadObj->framesWarping = 0;
-
-	for (i = 0; i < WPIS_NUM_INSTANCES; i++)
-	{
-		warppadObj->slots.inst[i] = 0;
-	}
 
 	// each warppad has a name "warppad#xxx"
 	// "warppad#0" is dingo canyon, level ID 0
@@ -2313,16 +2689,6 @@ static void AH_WarpPad_BuildInstances(struct Thread *t)
 	{
 		levelID = levelID * 10 + inst->name[i] - '0';
 	}
-
-	warppadObj->levelID = levelID;
-
-#ifdef CTR_AP
-	// Record the AP_PadState these instances are being built for, so ThTick re-births
-	// only on an actual state change (not on every unrelated location check). levelID
-	// = physical pad; warppadObj->levelID = destination (the AP_PadState location key).
-	if (levelID >= 0 && levelID < 128)
-		s_padRebirthState[levelID] = ctr_cfg_active() ? AH_WarpPad_RebirthKey(levelID, warppadObj->levelID) : 0;
-#endif
 
 	unlockItem_modelID = 0;
 	unlockItem_numOwned = 0;
@@ -2339,8 +2705,12 @@ static void AH_WarpPad_BuildInstances(struct Thread *t)
 	// levelID = physical pad; warppadObj->levelID = destination (location key).
 	// One generator row 6: a replayable Done plan pad wears the same grey X
 	// (Rulebook, Closed and Done pads); AH_WarpPad_ThTick still takes the kart.
-	if (ctr_cfg_active() && AP_PadState(levelID, warppadObj->levelID) == 5)
+	if (ctr_cfg_active() && AP_PadState(levelID, levelID) == 5)
 	{
+		int doneBeam = AP_PadDoneBeam(AP_PadLook(levelID, levelID), AP_PadReplayable(levelID, levelID)) &&
+		               gGT->modelPtr[STATIC_BEAM] != NULL;
+		if (!AH_WarpPad_BeginBirth(t, levelID, rebuilding, 1 + doneBeam))
+			return 0;
 		warppadObj->digit1s = 0;
 		warppadObj->digit10s = 0;
 
@@ -2370,12 +2740,10 @@ static void AH_WarpPad_BuildInstances(struct Thread *t)
 
 		// Replay availability is unchanged. Alpha4 makes this beam grey,
 		// matching the Done map dot and tracker, with no item glow or wisps.
-		if (AP_PadDoneBeam(AP_PadLook(levelID, warppadObj->levelID),
-		                   AP_PadReplayable(levelID, warppadObj->levelID)) &&
-		    gGT->modelPtr[STATIC_BEAM] != 0)
+		if (doneBeam)
 		{
-			struct Model *doneBeam = AH_WarpPad_ApBeamModel(gGT->modelPtr[STATIC_BEAM], AP_PAD_LOOK_DONE);
-			newInst = INSTANCE_Birth3D(doneBeam, "beam", t);
+			struct Model *doneModel = AH_WarpPad_ApBeamModel(gGT->modelPtr[STATIC_BEAM], AP_PAD_LOOK_DONE);
+			newInst = INSTANCE_Birth3D(doneModel, "beam", t);
 
 			// the pool can be full after the X: no beam then, never a crash
 			if (newInst != 0)
@@ -2390,7 +2758,7 @@ static void AH_WarpPad_BuildInstances(struct Thread *t)
 				warppadObj->slots.inst[WPIS_OPEN_BEAM] = newInst;
 			}
 		}
-		return;
+		return 1;
 	}
 #endif
 
@@ -2403,7 +2771,7 @@ static void AH_WarpPad_BuildInstances(struct Thread *t)
 		unlockItem_numNeeded = pad ? pad->keys : 2147483647;
 		// Which requirement the pad floats: the floor, its rule or its stage 2.
 		// The rebuild key reads the same choice (ap_pad_birth.h, A3-12).
-		int apGateLayer = ap_pad_gate_layer(pad, unlockItem_numOwned, AP_PadState(levelID, warppadObj->levelID));
+		int apGateLayer = ap_pad_gate_layer(pad, unlockItem_numOwned, AP_PadState(levelID, levelID));
 		// Manual rule (#463): once the hub Key floor is met, the pad advertises
 		// its own rule with the owned count, the same answer AP_ContentPadOpen
 		// gives the load gate.
@@ -2519,10 +2887,27 @@ ContentPad_BuildGate:
 	// if unlocked
 	if (unlockItem_numOwned >= unlockItem_numNeeded
 #ifdef CTR_AP
-	    || AP_PadReplayable(levelID, warppadObj->levelID)
+	    || AP_PadReplayable(levelID, levelID)
 #endif
 	   )
 	{
+		int needed = 0;
+#ifdef CTR_AP
+		int trial = levelID == AH_WP_ID_SLIDE_COLISEUM || levelID == AH_WP_ID_TURBO_TRACK;
+		int battle = ((u16)(levelID - AH_WP_ID_FIRST_BATTLE_TRACK)) < 2 || levelID == AH_WP_ID_SKULL_ROCK ||
+		             levelID == AH_WP_ID_ROCKY_ROAD;
+		int cup = ((u16)(levelID - AH_WP_ID_FIRST_GEM_CUP)) < 5;
+		int allPrizes = ctr_cfg_active() && (trial || battle || cup);
+		int prizes = battle || cup ||
+		             (trial && !CHECK_ADV_BIT(GAME_ADV_PROGRESS.rewards, levelID + ADV_REWARD_FIRST_SAPPHIRE_RELIC));
+		if (levelID < AH_WP_ID_SLIDE_COLISEUM || allPrizes)
+			prizes = 3;
+		// The optional filter already leaves room for the prize births.
+		needed = (gGT->modelPtr[STATIC_BEAM] != NULL) +
+		         2 * (gGT->modelPtr[STATIC_BOTTOMRING] != NULL) + prizes;
+#endif
+		if (!AH_WarpPad_BeginBirth(t, levelID, rebuilding, needed))
+			return 0;
 		warppadObj->digit1s = 0;
 		t->modelIndex = AH_WP_VISUAL_TROPHY_OPEN;
 
@@ -2653,10 +3038,7 @@ ContentPad_BuildGate:
 		// trophy hub-arrow that modelIndex 1 would add). Races keep using their own
 		// proven branch below untouched. This also grants IDENTITY trials their
 		// Time-Trial relic glow for the first time (backlog: trial-pad reward GLOW).
-		if (ctr_cfg_active() &&
-		    (levelID == AH_WP_ID_SLIDE_COLISEUM || levelID == AH_WP_ID_TURBO_TRACK ||
-		     (((u16)(levelID - AH_WP_ID_FIRST_BATTLE_TRACK)) < 2) || levelID == AH_WP_ID_SKULL_ROCK || levelID == AH_WP_ID_ROCKY_ROAD ||
-		     (((u16)(levelID - AH_WP_ID_FIRST_GEM_CUP)) < 5)))
+		if (allPrizes)
 		{
 			// metaDataLEV is valid for track/trial/arena LevelIDs but NOT cup pads
 			// (100..104); a cup destination shows a gem (lightDirGem), never a token,
@@ -2711,7 +3093,7 @@ ContentPad_BuildGate:
 				rewardAngle += 0x555;
 			}
 
-			return;
+			return 1;
 		}
 #endif
 
@@ -2801,7 +3183,7 @@ ContentPad_BuildGate:
 					rewardAngle += 0x555;
 				}
 
-				return;
+				return 1;
 			}
 
 			// if relic not owned
@@ -2854,7 +3236,7 @@ ContentPad_BuildGate:
 			// if token owned
 			if (CHECK_ADV_BIT(GAME_ADV_PROGRESS.rewards, levelID + ADV_REWARD_FIRST_CTR_TOKEN) != 0)
 			{
-				return;
+				return 1;
 			}
 
 			tokenGroupID = AH_LEVEL_METADATA[levelID].ctrTokenGroupID;
@@ -2893,7 +3275,7 @@ ContentPad_BuildGate:
 
 			warppadObj->slots.inst[WPIS_OPEN_PRIZE2] = newInst;
 
-			return;
+			return 1;
 
 		SlideColTurboTrack:
 
@@ -3014,7 +3396,7 @@ ContentPad_BuildGate:
 				// beaten
 				t->modelIndex = AH_WP_VISUAL_COMPLETE;
 
-				return;
+				return 1;
 			}
 #else
 			// AP GLOW: ALWAYS birth the gem-cup prize slot (do NOT early-return on the
@@ -3048,11 +3430,19 @@ ContentPad_BuildGate:
 			goto SlideColTurboTrack;
 		}
 
-		return;
+		return 1;
 	}
 
 	// === if locked ===
 
+	if (!AH_WarpPad_BeginBirth(t, levelID, rebuilding, 3 + (unlockItem_numNeeded >= 10)))
+		return 0;
+
+#ifdef CTR_AP
+	// A5-1: a seed can ask for 20 or more; split into two real digits, capped
+	// at 99 for display only (ap_warppad_digits_logic.h).
+	ap_warppad_split_digits(unlockItem_numNeeded, &warppadObj->digit10s, &warppadObj->digit1s);
+#else
 	if (unlockItem_numNeeded < 10)
 	{
 		warppadObj->digit10s = 0;
@@ -3064,6 +3454,7 @@ ContentPad_BuildGate:
 		warppadObj->digit10s = 1;
 		warppadObj->digit1s = unlockItem_numNeeded - 10;
 	}
+#endif
 
 	// ====== Item ========
 
@@ -3198,7 +3589,12 @@ ContentPad_BuildGate:
 	if (warppadObj->digit10s != 0)
 	{
 		// WPIS_CLOSED_10S
+#ifdef CTR_AP
+		// A5-1: the tens digit can be 1 to 9, not only 1.
+		newInst = INSTANCE_Birth3D(gGT->modelPtr[ap_warppad_digit_model(warppadObj->digit10s)], "warpnum", t);
+#else
 		newInst = INSTANCE_Birth3D(gGT->modelPtr[STATIC_BIG1], "warpnum", t);
+#endif
 
 		// copy matrix
 		CTR_MatrixSetRotIdentity(&newInst->matrix);
@@ -3222,6 +3618,9 @@ ContentPad_BuildGate:
 	// ====== "1s" ========
 
 	// STATIC_BIG (1-8)
+#ifdef CTR_AP
+	i = ap_warppad_digit_model(warppadObj->digit1s);
+#else
 	i = 0x38;
 	if (warppadObj->digit1s == 0)
 	{
@@ -3231,6 +3630,7 @@ ContentPad_BuildGate:
 	{
 		i = 0x6e; // '9'
 	}
+#endif
 
 	// WPIS_CLOSED_1S
 	newInst = INSTANCE_Birth3D(gGT->modelPtr[i], "warpnum", t);
@@ -3252,4 +3652,5 @@ ContentPad_BuildGate:
 	}
 
 	warppadObj->slots.inst[WPIS_CLOSED_1S] = newInst;
+	return 1;
 }

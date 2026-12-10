@@ -229,7 +229,7 @@ assert hub.count('GAME_CHARACTER_IDS[1] =') == 1, 'one seat for the boss race an
 for stop in ('return;', 'MainRaceTrack_RequestLoad(', 'AP_ContentGarageCupPrepare(', 'AP_BossGarageVenue(hubID - 1)'):
     assert seat < hub.index(stop), f'the drawn racer is seated before {stop!r}'
 assert 'GAME_TRACKER->bossID = bosses[GAME_TRACKER->levelID - GEM_STONE_VALLEY];' in garage
-require('game/232/AH_Garage.c', 'AP_BossRivalAdvert(advertBoss, rivalLine', 'AP_BossKitAdvert(advertBoss, kitLine',
+require('game/232/AH_Garage.c', 'AP_BossGarageTitle(', 'AP_BossKitAdvert(advertBoss, kitLine',
         'char advert[192];')
 
 assets = text('game/LOAD/LOAD_Assets.c')
@@ -255,7 +255,9 @@ assert 'BOTS_ADV_HIGH_TIER_LOSS_BASE = 0xe1,' in botsBody and 'BOTS_ADV_HIGH_TIE
 bossRow = botsBody[botsBody.index('if ((initialMode & ADVENTURE_BOSS) != 0)'):]
 bossRow = bossRow[:bossRow.index('else')]
 assert 'CTR_PSX_LOAD_WORD_VOLATILE(firstIndex, tracker->bossID);' in bossRow and 'offsetof(struct Data, BossDifficulty)' in bossRow
-require('ap/ap_tracker.c', 'AP_BossRivalAdvert(ap_tracker.hub - 1, rival')
+tracker = text('ap/ap_tracker.c')
+assert 'AP_BossRivalAdvert(ap_tracker.hub - 1, n->rival' in tracker
+assert 'AP_TrackerText(n->rival,' in extract(tracker, 'static void AP_TrackerDrawNode(int index)\n{')
 # A drawn racer's icon may be missing from the garage boss's pack: the one
 # icon draw without a NULL guard has one now.
 icon = text('game/UI/UI_Icon.c')

@@ -6,10 +6,18 @@
 // SDL_Process handle, never by name or PID lookup.
 #include "ap_solo.h"
 #include <platform/native_fs_link.hpp>
+#include "ap_save_room.h"
 #include "ap_solo_logic.hpp"
+#include "ap_solo_track_visibility.hpp"
 #include "ap_net.h"
+#include "../include/platform/native_custom_track_visibility.h"
+#include "../include/platform/native_sha256.h" // PS2: loose copies are checked by hash (every AP build)
 #ifdef CTR_CUSTOM_PACKAGES
 #include <platform/native_custom_package.h>
+#include <platform/native_custom_track_library.h>
+#include <platform/native_track_credit.h>
+#include <platform/native_track_sources.h>
+#include "ap_cortex_track.h"
 #include "ap_track_registry.h"
 #include "ap_content_registry.hpp"
 #endif
@@ -25,6 +33,7 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <map>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -49,6 +58,7 @@ extern "C" {
 const char *NativeAssets_GetBaseDir(void);
 const char *NativeAssets_GetAssetDir(void);
 void AP_LogLine(const char *msg);
+int Platform_SetClipboardText(const char *text);
 void AP_Net_Reconnect(const char *uri, const char *slot, const char *password);
 void AP_Net_Shutdown(void);
 void ap_net_set_check_journal(const char *path, const char *seed);
@@ -201,7 +211,7 @@ struct Child
 
 	bool running() const { return proc != nullptr && !exited; }
 
-	bool start(const std::vector<std::string> &args, const std::string &logPath)
+	bool start(const std::vector<std::string> &args, const std::string &logPath, bool filterTracks = false)
 	{
 		std::vector<const char *> argv;
 		argv.push_back(nullptr); // interpreter, set below
@@ -211,7 +221,19 @@ struct Child
 		for (const char *f : flags)
 			argv.push_back(f);
 		std::string script = ClientPath(kScript);
+		std::string hiddenHashes;
+		if (filterTracks)
+		{
+			for (const char *hash : kCustomTrackHiddenLevs)
+			{
+				if (!hiddenHashes.empty()) hiddenHashes += ',';
+				hiddenHashes += hash;
+			}
+			argv.push_back("-c");
+			argv.push_back(kSoloTrackVisibility);
+		}
 		argv.push_back(script.c_str());
+		if (filterTracks) argv.push_back(hiddenHashes.c_str());
 		for (const auto &a : args)
 			argv.push_back(a.c_str());
 		argv.push_back(nullptr);
@@ -354,7 +376,7 @@ struct Child
 // ---------------------------------------------------------------------------
 // Jobs
 
-enum JobKind { JOB_NONE, JOB_LIST, JOB_DESCRIBE, JOB_GENERATE, JOB_IMPORT_ROOM, JOB_IMPORT_YAML, JOB_TRACKS };
+enum JobKind { JOB_NONE, JOB_LIST, JOB_DESCRIBE, JOB_GENERATE, JOB_IMPORT_ROOM, JOB_IMPORT_YAML, JOB_TRACKS, JOB_SAVE_ROOM_YAML };
 
 struct Job
 {
@@ -379,7 +401,7 @@ struct Lists
 std::vector<APSoloOption> g_options;
 std::vector<APSoloTrackInfo> g_tracks; // the custom-track step (decision 32)
 std::map<std::string, int> g_trackStarts; // original YAML picks, before edits
-std::string g_optionOverridesFile;
+std::string g_optionOverridesFile, g_playersFile;
 
 // Sidecars that could not be deleted yet. On Windows a file still open (the
 // generator just killed on Cancel, which closes its handles a moment later)
@@ -388,9 +410,12 @@ std::vector<std::string> g_staleOverrideFiles;
 
 void ClearOptionOverrides()
 {
-	if (!g_optionOverridesFile.empty())
-		g_staleOverrideFiles.push_back(g_optionOverridesFile);
-	g_optionOverridesFile.clear();
+	for (auto *file : {&g_optionOverridesFile, &g_playersFile})
+	{
+		if (!file->empty())
+			g_staleOverrideFiles.push_back(*file);
+		file->clear();
+	}
 	std::vector<std::string> left;
 	for (const std::string &path : g_staleOverrideFiles)
 	{
@@ -402,27 +427,38 @@ void ClearOptionOverrides()
 	g_staleOverrideFiles = std::move(left);
 }
 
-bool AddOptionOverrides(const std::vector<std::string> &sets, std::vector<std::string> &args)
+bool WriteJobSidecar(const std::string &data, const char *prefix, std::string &ownedPath)
 {
-	const std::string data = nlohmann::json(sets).dump();
-	if (data.size() <= 4096)
-	{
-		for (const auto &set : sets) { args.push_back("--set"); args.push_back(set); }
-		return true;
-	}
 	if (SoloRootIsLink()) return false;
 	static unsigned serial = 0;
 	for (int tries = 0; tries < 16; ++tries)
 	{
-		const std::string path = SoloPath("options-" + std::to_string(AP_SOLO_GETPID()) + "-" + std::to_string(++serial) + ".json");
+		const std::string path = SoloPath(std::string(prefix) + "-" + std::to_string(AP_SOLO_GETPID()) + "-" + std::to_string(++serial) + ".json");
 		const int wrote = WriteNewFile(fs::u8path(path), data);
 		if (!wrote) continue; // never replace someone else's file
-		g_optionOverridesFile = path;
+		ownedPath = path;
 		if (wrote != 1) { ClearOptionOverrides(); return false; }
-		args.push_back("--set-file"); args.push_back(path);
 		return true;
 	}
 	return false;
+}
+
+bool AddJobFile(const std::string &data, const char *prefix, const char *option, std::string &ownedPath,
+                std::vector<std::string> &args)
+{
+	if (!WriteJobSidecar(data, prefix, ownedPath)) return false;
+	args.push_back(option);
+	args.push_back(ownedPath);
+	return true;
+}
+
+bool AddOptionOverrides(const std::vector<std::string> &sets, std::vector<std::string> &args)
+{
+	const std::string data = nlohmann::json(sets).dump();
+	if (data.size() > 4096)
+		return AddJobFile(data, "options", "--set-file", g_optionOverridesFile, args);
+	for (const auto &set : sets) { args.push_back("--set"); args.push_back(set); }
+	return true;
 }
 
 // The folder the client loads custom tracks from (assets/tracks/<key>/original).
@@ -440,6 +476,7 @@ struct Session
 	Child child;
 	int state = AP_SOLO_SESSION_NONE;
 	std::string roomId;
+	std::string player;
 	std::string seed;
 	std::string error;
 	int port = 0;
@@ -448,6 +485,8 @@ struct Session
 	int runningRetries = 0;
 	uint64_t retryAt = 0;      // a respawn waiting for an old server to exit
 	std::string pendingRoom;   // the next room, once this session has stopped
+	std::string pendingPlayer;
+	std::map<int, std::string> players;
 	bool reconnecting = false; // our own AP_Net_Reconnect call
 } g_session;
 
@@ -470,11 +509,171 @@ void JobFail(const std::string &kind, const std::string &message, const std::str
 }
 
 void AddNeedsLapsRows(std::vector<APSoloTrackInfo> &rows); // below, by its writer
+std::string NeedsLapsFileName(const APSoloTrackInfo &t);
+
+void ReadTrackCreditPins(APSoloTrackInfo &info, const nlohmann::json &descriptor)
+{
+	if (!descriptor.is_object() || AP_SoloJsonString(descriptor, "id") != AP_SoloRowBaseId(info.id)) return;
+	const auto files = descriptor.find("files");
+	if (files != descriptor.end() && files->is_array())
+		for (const auto &file : *files)
+		{
+			const auto role = AP_SoloJsonString(file, "role");
+			const auto hash = AP_SoloJsonString(file, "sha256");
+			if (role == "lev") CopyText(info.creditLev, sizeof info.creditLev, hash);
+			if (role == "vrm") CopyText(info.creditVrm, sizeof info.creditVrm, hash);
+		}
+#ifdef CTR_CUSTOM_PACKAGES
+	const auto locator = descriptor.find("locator");
+	if (locator != descriptor.end())
+	{
+		const auto name = AP_SoloJsonString(*locator, "patch_name");
+		const auto sha256 = AP_SoloJsonString(*locator, "patch_sha256");
+		const char *source = CustomTrackCredit_PatchSource(name.c_str(), sha256.c_str());
+		if (source) CopyText(info.creditSource, sizeof info.creditSource, source);
+	}
+#endif
+}
+
+bool HiddenTrackDescriptor(const nlohmann::json &descriptor)
+{
+	const auto files = descriptor.find("files");
+	if (files == descriptor.end() || !files->is_array()) return false;
+	for (const auto &pin : *files)
+		if (AP_SoloJsonString(pin, "role") == "lev")
+			return CustomTrack_IsHiddenLev(AP_SoloJsonString(pin, "sha256").c_str());
+	return false;
+}
+
+// PS2: the source a Play Solo title names when two builds share a track key
+// and version, as "Big Forest - Saphi": "Saphi", "<patch> patch" (the patch file players know, from
+// the track source table), "patch" or "local files". `origin` is the solo
+// runtime's {"kind": "saphi"|"patch"|"local", "patch_sha256"} or a
+// descriptor's locator; "" when it says nothing.
+std::string BuildSourceLabel(const nlohmann::json &origin)
+{
+	if (!origin.is_object())
+		return std::string();
+	const std::string kind = AP_SoloJsonString(origin, "kind");
+	if (kind == "saphi")
+		return "Saphi";
+	if (kind == "local")
+		return "local files";
+	if (kind != "patch" && kind != "xdelta")
+		return std::string();
+	std::string patch;
+#ifdef CTR_CUSTOM_PACKAGES
+	const std::string sha = AP_SoloJsonString(origin, "patch_sha256");
+	const char *file = sha.empty() ? nullptr : CustomTrackCredit_PatchSource(nullptr, sha.c_str());
+	if (file && std::strcmp(file, "an imported xdelta pack") != 0)
+		patch = file;
+#endif
+	const size_t dot = patch.rfind('.');
+	if (dot != std::string::npos && dot > 0)
+		patch.resize(dot);
+	return patch.empty() ? "patch" : patch + " patch";
+}
+
+// PS2: the source a waiting build's own package recorded (its metadata file
+// beside the files a room's lookup finds), or null when unknown. A Saphi
+// download without authored laps waits for laps too.
+nlohmann::json StoreOrigin(const nlohmann::json &d)
+{
+#ifdef CTR_CUSTOM_PACKAGES
+	std::string lev, vrm;
+	uint64_t levBytes = 0, vrmBytes = 0;
+	char levPath[4096], vrmPath[4096], uuid[37] = {};
+	if (!AP_SoloDescriptorPins(d, lev, levBytes, vrm, vrmBytes) ||
+	    !CustomPackage_FindPinnedFilesWithIdentity(AssetsDir().c_str(), AP_SoloJsonString(d, "revision").c_str(),
+	                                               AP_SoloJsonString(d, "uuid").c_str(), lev.c_str(), (unsigned long)levBytes,
+	                                               vrm.c_str(), (unsigned long)vrmBytes, levPath, sizeof levPath, vrmPath,
+	                                               sizeof vrmPath, uuid))
+		return nullptr;
+	std::error_code ec;
+	const fs::path package = fs::u8path(levPath).parent_path().parent_path();
+	if (fs::exists(package / "metadata/saphi-source.json", ec) || fs::exists(package / "metadata/seed-source.json", ec))
+		return {{"kind", "saphi"}};
+	if (fs::exists(package / "metadata/xdelta-source.json", ec))
+		return {{"kind", "patch"}};
+	return nullptr;
+#else
+	(void)d;
+	return nullptr;
+#endif
+}
+
+// PS2: rows that share a descriptor id are builds of one track key and version
+// with other files. Each title gets its source, so a player can tell them
+// apart; two builds from the same source also get their build tag.
+// `origins` holds the solo runtime's origin per row id; a waiting row is an
+// import, its descriptor's locator names the patch.
+void LabelBuilds(std::vector<APSoloTrackInfo> &rows, const std::map<std::string, nlohmann::json> &origins)
+{
+	std::map<std::string, std::vector<size_t>> groups;
+	for (size_t i = 0; i < rows.size(); i++)
+		groups[AP_SoloRowBaseId(rows[i].id)].push_back(i);
+	for (const auto &group : groups)
+	{
+		if (group.second.size() < 2)
+			continue;
+		std::vector<std::string> labels;
+		for (size_t i : group.second)
+		{
+			const auto found = origins.find(rows[i].id);
+			nlohmann::json origin = found != origins.end() ? found->second : nlohmann::json();
+			if (!origin.is_object() && rows[i].needsLaps && rows[i].file[0])
+			{
+				const auto d = nlohmann::json::parse(
+				    ReadSmallPlainFile(fs::u8path(SoloPath("needs-laps")) / fs::u8path(rows[i].file), kDescriptorMax), nullptr, false);
+				origin = d.is_object() && d.contains("locator") ? d["locator"] : StoreOrigin(d);
+			}
+			labels.push_back(BuildSourceLabel(origin));
+		}
+		for (size_t n = 0; n < group.second.size(); n++)
+		{
+			APSoloTrackInfo &row = rows[group.second[n]];
+			std::string label = labels[n];
+			if (std::count(labels.begin(), labels.end(), label) > 1 || label.empty())
+			{
+				// Two builds from one source: 8 hex digits of the LEV, or of
+				// the VRM when they share a LEV.
+				const std::string tag = row.build;
+				bool sameLev = false;
+				for (size_t m = 0; m < group.second.size(); m++)
+					sameLev = sameLev || (m != n && std::string(rows[group.second[m]].build).substr(0, 16) == tag.substr(0, 16));
+				label += std::string(label.empty() ? "" : " ") + (sameLev && tag.size() == 32 ? tag.substr(16, 8) : tag.substr(0, 8));
+			}
+			if (label.empty())
+				continue;
+			std::string title = row.title;
+			const std::string suffix = " - " + label; // the menu font has no parentheses
+			if (title.size() + suffix.size() >= sizeof row.title)
+			{
+				size_t cut = sizeof row.title - 1 - suffix.size(); // never inside a UTF-8 sequence
+				while (cut > 0 && ((unsigned char)title[cut] & 0xc0) == 0x80)
+					cut--;
+				title.resize(cut);
+			}
+			CopyText(row.title, sizeof row.title, title + suffix);
+		}
+	}
+}
+
+// The same row in two lists (PS2): the same descriptor id and build tag, since
+// a row id gains or loses "@<build>" when another build of its track appears
+// or goes, and a plain row id may name other files after a reinstall.
+bool SameTrackRow(const APSoloTrackInfo &a, const APSoloTrackInfo &b)
+{
+	if (a.build[0] && b.build[0])
+		return std::strcmp(a.build, b.build) == 0 && AP_SoloRowBaseId(a.id) == AP_SoloRowBaseId(b.id);
+	return std::strcmp(a.id, b.id) == 0; // an older runtime reports no build tag
+}
 
 // A new track list keeps the picks of the tracks still in it. The first list of a
 // start begins as the YAML has each track.
 void ParseTracks(const nlohmann::json &r)
 {
+	std::map<std::string, nlohmann::json> origins; // PS2: row id -> recorded source
 	std::vector<APSoloTrackInfo> next;
 	if (r.contains("tracks") && r["tracks"].is_array())
 		for (const auto &t : r["tracks"])
@@ -488,21 +687,71 @@ void ParseTracks(const nlohmann::json &r)
 			CopyText(info.title, sizeof info.title, AP_SoloJsonString(t, "display_name"));
 			CopyText(info.revision, sizeof info.revision, AP_SoloJsonString(t, "revision"));
 			CopyText(info.author, sizeof info.author, AP_SoloJsonString(t, "author"));
+			const std::string build = AP_SoloJsonString(t, "build");
+			if (build.size() == 32)
+				CopyText(info.build, sizeof info.build, build);
+			if (t.contains("origin"))
+				origins[info.id] = t["origin"];
+			if (AP_SoloJsonString(t, "source") == "file")
+			{
+				// PS2: the build's file is the plain name when that holds its
+				// pins, else its build name.
+				const std::string plain = NeedsLapsFileName(info);
+				const auto read = [](const std::string &name) {
+					return name.empty() ? nlohmann::json() : nlohmann::json::parse(
+					    ReadSmallPlainFile(fs::u8path(SoloPath("tracks")) / fs::u8path(name), kDescriptorMax), nullptr, false);
+				};
+				nlohmann::json d = read(plain);
+				std::string name = plain;
+				if (info.build[0] && (!d.is_object() || AP_SoloBuildTag(d.value("files", nlohmann::json())) != info.build))
+				{
+					const std::string revision = AP_SoloJsonString(t, "revision");
+					name = AP_SoloBuildDescriptorFileName(AP_SoloJsonString(t, "content_id"), revision, info.build);
+					d = read(name);
+				}
+				if (d.is_object())
+				{
+					CopyText(info.file, sizeof info.file, name);
+					ReadTrackCreditPins(info, d);
+				}
+			}
 			CopyText(info.modes, sizeof info.modes, AP_SoloTrackModes(t.value("modes", nlohmann::json())));
+			CopyText(info.modeReason, sizeof info.modeReason, AP_SoloJsonString(t, "mode_reason"));
 			info.timeTrial = t.value("time_trial", false) ? 1 : 0;
 			info.pick = AP_SoloTrackStart(t);
 			g_trackStarts[info.id] = info.pick;
 			for (const auto &old : g_tracks)
-				if (std::strcmp(old.id, info.id) == 0)
+				if (SameTrackRow(old, info))
 					info.pick = old.pick;
 			next.push_back(info);
 		}
 	AddNeedsLapsRows(next);
+	LabelBuilds(next, origins);
 	for (APSoloTrackInfo &info : next)
 		for (const auto &old : g_tracks)
-			if (info.needsLaps && std::strcmp(old.id, info.id) == 0 && old.needsLaps)
+			if (info.needsLaps && old.needsLaps && SameTrackRow(old, info))
 				info.laps = old.laps;
 	g_tracks = next;
+}
+
+static int ReadRoomPlayers(const nlohmann::json &slots, APSoloPlayer *players)
+{
+	if (!slots.is_array() || slots.empty() || slots.size() > AP_SOLO_MAX_PLAYERS) return 0;
+	int count = 0;
+	for (const auto &slot : slots)
+	{
+		auto &player = players[count];
+		if (!slot.is_object() || !CopyText(player.name, sizeof player.name, AP_SoloJsonString(slot, "name")) || !player.name[0]) return 0;
+		player.id = AP_SoloJsonInt(slot, "slot_id", 0);
+		if (player.id <= 0) return 0;
+		for (int i = 0; i < count; i++)
+			if (player.id == players[i].id || !std::strcmp(player.name, players[i].name)) return 0;
+		player.checksTotal = AP_SoloJsonInt(slot, "locations_total", 0);
+		player.checksDone = AP_SoloJsonInt(slot, "checks_done", -1);
+		player.goal = slot.contains("goal") && slot["goal"] == true;
+		count++;
+	}
+	return count;
 }
 
 void ParseList(const nlohmann::json &r)
@@ -530,6 +779,12 @@ void ParseList(const nlohmann::json &r)
 			info.checksDone = room.contains("checks_done") && room["checks_done"].is_number_integer()
 			                      ? room["checks_done"].get<int>() : -1;
 			info.checksTotal = AP_SoloJsonInt(room, "locations_total", 0);
+			info.done = room.contains("done") && room["done"] == true;
+			if (room.contains("slots"))
+			{
+				info.playerCount = ReadRoomPlayers(room["slots"], info.players);
+				if (!info.playerCount) continue;
+			}
 			const std::string rv = AP_SoloJsonString(room, "room_world_version");
 			const std::string wv = AP_SoloJsonString(room, "world_version");
 			CopyText(info.worldVersion, sizeof info.worldVersion, rv.empty() ? wv : rv);
@@ -555,6 +810,8 @@ void ParseList(const nlohmann::json &r)
 			if (!CopyText(s.path, sizeof s.path, AP_SoloJsonString(e, "path")))
 				CopyText(s.error, sizeof s.error, "The path of this file is too long.");
 			CopyText(s.presetId, sizeof s.presetId, AP_SoloJsonString(e, "id"));
+			if (preset)
+				CopyText(s.summary, sizeof s.summary, AP_SoloJsonString(e, "summary"));
 			CopyText(s.name, sizeof s.name, AP_SoloJsonString(e, "name"));
 			g_lists.starts.push_back(s);
 		}
@@ -569,7 +826,7 @@ void ParseList(const nlohmann::json &r)
 bool TrackPublicationBusy();
 bool StorePublicationBusy();
 bool TickTrackPublication();
-bool StartTrackPublication(const std::vector<std::string> &args);
+bool StartTrackPublication(const std::vector<std::string> &args, JobKind kind = JOB_TRACKS);
 void CancelTrackPublication();
 void FinishTrackPublication();
 
@@ -593,7 +850,8 @@ bool JobStart(JobKind kind, const std::vector<std::string> &args, uint64_t limit
 	g_job.resultRoom.clear();
 	g_job.result = nlohmann::json();
 	g_job.limitMs = limitMs;
-	if (!g_job.child.start(args, SoloPath("runtime.log")))
+	const bool filterTracks = kind == JOB_TRACKS || kind == JOB_GENERATE || kind == JOB_SAVE_ROOM_YAML;
+	if (!g_job.child.start(args, SoloPath("runtime.log"), filterTracks))
 	{
 		JobFail("start", "", "");
 		return true; // started and failed: the menu shows the error
@@ -676,6 +934,8 @@ bool SessionSpawn()
 {
 	std::vector<std::string> args = {"serve", "--room", g_session.roomId, "--game-pid",
 	                                 std::to_string(AP_SOLO_GETPID())};
+	if (!g_session.player.empty())
+		args.insert(args.end(), {"--player", g_session.player});
 	if (!g_sessionPassword.empty())
 	{
 		args.push_back("--password");
@@ -712,9 +972,9 @@ void TickSession()
 		APSoloEvent ev = AP_SoloParseLine(line);
 		if (ev.kind == AP_SOLO_EV_READY && s.state == AP_SOLO_SESSION_STARTING)
 		{
-			if (ev.roomId != s.roomId)
+			if (ev.roomId != s.roomId || (!s.player.empty() && ev.slot != s.player))
 			{
-				SessionFail("The solo runtime opened a different room.");
+				SessionFail("The solo runtime opened a different room or player.");
 				return;
 			}
 			if (!AP_SoloPortAllowed(ev.port))
@@ -726,7 +986,54 @@ void TickSession()
 			s.port = ev.port;
 			char uri[64];
 			std::snprintf(uri, sizeof uri, "ws://127.0.0.1:%d", ev.port);
-			const std::string journal = SoloPath("rooms/" + s.roomId + "/checks.journal");
+			const int players = AP_SoloJsonInt(ev.body, "player_count", 1);
+			const int slot = AP_SoloJsonInt(ev.body, "slot_id", 1);
+			if (players > 1)
+			{
+				APSoloPlayer roster[AP_SOLO_MAX_PLAYERS]{};
+				const auto entries = ev.body.find("slots");
+				if (entries == ev.body.end() || ReadRoomPlayers(*entries, roster) != players)
+				{
+					SessionFail("The solo runtime returned an incomplete player list.");
+					return;
+				}
+				for (int i = 0; i < players; i++) s.players.emplace(roster[i].id, roster[i].name);
+				auto found = s.players.find(slot);
+				if (found == s.players.end() || found->second != ev.slot)
+				{
+					SessionFail("The solo runtime returned a different player number.");
+					return;
+				}
+			}
+			if (players < 1 || players > 4 || slot < 1 || (players > 1 && !ev.body.contains("slot_id")))
+			{
+				SessionFail("The solo runtime returned invalid player information.");
+				return;
+			}
+			const std::string file = "checks-" + std::to_string(slot) + ".journal";
+			const std::string journal = SoloPath("rooms/" + s.roomId + "/" + file);
+			if (players == 1)
+			{
+				// Only a single-player room can identify the legacy journal owner.
+				// The helper holds this room's session lock before reporting ready.
+				const auto legacy = SoloPath("rooms/" + s.roomId + "/checks.journal");
+				std::error_code ec;
+				if (std::filesystem::exists(legacy, ec) && !ec)
+				{
+					if (std::filesystem::exists(journal, ec))
+					{
+						SessionFail("Both old and new check journals exist. Keep both for recovery.");
+						return;
+					}
+					if (!ec)
+						std::filesystem::rename(legacy, journal, ec);
+				}
+				if (ec)
+				{
+					SessionFail("Could not migrate the saved checks for this player.");
+					return;
+				}
+			}
 			// The journal's seed is also the seed ap_net expects in RoomInfo
 			// before it sends the slot and password.
 			ap_net_set_check_journal(journal.c_str(), s.seed.c_str());
@@ -826,8 +1133,24 @@ extern "C" int AP_Solo_RuntimePresent(void)
 	return FileExists(Interpreter()) && FileExists(ClientPath(kScript)) ? 1 : 0;
 }
 
+// The first missing file as a sentence for the menu, or NULL when all are there.
+// Only listing works without ctr.apworld, so this gates opening Play Solo.
+extern "C" const char *AP_Solo_RuntimeProblem(void)
+{
+	static std::string text, logged;
+	std::error_code ec;
+	const bool folder = fs::is_directory(fs::u8path(ClientPath("solo-runtime")), ec);
+	text = AP_SoloRuntimeProblemText(folder, FileExists(Interpreter()), FileExists(ClientPath(kScript)),
+	                                 FileExists(ClientPath("ctr.apworld")));
+	if (!text.empty() && text != logged)
+		Log("runtime check: " + text + " (looked in " + BaseDir() + ")");
+	logged = text;
+	return text.empty() ? nullptr : text.c_str();
+}
+
 extern "C" int AP_Solo_ListStart(void)
 {
+	if (g_job.state == AP_SOLO_JOB_RUNNING && g_job.kind == JOB_LIST) return 1;
 	return JobStart(JOB_LIST, {"list"}, kQuickLimitMs) ? 1 : 0;
 }
 
@@ -867,24 +1190,15 @@ extern "C" int AP_Solo_TracksStart(const char *yamlPath)
 	return StartTrackPublication(args) ? 1 : 0;
 }
 
-extern "C" int AP_Solo_GenerateStart(const char *yamlPath, const char *slotName, const char *presetId, int useOptions)
+extern "C" const char *AP_Solo_JobResultYaml(void)
 {
-	if (!yamlPath || !*yamlPath || g_job.state == AP_SOLO_JOB_RUNNING || TrackPublicationBusy() ||
-	    StorePublicationBusy())
-		return 0;
-	std::vector<std::string> args = {"generate", "--yaml", yamlPath, "--assets", AssetsDir()};
-	if (slotName && *slotName)
-	{
-		args.push_back("--name");
-		args.push_back(slotName);
-	}
-	if (presetId && *presetId)
-	{
-		args.push_back("--preset");
-		args.push_back(presetId);
-		// A YAML this client builds from a preset says which versions made it.
-		args.push_back("--stamp-requires");
-	}
+	static std::string path;
+	path = AP_SoloJsonString(g_job.result, "yaml_path");
+	return path.c_str();
+}
+
+static int StartSetupJob(JobKind kind, std::vector<std::string> args, int useOptions, bool shareTracks)
+{
 	if (useOptions)
 	{
 		if (!AddOptionOverrides(AP_SoloSetArgs(g_options), args))
@@ -904,16 +1218,98 @@ extern "C" int AP_Solo_GenerateStart(const char *yamlPath, const char *slotName,
 			picks.emplace_back(t.id, t.pick);
 			tracksChanged = tracksChanged || t.pick != g_trackStarts[t.id];
 		}
-	if (tracksChanged)
+	// Export includes known Relic pins even when the imported picks are unchanged.
+	if (tracksChanged || shareTracks || kind == JOB_SAVE_ROOM_YAML)
 		for (const std::string &arg : AP_SoloTrackArgs(picks))
-			args.push_back(arg);
-	const bool started = JobStart(JOB_GENERATE, args, kGenerateLimitMs);
+			if (tracksChanged || shareTracks || arg != "--tracks-page")
+				args.push_back(arg);
+	const bool started = JobStart(kind, args, kind == JOB_GENERATE ? kGenerateLimitMs : kQuickLimitMs);
 	if (!started) ClearOptionOverrides();
 	return started ? 1 : 0;
 }
 
-extern "C" int AP_Solo_JobState(void) { return g_job.state; }
+static int StartSoloSetupJob(JobKind kind, const char *command, const char *yamlPath, const char *slotName,
+                             const char *presetId, int useOptions)
+{
+	if (!yamlPath || !*yamlPath || g_job.state == AP_SOLO_JOB_RUNNING || TrackPublicationBusy() ||
+	    StorePublicationBusy())
+		return 0;
+	std::vector<std::string> args = {command, "--yaml", yamlPath, "--assets", AssetsDir()};
+	if (slotName && *slotName)
+	{
+		if (kind == JOB_SAVE_ROOM_YAML)
+			args.push_back(std::string("--name=") + slotName);
+		else
+		{
+			args.push_back("--name");
+			args.push_back(slotName);
+		}
+	}
+	if (presetId && *presetId)
+	{
+		args.push_back("--preset");
+		args.push_back(presetId);
+		// A YAML this client builds from a preset says which versions made it.
+		args.push_back("--stamp-requires");
+	}
+	return StartSetupJob(kind, std::move(args), useOptions, false);
+}
+
+extern "C" int AP_Solo_GenerateStart(const char *yamlPath, const char *slotName, const char *presetId, int useOptions)
+{
+	return StartSoloSetupJob(JOB_GENERATE, "generate", yamlPath, slotName, presetId, useOptions);
+}
+
+extern "C" int AP_Solo_SaveRoomYamlStart(const char *yamlPath, const char *slotName, const char *presetId, int useOptions)
+{
+	return StartSoloSetupJob(JOB_SAVE_ROOM_YAML, "export-room-yaml", yamlPath, slotName, presetId, useOptions);
+}
+
+extern "C" int AP_Solo_ExportReadyYamlStart(void)
+{
+#ifdef CTR_CUSTOM_PACKAGES
+	const auto targets = nlohmann::json(AP_CORTEX_RELIC_TARGETS.time);
+	return StartTrackPublication({"export-ready-yaml", targets.dump(), "--assets", AssetsDir()},
+	                             JOB_SAVE_ROOM_YAML) ? 1 : 0;
+#else
+	return 0;
+#endif
+}
+
+extern "C" void AP_Solo_ExportReadyYamlResult(char *out, size_t size)
+{
+	std::snprintf(out, size, "Exported %d tracks, %d omitted. Saved to: %s",
+	              g_job.result.value("exported", 0), g_job.result.value("omitted", 0), AP_Solo_JobResultYaml());
+}
+
+extern "C" int AP_Solo_PlayersStart(int saveYaml, const char *const *yamls, const char *const *names, int count, int useOptions)
+{
+	if (g_job.state == AP_SOLO_JOB_RUNNING || TrackPublicationBusy() || StorePublicationBusy()) return 0;
+	if (!yamls || !names || count < 2 || count > AP_SOLO_MAX_PLAYERS) return 0;
+	auto players = nlohmann::json::array();
+	std::set<std::string> used;
+	for (int i = 0; i < count; ++i)
+	{
+		if (!names[i] || !*names[i] || !yamls[i] || !*yamls[i] || !used.insert(names[i]).second)
+		{
+			JobFail("player", "Enter a different name and choose a YAML for every player.", "");
+			return 1;
+		}
+		std::error_code ec;
+		const auto path = fs::absolute(fs::u8path(yamls[i]), ec);
+		if (ec) { JobFail("yaml", "Could not open the selected YAML.", ""); return 1; }
+		players.push_back({{"name", names[i]}, {"yaml", path.u8string()}});
+	}
+	std::vector<std::string> args = {saveYaml ? "export-room-yaml" : "generate", "--assets", AssetsDir()};
+	if (!AddJobFile(players.dump(), "players", "--players-file", g_playersFile, args))
+	{
+		JobFail("player", "Could not save the player settings. Check free space and folder permissions.", "");
+		return 1;
+	}
+	return StartSetupJob(saveYaml ? JOB_SAVE_ROOM_YAML : JOB_GENERATE, std::move(args), useOptions, true);
+}
 extern "C" const char *AP_Solo_JobPhase(void) { return g_job.phase.c_str(); }
+extern "C" int AP_Solo_JobState(void) { return g_job.state; }
 extern "C" const char *AP_Solo_JobErrorText(void) { return g_job.errorText.c_str(); }
 extern "C" const char *AP_Solo_JobErrorOption(void) { return g_job.errorOption.c_str(); }
 extern "C" const char *AP_Solo_JobResultRoom(void) { return g_job.resultRoom.c_str(); }
@@ -954,6 +1350,24 @@ extern "C" int AP_Solo_TrackGet(int index, struct APSoloTrackInfo *out)
 	return 1;
 }
 
+// One seed lists one copy of a track: the same track key, or (PS2) two keys
+// the registry names as one track, which the solo runtime refuses together.
+static bool SameTrackForPicks(const std::string &a, const std::string &b)
+{
+	if (AP_SoloTrackSameContent(a, b))
+		return true;
+#ifdef CTR_CUSTOM_PACKAGES
+	const auto key = [](const std::string &id) {
+		const size_t slash = id.find('/', 8);
+		return id.compare(0, 8, "package/") == 0 && slash != std::string::npos ? id.substr(8, slash - 8) : std::string();
+	};
+	const std::string ka = key(a), kb = key(b);
+	return !ka.empty() && !kb.empty() && ap_track_registry_canonical_key(ka) == ap_track_registry_canonical_key(kb);
+#else
+	return false;
+#endif
+}
+
 extern "C" void AP_Solo_TrackCycle(int index)
 {
 	if (index >= 0 && index < (int)g_tracks.size() && !g_tracks[index].needsLaps)
@@ -961,7 +1375,7 @@ extern "C" void AP_Solo_TrackCycle(int index)
 		g_tracks[index].pick = g_tracks[index].modes[0] ? AP_SoloTrackNextPick(g_tracks[index].pick) : AP_SOLO_TRACK_OFF;
 		if (g_tracks[index].pick != AP_SOLO_TRACK_OFF)
 			for (int other = 0; other < (int)g_tracks.size(); ++other)
-				if (other != index && AP_SoloTrackSameContent(g_tracks[index].id, g_tracks[other].id))
+				if (other != index && SameTrackForPicks(g_tracks[index].id, g_tracks[other].id))
 					g_tracks[other].pick = AP_SOLO_TRACK_OFF;
 	}
 }
@@ -1084,11 +1498,23 @@ void DropNeedsLaps(const std::string &name)
 		fs::remove(target, ec);
 }
 
+// PS2: DropNeedsLaps only while the waiting entry has these file pins: under
+// a plain name another build may wait for its laps.
+void DropNeedsLapsOf(const std::string &name, const nlohmann::json &files)
+{
+	const auto pending = nlohmann::json::parse(
+	    ReadSmallPlainFile(fs::u8path(SoloPath("needs-laps")) / fs::u8path(name), kDescriptorMax), nullptr, false);
+	if (!pending.is_object() || pending.value("files", nlohmann::json()) == files)
+		DropNeedsLaps(name);
+}
+
 // solo/needs-laps/<track key>__<revision>.json of a listed row
 // (id package/<track key>/<revision>), or "".
 std::string NeedsLapsFileName(const APSoloTrackInfo &t)
 {
-	const std::string id = t.id;
+	if (t.file[0])
+		return t.file; // PS2: a build beside another one has its own name
+	const std::string id = AP_SoloRowBaseId(t.id);
 	const size_t slash = id.find('/', 8);
 	if (id.compare(0, 8, "package/") != 0 || slash == std::string::npos)
 		return std::string();
@@ -1145,8 +1571,17 @@ void AddNeedsLapsRows(std::vector<APSoloTrackInfo> &rows)
 	{
 		const nlohmann::json d = nlohmann::json::parse(ReadSmallPlainFile(dir / fs::u8path(name), kDescriptorMax),
 		                                               nullptr, false);
-		if (!AP_SoloNeedsLapsDescriptor(d, name))
+		if (!AP_SoloNeedsLapsDescriptor(d, name) || HiddenTrackDescriptor(d))
 			continue;
+		// MR2 round 4, finding 3: a Relic-only file an older client left
+		// waiting for laps (a legacy loose install with no store for the
+		// publication to retire it) is never offered as a track.
+		{
+			nlohmann::json probe = d;
+			std::string note;
+			if (AP_SoloApplyModePair(probe, AP_SoloKnownModePairs(), note) == AP_SOLO_PAIR_RELIC_ONLY)
+				continue;
+		}
 		APSoloTrackInfo info;
 		std::memset(&info, 0, sizeof info);
 		if (!CopyText(info.id, sizeof info.id, AP_SoloJsonString(d, "id")) ||
@@ -1154,10 +1589,23 @@ void AddNeedsLapsRows(std::vector<APSoloTrackInfo> &rows)
 			continue;
 		CopyText(info.title, sizeof info.title, AP_SoloJsonString(d, "display_name"));
 		CopyText(info.author, sizeof info.author, AP_SoloJsonString(d, "author"));
-		bool listed = false;
+		CopyText(info.build, sizeof info.build, AP_SoloBuildTag(d.value("files", nlohmann::json())));
+		CopyText(info.file, sizeof info.file, name);
+		ReadTrackCreditPins(info, d);
+		// PS2: listed already when a row has this id and these files. A row
+		// with this id and other files is another build: this one gets its own
+		// row id. A row without a build tag (an older runtime) counts as this one.
+		bool listed = false, other = false;
 		for (const APSoloTrackInfo &row : rows)
-			listed = listed || std::strcmp(row.id, info.id) == 0;
+			if (AP_SoloRowBaseId(row.id) == info.id)
+			{
+				const bool same = !row.build[0] || !info.build[0] || std::strcmp(row.build, info.build) == 0;
+				listed = listed || same;
+				other = other || !same;
+			}
 		if (listed)
+			continue;
+		if (other && !CopyText(info.id, sizeof info.id, AP_SoloBuildRowId(info.id, info.build)))
 			continue;
 		const auto files = d.find("files");
 		bool installed = files != d.end() && files->is_array() && files->size() == 2;
@@ -1223,21 +1671,132 @@ struct DescriptorScope
 	bool fresh = false;
 };
 
-bool MayReplace(const nlohmann::json &kept, const std::string &key, const std::string &revision,
-                const DescriptorScope &scope)
+// MR2c: `kept` is the Relic pair and `fresh` the race pair of one known mode
+// pair, by exact pins. An older client listed a split track's Relic build as
+// a track of its own; when it shares the race build's key and version
+// (Sunken Sprint, Cubic Circuit) the old row holds the race row's file name.
+// A Relic pair is never a track's main pair, so the race row replaces it,
+// wherever its files are installed (a legacy loose copy has no store entry
+// for the kind 3 cleanup to find).
+bool RelicRowOfRacePair(const nlohmann::json &kept, const nlohmann::json &fresh)
 {
+	std::string keptLev, keptVrm, freshLev, freshVrm;
+	uint64_t keptLevBytes = 0, keptVrmBytes = 0, freshLevBytes = 0, freshVrmBytes = 0;
+	if (!AP_SoloDescriptorPins(kept, keptLev, keptLevBytes, keptVrm, keptVrmBytes) ||
+	    !AP_SoloDescriptorPins(fresh, freshLev, freshLevBytes, freshVrm, freshVrmBytes))
+		return false;
+	for (const APSoloModePair &p : AP_SoloKnownModePairs())
+		if (AP_SoloModePairValid(p) && p.relicLev == keptLev && p.relicLevBytes == keptLevBytes && p.relicVrm == keptVrm &&
+		    p.relicVrmBytes == keptVrmBytes && p.raceLev == freshLev && p.raceLevBytes == freshLevBytes &&
+		    p.raceVrm == freshVrm && p.raceVrmBytes == freshVrmBytes)
+			return true;
+	return false;
+}
+
+// PS2: a file in assets/tracks/<folder>/original with the pin's suffix, size
+// and SHA-256. PinnedFilePresent checks the size only (it runs for every
+// listed row); this one decides whether another build's entry may be taken
+// over.
+bool LooseFileWithPin(const std::string &folderName, const nlohmann::json &pin)
+{
+	const std::string role = AP_SoloJsonString(pin, "role"), sha = AP_SoloJsonString(pin, "sha256");
+	const auto bytes = pin.is_object() ? pin.find("bytes") : pin.end();
+	if ((role != "lev" && role != "vrm") || sha.size() != 64 || bytes == pin.end() || !bytes->is_number_unsigned())
+		return false;
+	const std::uintmax_t size = bytes->get<std::uintmax_t>();
+	std::error_code ec;
+	const fs::path folder = fs::u8path(AssetsDir()) / "tracks" / fs::u8path(folderName) / "original";
+	for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
+	{
+		std::string name = it->path().filename().u8string();
+		for (char &c : name)
+			c = (char)std::tolower((unsigned char)c);
+		std::error_code fe;
+		if (name.size() <= 4 || name.compare(name.size() - 4, 4, "." + role) != 0 ||
+		    !fs::is_regular_file(it->symlink_status(fe)) || fs::file_size(it->path(), fe) != size || fe)
+			continue;
+		std::ifstream in(it->path(), std::ios::binary);
+		NativeSha256Ctx ctx;
+		NativeSha256_Init(&ctx);
+		char buffer[65536];
+		while (in.read(buffer, sizeof buffer) || in.gcount() > 0)
+			NativeSha256_Update(&ctx, buffer, (size_t)in.gcount());
+		unsigned char digest[NATIVE_SHA256_DIGEST_BYTES];
+		char hex[NATIVE_SHA256_HEX_BYTES];
+		NativeSha256_Final(&ctx, digest);
+		NativeSha256_ToHex(digest, hex);
+		if (NativeSha256_HexEquals(sha.c_str(), hex))
+			return true;
+	}
+	return false;
+}
+
+// PS2: every pin of `files` as a loose file, with its hash, in the track's
+// own folder or its versioned folder (assets/tracks/<key>-<revision>), the
+// folders a room's lookup and the solo runtime accept.
+bool LooseCopyInstalled(const nlohmann::json &files, const std::string &key, const std::string &revision)
+{
+	if (!files.is_array() || files.empty())
+		return false;
+	for (const std::string &folder : {key, key + "-" + revision})
+	{
+		bool all = true;
+		for (const auto &pin : files)
+			all = all && LooseFileWithPin(folder, pin);
+		if (all)
+			return true;
+	}
+	return false;
+}
+
+// PS2: true while the files a kept descriptor pins are still installed: a
+// verified package in the shared store with those pins under its version, or
+// loose files in assets/tracks/<key>/original with those hashes. A fresh
+// install asks this before it takes a name over: another installed build
+// keeps its entry, and the new build gets its own file. It runs only when a
+// name holds another build's pins.
+bool KeptCopyInstalled(const nlohmann::json &kept, const std::string &key, const std::string &revision)
+{
+	const nlohmann::json files = kept.value("files", nlohmann::json());
+#ifdef CTR_CUSTOM_PACKAGES
+	std::string lev, vrm;
+	uint64_t levBytes = 0, vrmBytes = 0;
+	if (AP_SoloDescriptorPins(kept, lev, levBytes, vrm, vrmBytes))
+	{
+		char levPath[4096], vrmPath[4096];
+		if (CustomPackage_FindPinnedFiles(AssetsDir().c_str(), revision.c_str(), nullptr, lev.c_str(),
+		                                  (unsigned long)levBytes, vrm.c_str(), (unsigned long)vrmBytes, levPath,
+		                                  sizeof levPath, vrmPath, sizeof vrmPath))
+			return true;
+	}
+#else
+	(void)revision;
+#endif
+	return LooseCopyInstalled(files, key, revision);
+}
+
+bool MayReplace(const nlohmann::json &kept, const nlohmann::json &fresh, const std::string &key,
+                const std::string &revision, const DescriptorScope &scope)
+{
+	if (RelicRowOfRacePair(kept, fresh))
+		return true;
+	if ((scope.fresh || scope.live) && HiddenTrackDescriptor(kept))
+		return true; // Only the discovery entry changes. The pinned package remains installed.
+	if (scope.fresh)
+	{
+		// The same package cut again (one package uuid, other files) is the
+		// newest install of that package, as the full scan folds it (A3-29).
+		const std::string uuid = AP_SoloJsonString(kept, "uuid");
+		if (!uuid.empty() && uuid == AP_SoloJsonString(fresh, "uuid"))
+			return true;
+		return !KeptCopyInstalled(kept, key, revision); // PS2: an installed build keeps its entry
+	}
 	if (!scope.live)
 		return false;
-	if (scope.fresh)
-		return true;
 	const nlohmann::json files = kept.value("files", nlohmann::json());
 	if (scope.live->count(PinSignature(revision, files)))
 		return false;
-	bool loose = files.is_array() && !files.empty();
-	if (loose)
-		for (const auto &pin : files)
-			loose = loose && PinnedFilePresent(key, pin);
-	return !loose;
+	return !LooseCopyInstalled(files, key, revision); // PS2: by hash, in either folder
 }
 
 // Removes our own plain descriptor file, clearing a read-only bit once.
@@ -1256,64 +1815,192 @@ bool RemoveDescriptorFile(const fs::path &target, std::string &detail)
 }
 
 // Removes the solo/tracks and solo/needs-laps files of a track key that an
-// older import of the same package (same uuid) used, once a newer install of
-// that package lists the track under `keeperKey`. A file of a different
-// package that happens to use the key is left alone. Laps the player picked
-// for the old key move to the new one when it still waits for its laps and
-// pins the same files.
+// verified old package used, once the active copy lists the track under
+// `keeperKey`. A descriptor owned by an unrelated package is left alone.
+// Laps move to the active descriptor when it still needs them and its file
+// pins match.
+nlohmann::json WithModePair(nlohmann::json d, const nlohmann::json &kept);
+
 bool RetireDescriptor(const std::string &key, const std::string &revision, const std::string &uuid,
                       const std::string &keeperKey, std::string &why, bool strict = false,
                       const std::string &keeperRevision = std::string())
 {
 	bool removedAll = true;
-	const std::string name = AP_SoloDescriptorFileName(key, revision);
-	const std::string keeperName = AP_SoloDescriptorFileName(keeperKey, keeperRevision.empty() ? revision : keeperRevision);
+	const std::string plain = AP_SoloDescriptorFileName(key, revision);
+	const std::string keeperRev = keeperRevision.empty() ? revision : keeperRevision;
+	const std::string keeperPlain = AP_SoloDescriptorFileName(keeperKey, keeperRev);
 	std::error_code ec;
-	if (name.empty() || keeperName.empty() || uuid.empty() || SoloRootIsLink())
+	if (plain.empty() || keeperPlain.empty() || uuid.empty() || SoloRootIsLink())
 		return true;
 	for (const char *folder : {"tracks", "needs-laps"})
 	{
 		const fs::path dir = fs::u8path(SoloPath(folder));
 		if (NativeFs_IsLink(dir))
 			continue;
-		const fs::path target = dir / fs::u8path(name);
-		const auto d = nlohmann::json::parse(ReadSmallPlainFile(target, kDescriptorMax), nullptr, false);
-		std::string detail;
-		if (!d.is_object() || AP_SoloJsonString(d, "uuid") != uuid)
-			continue;
-		if (std::strcmp(folder, "tracks") == 0 && d.contains("laps"))
+		// PS2: the old copy's entry is under the plain name or, beside another
+		// build of that key and version, under its own build name.
+		std::vector<std::string> names = {plain};
+		const std::string stem = plain.substr(0, plain.size() - 5) + "@";
+		for (fs::directory_iterator it(dir, ec), end; !ec && it != end && names.size() < 16; it.increment(ec))
 		{
-			const auto pending = nlohmann::json::parse(
-			    ReadSmallPlainFile(fs::u8path(SoloPath("needs-laps")) / fs::u8path(keeperName), kDescriptorMax), nullptr, false);
-			const auto merged = AP_SoloMergeNeedsLaps(d, pending);
-			if (!merged.is_null())
-			{
-				// The old file holds the player's laps until they are safe in the new one.
-				if (!KeepDescriptorFile("tracks", keeperName, merged.dump()))
-				{
-					why = "its laps could not be moved to solo/tracks/" + keeperName;
-					Log("kept solo/tracks/" + name + ": " + why);
-					return false;
-				}
-				DropNeedsLaps(keeperName);
-			}
+			const std::string file = it->path().filename().u8string();
+			if (file.size() == stem.size() + 37 && file.compare(0, stem.size(), stem) == 0)
+				names.push_back(file);
 		}
-		if (RemoveDescriptorFile(target, detail))
-			Log(std::string("retired solo/") + folder + "/" + name + ": a newer install of the same package lists the track under another key");
-		else
+		for (const std::string &name : names)
 		{
-			Log(std::string("could not retire solo/") + folder + "/" + name + ": " + detail);
-			removedAll = false;
-			why = "could not remove solo/" + std::string(folder) + "/" + name;
+			const fs::path target = dir / fs::u8path(name);
+			const auto d = nlohmann::json::parse(ReadSmallPlainFile(target, kDescriptorMax), nullptr, false);
+			std::string detail;
+			if (!d.is_object() || AP_SoloJsonString(d, "uuid") != uuid)
+				continue;
+			if (std::strcmp(folder, "tracks") == 0 && d.contains("laps"))
+			{
+				// The keeper has the same files. It waits under its plain name
+				// or its build name (PS2), and its complete entry never goes
+				// over another build's entry.
+				const nlohmann::json files = d.value("files", nlohmann::json());
+				const std::string keeperBuild = AP_SoloBuildDescriptorFileName(keeperKey, keeperRev, AP_SoloBuildTag(files));
+				const auto at = [&](const char *where, const std::string &file) {
+					return file.empty() ? nlohmann::json() : nlohmann::json::parse(
+					    ReadSmallPlainFile(fs::u8path(SoloPath(where)) / fs::u8path(file), kDescriptorMax), nullptr, false);
+				};
+				const auto pinsAt = [&](const char *where, const std::string &file) {
+					const auto j = at(where, file);
+					return j.is_object() ? j.value("files", nlohmann::json()) : nlohmann::json();
+				};
+				const std::string pendingName = pinsAt("needs-laps", keeperPlain) == files ? keeperPlain :
+				                                pinsAt("needs-laps", keeperBuild) == files ? keeperBuild : std::string();
+				const nlohmann::json plainKept = pinsAt("tracks", keeperPlain);
+				const std::string keeperName =
+				    pendingName != keeperBuild && (plainKept.is_null() || plainKept == files) ? keeperPlain : keeperBuild;
+				if (!pendingName.empty() && keeperName.empty())
+					continue; // no file this build may use: the old entry keeps the laps
+				auto merged = pendingName.empty() || keeperName.empty() ? nlohmann::json()
+				                                                        : AP_SoloMergeNeedsLaps(d, at("needs-laps", pendingName));
+				if (!merged.is_null())
+					merged = WithModePair(merged, d); // MR2: the moved row keeps its Relic pair
+				if (!merged.is_null())
+				{
+					// The old file holds the player's laps until they are safe in the new one.
+					if (!KeepDescriptorFile("tracks", keeperName, merged.dump()))
+					{
+						why = "its laps could not be moved to solo/tracks/" + keeperName;
+						Log("kept solo/tracks/" + name + ": " + why);
+						return false;
+					}
+					DropNeedsLapsOf(pendingName, files);
+				}
+			}
+			if (RemoveDescriptorFile(target, detail))
+				Log(std::string("retired solo/") + folder + "/" + name + ": the active copy lists the track under another key");
+			else
+			{
+				Log(std::string("could not retire solo/") + folder + "/" + name + ": " + detail);
+				removedAll = false;
+				why = "could not remove solo/" + std::string(folder) + "/" + name;
+			}
 		}
 	}
 	return removedAll || !strict;
+}
+
+// MR2: removes our own solo/tracks or solo/needs-laps file of a Relic-only
+// package (same key, revision and file pins) that an older client listed as a
+// track of its own. Anything else in those folders is left alone.
+void HideRelicOnlyDescriptor(const std::string &key, const std::string &revision, const std::string &filesJson)
+{
+	const std::string plain = AP_SoloDescriptorFileName(key, revision);
+	const nlohmann::json files = nlohmann::json::parse(filesJson, nullptr, false);
+	std::error_code ec;
+	if (plain.empty() || !files.is_array() || SoloRootIsLink())
+		return;
+	// PS2: a Relic build may also sit under its own build name.
+	const std::string build = AP_SoloBuildDescriptorFileName(key, revision, AP_SoloBuildTag(files));
+	for (const std::string &name : {plain, build})
+	{
+		for (const char *folder : {"tracks", "needs-laps"})
+		{
+			const fs::path dir = fs::u8path(SoloPath(folder));
+			if (name.empty() || fs::is_symlink(dir, ec))
+				continue;
+			const fs::path target = dir / fs::u8path(name);
+			const auto kept = nlohmann::json::parse(ReadSmallPlainFile(target, kDescriptorMax), nullptr, false);
+			if (!kept.is_object() || kept.value("files", nlohmann::json()) != files)
+				continue;
+			std::string detail;
+			if (RemoveDescriptorFile(target, detail))
+				Log(std::string("retired solo/") + folder + "/" + name + ": it is the Relic Race file of a split track");
+			else
+				Log(std::string("could not retire solo/") + folder + "/" + name + ": " + detail);
+		}
+	}
+}
+
+// PS2: removes our own solo/tracks and solo/needs-laps entries with exactly
+// these file pins and this package uuid (`retiring` holds both) under the
+// key's plain or build name: an older cut of a package whose newest cut is
+// now listed. Its package stays in the store for
+// the rooms that pin it; only the Play Solo entry goes.
+void RetireExactBuild(const std::string &key, const std::string &revision, const std::string &retiring)
+{
+	const nlohmann::json what = nlohmann::json::parse(retiring, nullptr, false);
+	const nlohmann::json files = what.is_object() ? what.value("files", nlohmann::json()) : nlohmann::json();
+	const std::string uuid = what.is_object() ? AP_SoloJsonString(what, "uuid") : std::string();
+	const std::string plain = AP_SoloDescriptorFileName(key, revision);
+	std::error_code ec;
+	if (plain.empty() || !files.is_array() || uuid.empty() || SoloRootIsLink())
+		return;
+	const std::string build = AP_SoloBuildDescriptorFileName(key, revision, AP_SoloBuildTag(files));
+	for (const std::string &name : {plain, build})
+	{
+		for (const char *folder : {"tracks", "needs-laps"})
+		{
+			const fs::path dir = fs::u8path(SoloPath(folder));
+			if (name.empty() || fs::is_symlink(dir, ec))
+				continue;
+			const fs::path target = dir / fs::u8path(name);
+			const auto kept = nlohmann::json::parse(ReadSmallPlainFile(target, kDescriptorMax), nullptr, false);
+			if (!kept.is_object() || kept.value("files", nlohmann::json()) != files || AP_SoloJsonString(kept, "uuid") != uuid)
+				continue;
+			std::string detail;
+			if (RemoveDescriptorFile(target, detail))
+				Log(std::string("retired solo/") + folder + "/" + name + ": a newer cut of the same package is listed");
+			else
+				Log(std::string("could not retire solo/") + folder + "/" + name + ": " + detail);
+		}
+	}
+}
+
+// MR2: a split track's race pair keeps its Relic pair when its lap count is
+// added (a pair needs laps, so a needs-laps row was written without it) and
+// when its laps move to a replacement key. relic_revision names the version
+// the Relic files are installed under, so a room built from the row finds
+// them; the kept row's revision is preferred when it is one of those.
+nlohmann::json WithModePair(nlohmann::json d, const nlohmann::json &kept)
+{
+	std::string note;
+	if (AP_SoloApplyModePair(d, AP_SoloKnownModePairs(), note) == AP_SOLO_PAIR_MERGED)
+	{
+		const std::string preferred =
+		    kept.is_object() && kept.value("relic_files", nlohmann::json()) == d["relic_files"] ? AP_SoloJsonString(kept, "relic_revision")
+		                                                                                     : std::string();
+		note += AP_SoloUseInstalledRelicRevision(d, AP_SoloInstalledVersionsByPins(d["relic_files"]), preferred);
+		Log(AP_SoloJsonString(d, "id") + ": " + note);
+	}
+	return d;
 }
 
 // The one writer behind both C entry points and the store publication: kind 1
 // is a complete descriptor for solo/tracks, kind 2 one that waits for its laps
 // in solo/needs-laps. Every refusal is logged with its file name and gives
 // `why` a short reason the player can act on.
+//
+// PS2: the file is solo/<folder>/<key>__<revision>.json, the plain name,
+// unless that name holds another build of the same key and version (other
+// file pins) that may not be replaced: then this build keeps its own entry
+// under AP_SoloBuildDescriptorFileName, and both stay listed. A build that
+// already has a file keeps using it. Nothing is refused for a clash of names.
 bool RecordDescriptor(int kind, const char *contentId, const char *revision, const char *json,
                       const DescriptorScope &scope, std::string &why)
 {
@@ -1323,7 +2010,8 @@ bool RecordDescriptor(int kind, const char *contentId, const char *revision, con
 		Log("refused a descriptor without id, revision or body");
 		return false;
 	}
-	const std::string name = AP_SoloDescriptorFileName(contentId, revision);
+	const std::string plain = AP_SoloDescriptorFileName(contentId, revision);
+	std::string name = plain;
 	auto refuse = [&](const std::string &reason, const std::string &detail) {
 		why = reason;
 		Log("refused " + (name.empty() ? std::string(contentId) + " " + revision : name) + ": " + detail);
@@ -1340,51 +2028,112 @@ bool RecordDescriptor(int kind, const char *contentId, const char *revision, con
 	const fs::path tracks = fs::u8path(SoloPath("tracks"));
 	if (NativeFs_IsLink(tracks))
 		return refuse("solo/tracks is a link; make it a normal folder", "solo/tracks is a link");
-	const nlohmann::json kept = nlohmann::json::parse(ReadSmallPlainFile(tracks / fs::u8path(name), kDescriptorMax),
-	                                                  nullptr, false);
-	const nlohmann::json pending = nlohmann::json::parse(
-	    ReadSmallPlainFile(fs::u8path(SoloPath("needs-laps")) / fs::u8path(name), kDescriptorMax), nullptr, false);
+	auto readAt = [&](const char *folder, const std::string &file) {
+		return nlohmann::json::parse(ReadSmallPlainFile(fs::u8path(SoloPath(folder)) / fs::u8path(file), kDescriptorMax),
+		                             nullptr, false);
+	};
+	auto pinsOf = [](const nlohmann::json &d) {
+		return d.is_object() && d.contains("files") ? d["files"] : nlohmann::json();
+	};
+	// Where this build's descriptor goes (PS2).
+	const std::string build = AP_SoloBuildDescriptorFileName(contentId, revision, AP_SoloBuildTag(fresh["files"]));
+	{
+		const nlohmann::json plainKept = readAt("tracks", plain), plainPending = readAt("needs-laps", plain);
+		bool plainOurs = pinsOf(plainKept) == fresh["files"] || pinsOf(plainPending) == fresh["files"];
+		// Only waiting under the plain name while another installed build
+		// holds its complete entry there: a complete descriptor moves out.
+		if (plainOurs && kind != 2 && pinsOf(plainKept) != fresh["files"] && pinsOf(plainKept).is_array() &&
+		    !MayReplace(plainKept, fresh, contentId, revision, scope))
+			plainOurs = false;
+		if (!plainOurs && !build.empty())
+		{
+			const bool buildUsed = pinsOf(readAt("tracks", build)).is_array() || pinsOf(readAt("needs-laps", build)).is_array();
+			std::string holder;
+			for (const nlohmann::json *d : {&plainKept, &plainPending})
+				if (holder.empty() && pinsOf(*d).is_array() && !MayReplace(*d, fresh, contentId, revision, scope))
+					holder = AP_SoloJsonString(*d, "display_name");
+			if (buildUsed || !holder.empty())
+			{
+				name = build;
+				if (!buildUsed)
+					Log("listing " + plain + " beside another installed build of the same version" +
+					    (holder.empty() ? std::string() : " (" + holder + ")") + " as " + build);
+			}
+		}
+	}
+	const nlohmann::json kept = readAt("tracks", name);
+	const nlohmann::json pending = readAt("needs-laps", name);
 	const bool keptOther = kept.is_object() && kept.contains("files") && kept["files"] != fresh["files"];
 	const bool pendingOther = pending.is_object() && pending.contains("files") && pending["files"] != fresh["files"];
-	for (const auto &[other, d, folder] : {std::make_tuple(keptOther, &kept, "solo/tracks"),
-	                                       std::make_tuple(pendingOther, &pending, "solo/needs-laps")})
+	// Under the plain name, the other folder may hold another installed build
+	// beside this one (an entry an older client wrote): it is left alone.
+	const bool keptOurs = kept.is_object() && kept.contains("files") && !keptOther;
+	const bool pendingOurs = pending.is_object() && pending.contains("files") && !pendingOther;
+	bool replaceKept = false, replacePending = false;
+	for (const auto &[other, d, folder, replace] : {std::make_tuple(keptOther, &kept, "solo/tracks", &replaceKept),
+	                                               std::make_tuple(pendingOther, &pending, "solo/needs-laps", &replacePending)})
 	{
 		if (!other)
 			continue;
-		if (!MayReplace(*d, contentId, revision, scope))
+		if (!MayReplace(*d, fresh, contentId, revision, scope))
+		{
+			if (keptOurs || pendingOurs)
+			{
+				Log(std::string("left ") + folder + "/" + name + " alone: it is another installed build of this version");
+				continue;
+			}
 			return refuse("another installed copy has the same name and version but other files; "
 			              "reinstall the copy you want to play",
 			              std::string(folder) + " holds other file pins of a copy that is still installed");
+		}
+		*replace = true;
 		Log(std::string("replacing ") + folder + "/" + name + ": " +
-		    (scope.fresh ? "a copy with other files was just installed" : "its files are no longer installed"));
+		    (RelicRowOfRacePair(*d, fresh) ? "it is the Relic Race file of this track, which the race file carries" :
+		     HiddenTrackDescriptor(*d) ? "the previous copy is hidden" :
+		     scope.fresh && !AP_SoloJsonString(*d, "uuid").empty() && AP_SoloJsonString(*d, "uuid") == AP_SoloJsonString(fresh, "uuid")
+		         ? "a newer cut of the same package was just installed" :
+		     scope.fresh ? "a copy with other files was just installed, the old files are gone" :
+		     "its files are no longer installed"));
 	}
 	// A replaced entry for other files goes first, so a file that cannot be
 	// removed (in use, antivirus) leaves one state, not both.
 	std::string detail;
-	if (pendingOther && !RemoveDescriptorFile(fs::u8path(SoloPath("needs-laps")) / fs::u8path(name), detail))
+	if (replacePending && !RemoveDescriptorFile(fs::u8path(SoloPath("needs-laps")) / fs::u8path(name), detail))
 		return refuse("its file in solo/needs-laps is read-only or in use (antivirus?)", "stale entry kept: " + detail);
-	if (kind == 2 && keptOther && !RemoveDescriptorFile(tracks / fs::u8path(name), detail))
+	if (kind == 2 && replaceKept && !RemoveDescriptorFile(tracks / fs::u8path(name), detail))
 		return refuse("its file in solo/tracks is read-only or in use (antivirus?)", "stale entry kept: " + detail);
 	if (kind != 2)
 	{
+		if (keptOther && !replaceKept)
+			return refuse("its file in solo/tracks belongs to another installed build", "solo/tracks/" + name + " kept");
 		if (!KeepDescriptorFile("tracks", name, json, &why))
 			return false;
-		DropNeedsLaps(name);
+		DropNeedsLapsOf(name, fresh["files"]);
+		if (name != plain)
+			DropNeedsLapsOf(plain, fresh["files"]); // this build waited under the plain name before
 		return true;
 	}
 	// A chosen lap count stays with the same pins. A reinstall may change
 	// title, author or capabilities: publish those, keep the player's laps.
-	if (kept.is_object() && kept.contains("files") && !keptOther)
+	if (keptOurs)
 	{
-		const auto merged = AP_SoloMergeNeedsLaps(kept, fresh);
+		// A different source with no lap count cannot take over a verified
+		// Relic entry, even when both editions use the same course bytes.
+		if (kept.contains("relic_targets") && AP_SoloJsonString(kept, "uuid") != AP_SoloJsonString(fresh, "uuid"))
+			return true;
+		auto merged = AP_SoloMergeNeedsLaps(kept, fresh);
+		if (!merged.is_null())
+			merged = WithModePair(merged, kept);
 		if (merged.is_null())
 			return refuse("its kept lap count is not 1 to 7; delete its file in solo/tracks",
 			              "kept laps are missing or out of range");
 		if (!AP_SoloDescriptorUnchanged(kept, merged) && !KeepDescriptorFile("tracks", name, merged.dump(), &why))
 			return false;
-		DropNeedsLaps(name);
+		DropNeedsLapsOf(name, fresh["files"]);
 		return true;
 	}
+	if (pendingOther && !replacePending)
+		return refuse("its file in solo/needs-laps belongs to another installed build", "solo/needs-laps/" + name + " kept");
 	return KeepDescriptorFile("needs-laps", name, json, &why);
 }
 } // namespace
@@ -1399,6 +2148,19 @@ extern "C" int AP_Solo_RecordTrackNeedsLaps(const char *contentId, const char *r
 {
 	std::string why;
 	return RecordDescriptor(2, contentId, revision, json, DescriptorScope(), why) ? 1 : 0;
+}
+
+extern "C" int AP_Solo_RecordImportedTrack(const char *contentId, const char *revision,
+                                           const char *json, int needsLaps)
+{
+	DescriptorScope scope;
+	scope.fresh = true;
+	std::string why;
+	if (!RecordDescriptor(needsLaps ? 2 : 1, contentId, revision, json, scope, why))
+		return 0;
+	if (StorePublicationBusy())
+		AP_Solo_PublishInstalledStoreStart();
+	return 1;
 }
 
 // The importer replaced an old copy of a track (A3-20): its Play Solo
@@ -1449,7 +2211,9 @@ std::string PackageLabel(const CustomPackageStoreEntry &entry)
 struct StorePublication
 {
 	// kind 0 retires `key` (json holds the package uuid) once the copy `keeper`
-	// (pin, under keeperKey) is published.
+	// (pin, under keeperKey) is published. Kind 5 (PS2) retires the entry of
+	// an older cut of the same package under the same key (json holds its
+	// file pins) once `keeper` is published.
 	struct Descriptor
 	{
 		int kind;
@@ -1460,6 +2224,10 @@ struct StorePublication
 		      pin(std::move(pin_)), keeper(std::move(keeper_)), keeperKey(std::move(keeperKey_)) {}
 	};
 	std::vector<Descriptor> descriptors;
+	std::vector<Descriptor> hidden; // kind 3: Relic pairs of known race pairs (MR2), never listed
+	std::vector<APSoloModePair> modePairs; // registry mode_pairs, then the built-in table
+	std::string exportSources; // present only for a Library YAML export
+	std::map<std::string, std::set<std::string>> versionByPins; // lev|bytes|vrm|bytes -> verified versions
 	std::set<std::string> live; // StoreSignature of every verified package
 	mutable std::set<std::string> listed; // pins whose descriptor was written
 	std::vector<std::string> notes; // log lines from the worker, written on the game thread
@@ -1472,68 +2240,206 @@ struct StorePublication
 };
 void PublishStoreEntry(const CustomPackageStoreEntry *entry, void *opaque)
 {
+	std::string StoreDescriptorKey(const CustomPackageLocalInfo &local, const char *title);
+	std::string PairPinsKey(const CustomPackageManifest &m);
 	auto &result = *static_cast<StorePublication *>(opaque);
 	if (result.cancel && result.cancel->load())
 		throw std::runtime_error("Track verification cancelled");
 	if (entry->verified)
+	{
 		result.live.insert(StoreSignature(entry->manifest));
+		const std::string pins = PairPinsKey(entry->manifest);
+		if (!pins.empty())
+			result.versionByPins[pins].insert(entry->manifest.version);
+	}
 	if (!result.pin.empty() && result.pin != entry->pin) return;
 	// A built-in track is not a custom track to a seed: cortex_vortex_track adds it.
 	if (entry->verified && CustomPackage_IsBuiltin(entry->manifest.uuid)) return;
 	result.published++;
+	// A full scan lists the usable packages even if another install is broken.
+	// An explicit single-install request still reports its own refusal.
 	if (!entry->verified)
 	{
-		result.failed++;
 		const std::string named = PackageLabel(*entry) + ": " + entry->error + "; reinstall or remove this track";
 		result.notes.push_back("package " + std::string(entry->pin) + " not published: " + named);
-		if (result.error.empty()) result.error = named;
+		if (!result.pin.empty())
+		{
+			result.failed++;
+			if (result.error.empty()) result.error = named;
+		}
 		return;
 	}
+	if (CustomTrack_IsHiddenLev(entry->local.levSha256)) return;
 	char key[65], revision[65], json[16384], error[256];
-	std::string knownKey;
-	if (entry->local.trackID > 0)
-	{
-		const CustomPackageFile *lev = nullptr, *vrm = nullptr;
-		for (unsigned int i = 0; i < entry->manifest.count; i++)
-		{
-			if (!std::strcmp(entry->manifest.files[i].role, "lev")) lev = &entry->manifest.files[i];
-			if (!std::strcmp(entry->manifest.files[i].role, "vrm")) vrm = &entry->manifest.files[i];
-		}
-		ApTrackRegistryMatch match = {};
-		if (lev && vrm && ap_track_registry_lookup(lev->sha256, lev->bytes, vrm->sha256, vrm->bytes, &match) == AP_TRACK_REGISTRY_MATCH)
-			knownKey = match.track_key;
-		if (knownKey.empty())
-		{
-			static const auto named = nlohmann::json::parse(kContentRegistryJSON).at("named_blocks");
-			for (const auto &row : named)
-				if (row.value("name", "") == entry->manifest.title)
-				{
-					knownKey = row.value("key", "");
-					break;
-				}
-		}
-	}
+	const std::string knownKey = StoreDescriptorKey(entry->local, entry->manifest.title);
 	const int kind = CustomPackage_StoreDescriptor(result.assets.c_str(), entry->pin,
 		knownKey.empty() ? nullptr : knownKey.c_str(),
 		key, sizeof key, revision, sizeof revision, json, sizeof json, error, sizeof error);
 	if (!kind)
 	{
-		result.failed++;
 		const std::string named = PackageLabel(*entry) + ": " + error;
 		result.notes.push_back("package " + std::string(entry->pin) + " not published: " + named);
-		if (result.error.empty()) result.error = named;
+		if (!result.pin.empty())
+		{
+			result.failed++;
+			if (result.error.empty()) result.error = named;
+		}
 	}
 	else
-		result.descriptors.push_back({kind, key, revision, json, entry->manifest.title, entry->pin});
+		result.descriptors.push_back({kind, key, revision, json,
+			entry->displayTitle[0] ? entry->displayTitle : entry->manifest.title, entry->pin});
 }
 
-// Two installed packages can resolve to one Play Solo entry (same track key
-// and version) with different files: a track reinstalled after its files
-// changed without a new version, or two copies whose titles fold to the same
-// key. Only one can own solo/tracks/<key>__<version>.json: the copy that owns
-// it now while it is still installed, otherwise the newest install. The others
-// stay installed, so seeds that pin them still load; Play Solo leaves them out
-// and the log says which and why.
+// "<lev sha>|<bytes>|<vrm sha>|<bytes>" of an installed package: with the
+// version, what a room's relic_files lookup needs (the uuid is only preferred).
+std::string PairPinsKey(const CustomPackageManifest &m)
+{
+	const CustomPackageFile *lev = nullptr, *vrm = nullptr;
+	for (unsigned int i = 0; i < m.count; i++)
+	{
+		if (!std::strcmp(m.files[i].role, "lev")) lev = &m.files[i];
+		if (!std::strcmp(m.files[i].role, "vrm")) vrm = &m.files[i];
+	}
+	if (!lev || !vrm)
+		return std::string();
+	return std::string(lev->sha256) + "|" + std::to_string(lev->bytes) + "|" + vrm->sha256 + "|" + std::to_string(vrm->bytes);
+}
+
+// solo/pairs/mode-pairs.json for the solo runtime: every known Relic pair,
+// so a Relic-only file from an older room's metadata is never offered as a
+// track's main pair either.
+std::string ModePairsFile(const std::vector<APSoloModePair> &pairs)
+{
+	nlohmann::json relic = nlohmann::json::array();
+	for (const APSoloModePair &p : pairs)
+		if (AP_SoloModePairValid(p))
+			relic.push_back({{"track_key", p.trackKey}, {"race_revision", p.raceRevision},
+			                 {"files", nlohmann::json::array({{{"role", "lev"}, {"sha256", p.relicLev}, {"bytes", p.relicLevBytes}},
+			                                                  {{"role", "vrm"}, {"sha256", p.relicVrm}, {"bytes", p.relicVrmBytes}}})}});
+	return nlohmann::json({{"schema_version", 1}, {"relic_only", relic}}).dump();
+}
+
+// Every version under which a verified package in `assets` carries exactly
+// the LEV and VRM pins of `files`. Only matching manifests are verified.
+std::set<std::string> InstalledVersionsByPins(const std::string &assets, const nlohmann::json &files)
+{
+	struct Search
+	{
+		std::string lev, vrm;
+		uint64_t levBytes = 0, vrmBytes = 0;
+		std::set<std::string> versions;
+		bool matches(const CustomPackageManifest &m) const
+		{
+			bool hasLev = false, hasVrm = false;
+			for (unsigned int i = 0; i < m.count; i++)
+			{
+				hasLev = hasLev || (!std::strcmp(m.files[i].role, "lev") && lev == m.files[i].sha256 && levBytes == m.files[i].bytes);
+				hasVrm = hasVrm || (!std::strcmp(m.files[i].role, "vrm") && vrm == m.files[i].sha256 && vrmBytes == m.files[i].bytes);
+			}
+			return hasLev && hasVrm;
+		}
+	} search;
+	const fs::path store = fs::u8path(assets) / "tracks/packages";
+	std::error_code ec;
+	if (assets.empty() || !fs::is_directory(store, ec) ||
+	    !AP_SoloDescriptorPins(nlohmann::json({{"files", files}}), search.lev, search.levBytes, search.vrm, search.vrmBytes))
+		return {};
+	char error[256] = {};
+	CustomPackage_ScanStoreMatching(
+	    store.u8string().c_str(),
+	    [](const char *, const CustomPackageManifest *m, void *opaque) -> int {
+		    return m && static_cast<Search *>(opaque)->matches(*m);
+	    },
+	    [](const CustomPackageStoreEntry *entry, void *opaque) {
+		    auto &s = *static_cast<Search *>(opaque);
+		    if (entry->verified && s.matches(entry->manifest))
+			    s.versions.insert(entry->manifest.version);
+	    },
+	    &search, error, sizeof error);
+	return search.versions;
+}
+
+// Merged mode builds (MR2), after the scan and before one copy per entry is
+// kept: a race pair gets its Relic pair, a Relic pair is never a row of its
+// own. relic_revision is a version the Relic pair is installed under when it
+// is installed (a room finds the pair by version and pins; a Saphi Library
+// install keeps Saphi's version, 1.1.2 for Cubic Circuit's Relic build where
+// the registry says 1.1.2-relic), else the pair's label. A full scan already
+// knows every installed version; one install looks the Relic pins up.
+void ApplyModePairs(StorePublication &result)
+{
+	std::vector<StorePublication::Descriptor> kept;
+	for (auto &d : result.descriptors)
+	{
+		nlohmann::json body = nlohmann::json::parse(d.json, nullptr, false);
+		std::string note;
+		const int paired = body.is_object() ? AP_SoloApplyModePair(body, result.modePairs, note) : AP_SOLO_PAIR_NONE;
+		const std::string label = d.title + " " + d.revision + " (package " + d.pin.substr(0, 12) + ")";
+		if (paired == AP_SOLO_PAIR_RELIC_ONLY)
+		{
+			result.notes.push_back("left " + label + " out of Play Solo: " + note);
+			result.hidden.push_back({3, d.key, d.revision, body["files"].dump(), d.title, d.pin});
+			continue;
+		}
+		if (paired == AP_SOLO_PAIR_MERGED)
+		{
+			std::set<std::string> installed;
+			if (result.pin.empty())
+			{
+				const auto &r = body["relic_files"];
+				const auto found = result.versionByPins.find(
+				    r[0].value("sha256", "") + "|" + std::to_string(r[0].value("bytes", 0ull)) + "|" +
+				    r[1].value("sha256", "") + "|" + std::to_string(r[1].value("bytes", 0ull)));
+				if (found != result.versionByPins.end())
+					installed = found->second;
+			}
+			else
+				installed = InstalledVersionsByPins(result.assets, body["relic_files"]);
+			note += AP_SoloUseInstalledRelicRevision(body, installed, std::string());
+			d.json = body.dump();
+		}
+		if (paired != AP_SOLO_PAIR_NONE)
+			result.notes.push_back(label + ": " + note);
+		kept.push_back(std::move(d));
+	}
+	result.descriptors = std::move(kept);
+}
+
+// The Library's single-track export (MR2): pairs the descriptor like Play
+// Solo does and names the installed Relic version, so a room made from the
+// exported YAML finds the installed Relic files.
+int PairExportDescriptor(nlohmann::json &descriptor, const std::vector<APSoloModePair> &pairs, const std::string &assets,
+                         std::string &note)
+{
+	const int paired = AP_SoloApplyModePair(descriptor, pairs, note);
+	if (paired == AP_SOLO_PAIR_MERGED)
+		note += AP_SoloUseInstalledRelicRevision(descriptor, InstalledVersionsByPins(assets, descriptor["relic_files"]), std::string());
+	return paired;
+}
+
+std::string StoreDescriptorKey(const CustomPackageLocalInfo &local, const char *title)
+{
+	if (local.trackID <= 0)
+		return {};
+	ApTrackRegistryMatch match = {};
+	if (ap_track_registry_lookup(local.levSha256, local.levBytes, local.vrmSha256, local.vrmBytes, &match) == AP_TRACK_REGISTRY_MATCH)
+		return match.track_key;
+	static const auto named = nlohmann::json::parse(kContentRegistryJSON).at("named_blocks");
+	for (const auto &row : named)
+		if (row.value("name", "") == title)
+			return row.value("key", "");
+	return {};
+}
+
+// One Play Solo entry per canonical key, declared version and file pins.
+// Copies with the same files under keys that mean the same track keep the
+// most recently published owner while it is installed, otherwise the newest
+// install. Other copies stay in the store for the rooms that pin them.
+// PS2: builds with other files (a Saphi download beside a patch import) are
+// separate entries and all stay listed; RecordDescriptor gives a second build
+// its own file. Copies of one package uuid and version still fold into the
+// newest install (A3-29), and a folded older cut no longer counts as an
+// installed build that keeps the plain name.
 void KeepOneCopyPerEntry(StorePublication &result)
 {
 	using Descriptor = StorePublication::Descriptor;
@@ -1548,6 +2454,30 @@ void KeepOneCopyPerEntry(StorePublication &result)
 		std::error_code ec;
 		const auto t = fs::last_write_time(fs::u8path(result.assets) / "tracks/packages" / d.pin / "manifest.json", ec);
 		return ec ? fs::file_time_type::min() : t;
+	};
+	std::vector<std::string> entryNames;
+	for (const Descriptor &d : all)
+	{
+		const std::string name = AP_SoloDescriptorFileName(ap_track_registry_canonical_key(d.key), d.revision);
+		entryNames.push_back(name.empty() ? name : name + "|" + files(d).dump());
+	}
+	auto descriptorTime = [&](const Descriptor &d) {
+		auto newest = fs::file_time_type::min();
+		for (const std::string &name : {AP_SoloDescriptorFileName(d.key, d.revision),
+		                                AP_SoloBuildDescriptorFileName(d.key, d.revision, AP_SoloBuildTag(files(d)))})
+			for (const char *folder : {"tracks", "needs-laps"})
+			{
+				if (name.empty())
+					continue;
+				const fs::path path = fs::u8path(SoloPath(folder)) / fs::u8path(name);
+				if (pins(ReadSmallPlainFile(path, kDescriptorMax)) != files(d))
+					continue;
+				std::error_code ec;
+				const auto time = fs::last_write_time(path, ec);
+				if (!ec && time > newest)
+					newest = time;
+			}
+		return newest;
 	};
 	// One track imported again under another name has one package uuid and
 	// revision but two packages and, when the name sets the key, two keys. Only
@@ -1574,48 +2504,84 @@ void KeepOneCopyPerEntry(StorePublication &result)
 			if (all[i].key != all[into[i]].key)
 				retired.push_back({0, all[i].key, all[i].revision, copies[i].uuid, all[i].title, all[i].pin,
 				                   all[into[i]].pin, all[into[i]].key});
+			else if (files(all[i]) != files(all[into[i]]))
+			{
+				// PS2: an older cut under the same key: its own entry goes once
+				// the newest cut is listed, unless another listed package (of
+				// another uuid) has the same files and keeps the entry.
+				bool claimed = false;
+				for (size_t j = 0; j < all.size(); j++)
+					claimed = claimed || (into[j] == j && files(all[j]) == files(all[i]));
+				if (!claimed)
+					retired.push_back({5, all[i].key, all[i].revision,
+					                   nlohmann::json({{"files", files(all[i])}, {"uuid", copies[i].uuid}}).dump(),
+					                   all[i].title, all[i].pin, all[into[i]].pin, all[into[i]].key});
+			}
 		}
+		// PS2: an older cut of the same package (other files) is not a build
+		// of its own: its entry may go to the newest install. A signature that
+		// a listed copy also has stays live.
+		std::set<std::string> listedSignatures;
+		for (size_t i = 0; i < all.size(); i++)
+			if (into[i] == i)
+				listedSignatures.insert(PinSignature(all[i].revision, files(all[i])));
+		for (size_t i = 0; i < all.size(); i++)
+			if (into[i] != i && files(all[i]) != files(all[into[i]]))
+			{
+				const std::string signature = PinSignature(all[i].revision, files(all[i]));
+				if (!listedSignatures.count(signature))
+					result.live.erase(signature);
+			}
 	}
+	std::set<std::string> grouped;
 	for (size_t i = 0; i < all.size(); i++)
 	{
-		if (skip[i])
+		const std::string &name = entryNames[i];
+		if (skip[i] || name.empty() || !grouped.insert(name).second)
 			continue;
-		const std::string name = AP_SoloDescriptorFileName(all[i].key, all[i].revision);
 		std::vector<size_t> same;
-		bool differ = false;
 		for (size_t j = i; j < all.size(); j++)
-			if (!skip[j] && AP_SoloDescriptorFileName(all[j].key, all[j].revision) == name)
-			{
+			if (!skip[j] && entryNames[j] == name)
 				same.push_back(j);
-				differ = differ || files(all[j]) != files(all[i]);
-			}
-		if (!differ || name.empty())
+		if (same.size() < 2)
 			continue;
-		nlohmann::json owner;
-		for (const char *folder : {"tracks", "needs-laps"})
-			if (owner.is_null())
-				owner = pins(ReadSmallPlainFile(fs::u8path(SoloPath(folder)) / fs::u8path(name), kDescriptorMax));
 		size_t keep = same[0];
-		bool current = false;
+		auto ownerTime = fs::file_time_type::min();
 		for (size_t j : same)
-			if (!current && !owner.is_null() && files(all[j]) == owner)
+		{
+			const auto time = descriptorTime(all[j]);
+			if (time > ownerTime)
 			{
 				keep = j;
-				current = true;
+				ownerTime = time;
 			}
-		if (!current)
+		}
+		if (ownerTime == fs::file_time_type::min())
 			for (size_t j : same)
 				if (installed(all[j]) > installed(all[keep]) ||
 				    (installed(all[j]) == installed(all[keep]) && all[j].pin > all[keep].pin))
 					keep = j;
 		const nlohmann::json kept = files(all[keep]);
 		for (size_t j : same)
-			if (files(all[j]) != kept)
+			if (j != keep && (all[j].key != all[keep].key || files(all[j]) != kept))
 			{
 				skip[j] = true;
+				for (Descriptor &old : retired)
+					if (old.keeper == all[j].pin)
+					{
+						old.keeper = all[keep].pin;
+						old.keeperKey = all[keep].key;
+					}
 				result.notes.push_back("left " + all[j].title + " (package " + all[j].pin.substr(0, 12) + ") out of Play Solo: " + name +
 				    " belongs to " + all[keep].title + " (package " + all[keep].pin.substr(0, 12) + "), " +
-				    (current ? "which owns it now" : "the newest install") + "; same id and version, other files");
+				    (ownerTime != fs::file_time_type::min() ? "which owns it now" : "the newest install"));
+				if (all[j].key != all[keep].key)
+				{
+					const auto parsed = nlohmann::json::parse(all[j].json, nullptr, false);
+					if (parsed.is_object())
+						retired.push_back({0, all[j].key, all[j].revision, AP_SoloJsonString(parsed, "uuid"),
+						                   all[j].title, all[j].pin, all[keep].pin, all[keep].key});
+				}
 			}
 	}
 	std::vector<Descriptor> out;
@@ -1636,7 +2602,25 @@ StorePublication CollectInstalledStore(const std::string &assets, const std::str
 	{
 		const fs::path store = fs::u8path(assets) / "tracks/packages";
 		std::error_code ec;
-		if (!fs::exists(store, ec) && result.pin.empty()) return result;
+		// The registry cache is loaded first, also without a store: its
+		// mode_pairs go into the mode pairs file with the built-in table.
+		const auto cache = (fs::u8path(assets) / "track-registry-cache.json").u8string();
+		if (cancel)
+			ap_track_registry_prepare_identity(cache.c_str(), [](const void *context) -> int {
+				return static_cast<const std::atomic<bool> *>(context)->load();
+			}, cancel);
+		else if (ap_track_registry_status(nullptr, nullptr, 0) == AP_TRACK_REGISTRY_IDLE)
+			ap_track_registry_refresh(cache.c_str());
+		if (cancel && cancel->load()) return result;
+		result.modePairs = AP_SoloKnownModePairs();
+		// No store (legacy loose-file installs): no rows to publish, but the
+		// solo runtime still gets the mode pairs file, so an older room's
+		// Relic-only entry is never offered as a track.
+		if (!fs::exists(store, ec) && result.pin.empty())
+		{
+			result.descriptors.push_back({4, "", "", ModePairsFile(result.modePairs), "", ""});
+			return result;
+		}
 		char scanError[256] = {};
 		// One install publishes only its own revision: no other package is
 		// read or hashed for it (A3-46). `live` is not needed then: a fresh
@@ -1656,8 +2640,17 @@ StorePublication CollectInstalledStore(const std::string &assets, const std::str
 		result.failed++;
 		result.error = "Installed package was not found in the shared store";
 	}
+	ApplyModePairs(result);
 	if (result.pin.empty())
 		KeepOneCopyPerEntry(result);
+	// Relic-only rows go first: an old row a Relic pair owns under the same
+	// file name (Sunken Sprint, Cubic Circuit) must not block its race pair.
+	for (auto &d : result.descriptors)
+		result.hidden.push_back(std::move(d));
+	result.descriptors = std::move(result.hidden);
+	result.hidden.clear();
+	if (result.pin.empty())
+		result.descriptors.push_back({4, "", "", ModePairsFile(result.modePairs), "", ""});
 	return result;
 }
 
@@ -1665,6 +2658,30 @@ StorePublication CollectInstalledStore(const std::string &assets, const std::str
 // says what to do (the menus show at most 170 characters of it).
 bool ApplyStoreDescriptor(const StorePublication::Descriptor &d, const StorePublication &from, std::string &message)
 {
+	if (d.kind == 4)
+	{
+		// Without this file the solo runtime cannot tell a Relic-only file in
+		// an older room from a track, so a failed write fails the publication.
+		std::string why;
+		if (KeepDescriptorFile("pairs", "mode-pairs.json", d.json, &why))
+			return true;
+		Log("mode pairs for the solo runtime not written: " + why);
+		message = "Could not write solo/pairs/mode-pairs.json: " + why;
+		if (message.size() > kMenuMessageMax)
+			message.resize(kMenuMessageMax);
+		return false;
+	}
+	if (d.kind == 3)
+	{
+		HideRelicOnlyDescriptor(d.key, d.revision, d.json);
+		return true;
+	}
+	if (d.kind == 5)
+	{
+		if (from.listed.count(d.keeper))
+			RetireExactBuild(d.key, d.revision, d.json);
+		return true;
+	}
 	if (d.kind == 0)
 	{
 		// Only once the copy that replaces it is listed: a failed write must not leave no row at all.
@@ -1841,13 +2858,34 @@ bool TrackPublicationBusy()
 #endif
 }
 
-bool StartTrackPublication(const std::vector<std::string> &args)
+#ifdef CTR_CUSTOM_PACKAGES
+std::string ExportSources()
+{
+	auto registry = nlohmann::json::object();
+	for (const auto &source : ap_track_registry_source_pins())
+		registry[source.lev + ":" + source.vrm].push_back({source.lev_bytes, source.vrm_bytes, source.downloadable});
+	auto fallback = nlohmann::json::array();
+	auto patches = nlohmann::json::object();
+	for (const auto &source : g_trackSources)
+	{
+		const auto pair = std::string(source.lev) + ":" + source.vrm;
+		if (source.kind == TRACK_SOURCE_SAPHI && source.saphiTrack > 0 && source.levDownload > 0 && source.vrmDownload > 0)
+			fallback.push_back(pair);
+		else if (source.kind == TRACK_SOURCE_PATCH && source.page[0] && source.slot >= 0 && !patches.contains(pair))
+			patches[pair] = {{"kind", "xdelta"}, {"patch_sha256", source.patchSha256},
+			                 {"bigfile_index", source.slot}, {"source_url", source.page}, {"patch_name", source.patchFile}};
+	}
+	return nlohmann::json({{"registry", registry}, {"fallback", fallback}, {"patches", patches}}).dump();
+}
+#endif
+
+bool StartTrackPublication(const std::vector<std::string> &args, JobKind kind)
 {
 #ifdef CTR_CUSTOM_PACKAGES
 	if (g_job.state == AP_SOLO_JOB_RUNNING || TrackPublicationBusy() || !AP_Solo_RuntimePresent())
 		return false;
 	g_job.child.release();
-	g_job.kind = JOB_TRACKS;
+	g_job.kind = kind;
 	g_job.state = AP_SOLO_JOB_RUNNING;
 	g_job.phase = "Verifying installed tracks";
 	g_job.errorText.clear(); g_job.errorOption.clear(); g_job.resultRoom.clear();
@@ -1863,14 +2901,17 @@ bool StartTrackPublication(const std::vector<std::string> &args)
 	const std::string assets = AssetsDir();
 	try
 	{
-		g_trackPublication = std::async(std::launch::async, [assets] {
-			return CollectInstalledStore(assets, "", &g_trackPublicationCancel);
+		g_trackPublication = std::async(std::launch::async, [assets, kind] {
+			auto result = CollectInstalledStore(assets, "", &g_trackPublicationCancel);
+			if (kind == JOB_SAVE_ROOM_YAML && !result.failed && !g_trackPublicationCancel.load())
+				result.exportSources = ExportSources();
+			return result;
 		});
 	}
 	catch (const std::exception &e) { JobFail("publish", e.what(), ""); }
 	return true;
 #else
-	return JobStart(JOB_TRACKS, args, kQuickLimitMs);
+	return JobStart(kind, args, kQuickLimitMs);
 #endif
 }
 
@@ -1922,6 +2963,7 @@ bool TickTrackPublication()
 			return true;
 		}
 		g_trackPublishing = false;
+		auto sources = std::move(g_trackPublicationResult.exportSources);
 		g_trackPublicationResult = StorePublication();
 		g_storePublicationOwed = false; // every installed package was published
 		if (!g_trackPublicationFailure.empty())
@@ -1929,11 +2971,20 @@ bool TickTrackPublication()
 			JobFail("publish", g_trackPublicationFailure, "");
 			return true;
 		}
+		if (g_job.kind == JOB_SAVE_ROOM_YAML)
+		{
+			if (!WriteJobSidecar(sources, "export-sources", g_optionOverridesFile))
+			{
+				JobFail("export", "Could not save the track source list. Check free space and folder permissions.", "");
+				return true;
+			}
+			g_trackPublicationArgs.insert(g_trackPublicationArgs.begin() + 2, g_optionOverridesFile);
+		}
 		g_job.state = AP_SOLO_JOB_IDLE;
-		if (!JobStart(JOB_TRACKS, g_trackPublicationArgs, kQuickLimitMs))
+		if (!JobStart(g_job.kind, g_trackPublicationArgs, kQuickLimitMs))
 		{
 			// The menu is already busy on this job; an idle state would read as success.
-			g_job.kind = JOB_TRACKS;
+			ClearOptionOverrides();
 			JobFail("start", "the runtime is missing", "");
 		}
 		return true;
@@ -1980,6 +3031,8 @@ extern "C" int AP_Solo_PublishInstalledStore(const char *pin, char *error, size_
 	if (error && errorSize) error[0] = 0;
 #ifdef CTR_CUSTOM_PACKAGES
 	auto result = CollectInstalledStore(AssetsDir(), pin ? pin : "");
+	if (pin && *pin && !result.failed && StorePublicationBusy())
+		AP_Solo_PublishInstalledStoreStart();
 	for (const std::string &note : result.notes)
 		Log(note);
 	for (const auto &d : result.descriptors)
@@ -2054,14 +3107,43 @@ extern "C" int AP_Solo_TrackKeepLaps(int index)
 	    nlohmann::json::parse(ReadSmallPlainFile(dir / fs::u8path(name), kDescriptorMax), nullptr, false);
 	if (!AP_SoloNeedsLapsDescriptor(d, name))
 		return 0;
-	const std::string json = AP_SoloDescriptorWithLaps(d, g_tracks[index].laps);
-	if (json.empty() || !KeepDescriptorFile("tracks", name, json))
+	// PS2: the waiting file still holds the build the row showed.
+	if (g_tracks[index].build[0] && AP_SoloBuildTag(d.value("files", nlohmann::json())) != g_tracks[index].build)
+		return 0;
+	std::string json = AP_SoloDescriptorWithLaps(d, g_tracks[index].laps);
+	if (!json.empty())
+		json = WithModePair(nlohmann::json::parse(json), nlohmann::json()).dump();
+	// PS2: solo/tracks may hold another build's complete entry under this
+	// name (left by an older client): this build then keeps its own file.
+	std::string target = name;
+	const auto kept = nlohmann::json::parse(
+	    ReadSmallPlainFile(fs::u8path(SoloPath("tracks")) / fs::u8path(name), kDescriptorMax), nullptr, false);
+	if (kept.is_object() && kept.contains("files") && kept["files"] != d["files"])
+		target = AP_SoloBuildDescriptorFileName(AP_SoloJsonString(d, "content_id"), AP_SoloJsonString(d, "revision"),
+		                                        AP_SoloBuildTag(d["files"]));
+	if (json.empty() || target.empty() || !KeepDescriptorFile("tracks", target, json))
 		return 0;
 	DropNeedsLaps(name);
 	return 1;
 }
 
 extern "C" int AP_Solo_RoomCount(void) { return (int)g_lists.rooms.size(); }
+
+extern "C" int AP_Solo_CachedRoomLabel(const char *roomId, const char *player, char *out, int capacity)
+{
+	if (!roomId || !out || capacity <= 0) return 0;
+	for (const auto &room : g_lists.rooms)
+		if (!std::strcmp(roomId, room.roomId))
+		{
+			char position[32] = "";
+			for (int i = 0; player && room.playerCount > 1 && i < room.playerCount; i++)
+				if (!std::strcmp(player, room.players[i].name))
+					std::snprintf(position, sizeof position, ", P%d of %d", i+1, room.playerCount);
+			std::snprintf(out, capacity, "Solo: %s%s%s", room.seedName, position, room.done ? ", done" : "");
+			return 1;
+		}
+	return 0;
+}
 
 extern "C" int AP_Solo_RoomGet(int index, struct APSoloRoomInfo *out)
 {
@@ -2083,25 +3165,97 @@ extern "C" int AP_Solo_StartGet(int index, struct APSoloStartInfo *out)
 
 extern "C" const char *AP_Solo_InboxPath(void) { return g_lists.inbox.c_str(); }
 
+#ifdef CTR_CUSTOM_PACKAGES
+extern "C" int AP_Solo_ExportTrackYaml(const CustomTrackLibraryEntry *entry, int save, char *out, size_t size)
+{
+	char key[65], revision[65], json[16384], error[256];
+	const auto knownKey = StoreDescriptorKey(entry->local, entry->title);
+	const int kind = CustomPackage_StoreDescriptor(AssetsDir().c_str(), entry->manifestSha256,
+		knownKey.c_str(), key, sizeof key, revision, sizeof revision, json, sizeof json, error, sizeof error);
+	if (!kind)
+	{
+		std::snprintf(out, size, "%s", error);
+		return 0;
+	}
+	const auto descriptorName = AP_SoloDescriptorFileName(key, revision);
+	auto descriptor = nlohmann::json::parse(json);
+	if (kind == 2)
+	{
+		// PS2: the laps of a build beside another one are under its build name.
+		nlohmann::json merged;
+		for (const std::string &name : {descriptorName, AP_SoloBuildDescriptorFileName(key, revision,
+		                                     AP_SoloBuildTag(descriptor.value("files", nlohmann::json())))})
+			if (merged.is_null() && !name.empty())
+			{
+				const auto kept = nlohmann::json::parse(
+				    ReadSmallPlainFile(fs::u8path(SoloPath("tracks/" + name)), kDescriptorMax), nullptr, false);
+				if (!kept.contains("relic_targets") || AP_SoloJsonString(kept, "uuid") == AP_SoloJsonString(descriptor, "uuid"))
+					merged = AP_SoloMergeNeedsLaps(kept, descriptor);
+			}
+		descriptor = merged;
+		if (descriptor.is_null())
+		{
+			std::snprintf(out, size, "This copy has no lap count for export. "
+			              "Use Play Solo's lap controls if they appear for this copy.");
+			return 0;
+		}
+	}
+	std::string note;
+	const int paired = PairExportDescriptor(descriptor, AP_SoloKnownModePairs(), AssetsDir(), note);
+	if (paired == AP_SOLO_PAIR_RELIC_ONLY)
+	{
+		Log(std::string("export of ") + key + " " + revision + " refused: " + note);
+		std::snprintf(out, size, "This is a Relic Race file. Export the track's race version: it carries the Relic Race too.");
+		return 0;
+	}
+	if (paired != AP_SOLO_PAIR_NONE)
+		Log(std::string("export of ") + key + " " + revision + ": " + note);
+	descriptor["track_key"] = descriptor["content_id"];
+	descriptor.erase("content_id");
+	std::string yaml = "custom_tracks:\n  - {";
+	for (auto field = descriptor.begin(); field != descriptor.end(); ++field)
+	{
+		if (field != descriptor.begin()) yaml += ",\n     ";
+		yaml += field.key() + ": " + field.value().dump();
+	}
+	yaml += "}\n";
+	if (!save)
+	{
+		const int copied = Platform_SetClipboardText(yaml.c_str());
+		std::snprintf(out, size, "%s", copied ? "Verified custom_tracks YAML copied." : "Could not copy YAML.");
+		return copied;
+	}
+	const std::string name = descriptorName.empty() ? "" :
+		descriptorName.substr(0, descriptorName.size() - 5) + "-" + entry->manifestSha256 + ".yaml";
+	std::string why;
+	if (!KeepDescriptorFile("exports", name, yaml, &why))
+	{
+		std::snprintf(out, size, "%s", why.c_str());
+		return 0;
+	}
+	const auto path = SoloPath("exports/" + name);
+	Log("saved custom_tracks YAML to " + path);
+	std::snprintf(out, size, "Saved to: %s", path.c_str());
+	return 1;
+}
+#endif
+
 extern "C" int AP_Solo_RoomDelete(const char *roomId)
 {
 	if (!roomId || !AP_SoloRoomIdValid(roomId))
 		return 0;
-	if (AP_Solo_SessionActive() && g_session.roomId == roomId)
+	if (SoloRootIsLink() || (AP_Solo_SessionActive() && g_session.roomId == roomId))
 		return 0;
-	std::error_code ec;
-	fs::path folder = fs::u8path(SoloPath(std::string("rooms/") + roomId));
-	if (NativeFs_IsLink(folder) || !fs::is_directory(folder, ec))
+	if (!AP_SaveRoom_DeleteUnlinkedSolo(roomId))
 		return 0;
-	NativeFs_RemoveAll(folder, ec);
-	Log(std::string("deleted solo room ") + roomId + (ec ? " (incomplete: " + ec.message() + ")" : ""));
+	Log(std::string("deleted solo room ") + roomId);
 	for (size_t i = 0; i < g_lists.rooms.size(); i++)
 		if (std::strcmp(g_lists.rooms[i].roomId, roomId) == 0)
 		{
 			g_lists.rooms.erase(g_lists.rooms.begin() + (long)i);
 			break;
 		}
-	return ec ? 0 : 1;
+	return 1;
 }
 
 extern "C" int AP_Solo_OptionCount(void) { return (int)g_options.size(); }
@@ -2113,11 +3267,29 @@ extern "C" int AP_Solo_OptionGet(int index, struct APSoloOptionInfo *out)
 	const APSoloOption &o = g_options[index];
 	std::memset(out, 0, sizeof *out);
 	CopyText(out->name, sizeof out->name, o.name);
-	CopyText(out->label, sizeof out->label, o.label);
+	const char *label = o.label.c_str();
+	if (o.name == "race_type_selector")
+		label = "Race Type Menu";
+	else if (o.name == "ap_item_type_colors")
+		label = "Marker Colours";
+	CopyText(out->label, sizeof out->label, label);
 	CopyText(out->group, sizeof out->group, o.group);
+	/* A toggle is stored as the YAML "true" / "false" but shown as On / Off,
+	   the words the option descriptions and the checklist rows use (A4-31). */
+	const char *choice = o.value.c_str();
+	if (o.kind == "choice")
+	{
+		if (o.name == "warp_pad_item_display" && o.value == "one_pile")
+			choice = "One Pile";
+		else if (o.name == "warp_pad_item_display" && o.value == "by_reward_type")
+			choice = "By Reward Type";
+		else if (o.name == "race_type_selector" && o.value == "productive")
+			choice = "Only If Useful";
+	}
 	CopyText(out->value, sizeof out->value, o.kind == "set"      ? AP_SoloSetSummary(o)
 	                                        : o.kind == "weights" ? AP_SoloWeightsSummary(o)
-	                                                              : o.value);
+	                                        : o.kind == "toggle"  ? (o.value == "true" ? "On" : "Off")
+	                                                              : choice);
 	out->kind = o.kind == "toggle"   ? AP_SOLO_OPT_TOGGLE
 	            : o.kind == "choice" ? AP_SOLO_OPT_CHOICE
 	            : o.kind == "set"    ? AP_SOLO_OPT_SET
@@ -2284,22 +3456,30 @@ extern "C" int AP_Solo_SetPassword(const char *password)
 
 extern "C" int AP_Solo_SessionStart(const char *roomId)
 {
-	if (!roomId || !AP_SoloRoomIdValid(roomId) || !AP_Solo_RuntimePresent())
+	return AP_Solo_SessionStartPlayer(roomId, "");
+}
+
+extern "C" int AP_Solo_SessionStartPlayer(const char *roomId, const char *player)
+{
+	if (!roomId || !AP_SoloRoomIdValid(roomId) || !player || !AP_Solo_RuntimePresent())
 		return 0;
 	if (AP_Solo_SessionActive())
 	{
-		if (g_session.roomId == roomId && g_session.state != AP_SOLO_SESSION_STOPPING)
+		if (g_session.roomId == roomId && g_session.player == player && g_session.state != AP_SOLO_SESSION_STOPPING)
 			return 1; // already running for this room: one server per room
 		// Switch rooms without blocking the frame: stop this one, start the
 		// next from AP_Solo_Tick once the old server has exited.
 		std::string next = roomId;
+		std::string nextPlayer = player;
 		AP_Solo_SessionStop();
 		g_session.pendingRoom = next;
+		g_session.pendingPlayer = nextPlayer;
 		return 1;
 	}
 	g_session.child.release();
 	g_session = Session();
 	g_session.roomId = roomId;
+	g_session.player = player;
 	if (SoloRootIsLink())
 	{
 		g_session.error = "The solo folder is a link. Make it a normal folder inside the client folder.";
@@ -2317,6 +3497,13 @@ extern "C" int AP_Solo_SessionStart(const char *roomId)
 extern "C" int AP_Solo_SessionState(void) { return g_session.state; }
 extern "C" const char *AP_Solo_SessionError(void) { return g_session.error.c_str(); }
 extern "C" const char *AP_Solo_SessionRoom(void) { return g_session.roomId.c_str(); }
+
+extern "C" int AP_Solo_RecipientSave(int playerId)
+{
+	if (g_session.state != AP_SOLO_SESSION_LIVE || g_session.players.size() < 2) return -1;
+	auto found = g_session.players.find(playerId);
+	return found == g_session.players.end() ? -1 : AP_SaveRoom_FindSolo(g_session.roomId.c_str(), found->second.c_str());
+}
 
 extern "C" int AP_Solo_SessionActive(void)
 {
@@ -2373,6 +3560,9 @@ extern "C" void AP_Solo_BeforeReconnect(void)
 
 extern "C" void AP_Solo_Tick(void)
 {
+	static const std::string rooms = SoloPath("rooms");
+	static const bool configured = (AP_SaveRoom_SetSoloRoot(rooms.c_str()), true);
+	(void)configured;
 	ap_net_set_solo_session_query(AP_Solo_SessionOwnsConnection);
 #ifdef CTR_CUSTOM_PACKAGES
 	TickStorePublication();
@@ -2382,8 +3572,9 @@ extern "C" void AP_Solo_Tick(void)
 	if (!g_session.pendingRoom.empty() && !AP_Solo_SessionActive())
 	{
 		std::string next = g_session.pendingRoom;
+		std::string player = g_session.pendingPlayer;
 		g_session.pendingRoom.clear();
-		AP_Solo_SessionStart(next.c_str());
+		AP_Solo_SessionStartPlayer(next.c_str(), player.c_str());
 	}
 }
 
@@ -2403,3 +3594,59 @@ extern "C" void AP_Solo_Shutdown(void)
 	if (g_session.state == AP_SOLO_SESSION_FAILED)
 		g_session.state = AP_SOLO_SESSION_NONE;
 }
+
+#ifdef CTR_CUSTOM_PACKAGES
+// Merged mode builds (MR2): every known race pair with its Relic pair.
+std::vector<APSoloModePair> AP_SoloKnownModePairs()
+{
+	std::vector<APSoloModePair> out;
+	// Cortex Vortex also ships as two loose bundled files. The official Relic
+	// package is never independently selectable even if it is also installed.
+	APSoloModePair cortex;
+	cortex.trackKey = "cortex-vortex";
+	cortex.raceRevision = "1.1.5";
+	cortex.raceLev = CTR_CFG_CORTEX_LEV_SHA256;
+	cortex.raceVrm = CTR_CFG_CORTEX_VRM_SHA256;
+	cortex.raceLevBytes = 2484904;
+	cortex.raceVrmBytes = 458808;
+	cortex.relicRevision = "1.1.6";
+	cortex.relicLev = CTR_CFG_CORTEX_RELIC_LEV_SHA256;
+	cortex.relicVrm = CTR_CFG_CORTEX_RELIC_VRM_SHA256;
+	cortex.relicLevBytes = 2490444;
+	cortex.relicVrmBytes = 458808;
+	for (int tier = 0; tier < 3; tier++)
+		cortex.targets[tier] = AP_CORTEX_RELIC_TARGETS.time[tier];
+	cortex.source = "built-in";
+	out.push_back(std::move(cortex));
+	for (const ApTrackModePairPins &r : ap_track_mode_pairs())
+	{
+		APSoloModePair p;
+		p.trackKey = r.key;
+		p.raceRevision = r.race_revision;
+		p.relicRevision = r.relic_revision;
+		p.raceLev = r.race_lev;
+		p.raceVrm = r.race_vrm;
+		p.relicLev = r.relic_lev;
+		p.relicVrm = r.relic_vrm;
+		p.raceLevBytes = r.race_lev_bytes;
+		p.raceVrmBytes = r.race_vrm_bytes;
+		p.relicLevBytes = r.relic_lev_bytes;
+		p.relicVrmBytes = r.relic_vrm_bytes;
+		for (int i = 0; i < 3; i++)
+			p.targets[i] = r.targets[i];
+		p.source = r.registry ? "registry" : "built-in";
+		p.relicLaps = r.relic_laps;
+		out.push_back(std::move(p));
+	}
+	return out;
+}
+
+std::set<std::string> AP_SoloInstalledVersionsByPins(const nlohmann::json &files)
+{
+	return InstalledVersionsByPins(AssetsDir(), files);
+}
+#else
+// Without the package library there are no installed packages to pair.
+std::vector<APSoloModePair> AP_SoloKnownModePairs() { return {}; }
+std::set<std::string> AP_SoloInstalledVersionsByPins(const nlohmann::json &) { return {}; }
+#endif

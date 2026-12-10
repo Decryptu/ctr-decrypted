@@ -5,7 +5,7 @@ AP_NotifyRelicPerfect and AP_StandalonePerfectCode: a retail track's frozen
 code, Cortex Vortex's 35026005 or a custom track's own code, never the engine
 host's, and only with every time crate broken. A content-plan Cortex Vortex
 race runs on host 13 as a custom-bytes race: its route check, relic targets
-(AP_CortexRelicTime, the real ap_cortex_track.h placeholders) and letter items
+(AP_CortexRelicTime, the real ap_cortex_track.h targets) and letter items
 (35010200 to 35010202) are its own. Engine and network state are controlled
 seams; this does not claim a Steam race.
 """
@@ -34,8 +34,7 @@ def function(signature):
 cortex = (root / "ap/ap_cortex_track.h").read_text(encoding="utf-8")
 targets = cortex[cortex.index("struct AP_CortexRelicTargets\n{"):cortex.index("// The relic tiers a finished run beat")]
 letters = cortex[cortex.index("#define AP_CV_LETTER_ITEM_FIRST_INDEX"):cortex.index("#endif // AP_CORTEX_TRACK_H")]
-seedcfg = (root / "ap/ap_seedcfg.h").read_text(encoding="utf-8")
-pins = "\n".join(re.findall(r"^#define CTR_CFG_CORTEX_(?:LEV|VRM)_SHA256 .*$", seedcfg, re.M))
+pins = '#include "platform/native_cortex_asset_pins.h"'
 
 fixture = r'''
 #include <assert.h>
@@ -66,7 +65,7 @@ int AP_LocationChecksAllowed(void) { return 1; }
 #define CTR_CFG_LETTER_TRACK_COUNT 18
 #define CTR_CFG_LETTER_COUNT 3
 struct Driver { int numTimeCrates; } driver;
-struct GameTracker { int levelID,gameMode1,gameMode2,podiumRewardID,gameModeEnd,timeCratesInLEV; struct Driver *drivers[1]; struct { int cupID; } cup; } game;
+struct GameTracker { int levelID,gameMode1,gameMode2,podiumRewardID,gameModeEnd,timeCratesInLEV,fillRelicTier; struct Driver *drivers[1]; struct { int cupID; } cup; } game;
 static struct { struct GameTracker *gGT; int relicTime_1min,relicTime_10sec,relicTime_1sec,relicTime_10ms,relicTime_1ms; } sdataStore, *sdata=&sdataStore;
 static struct { int RelicTime[18*3]; } data;
 static struct { int relic_perfect_enabled, custom_tracks_ok; long relic_perfect[18]; struct { int slot; } custom_track; } ctr_cfg;
@@ -81,7 +80,8 @@ static long sentCodes[8]; static int sentCount, feed;
 static long checkedCodes[8]; static int checkedCount;
 static unsigned char ap_letter_received[18][3], ap_custom_letter_received[AP_CUSTOM_LETTER_SLOT_COUNT][3];
 static unsigned char ap_cortex_letter_received[3];
-static unsigned char ap_named_letter_received[(AP_NAMED_BLOCK_LIMIT * 3 + 7) / 8];
+static unsigned char ap_named_letter_received[(AP_NAMED_BLOCK_LIMIT * AP_ORIGIN_GLYPH_COUNT + 7) / 8];
+int AP_TrackFillRaceActive(const struct GameTracker *g) { (void)g; return 0; }
 int ctr_cfg_active(void) { return active; }
 int ap_content_plan_active(void) { return planActive; }
 uint64_t ap_content_plan_epoch(void) { return planActive ? epoch : 0; }
@@ -106,8 +106,7 @@ void AP_AppendLog(const char *text) { (void)text; }
 void AP_CeremonyLedgerAdd(long code,int bit,int tag) { (void)code; (void)bit; (void)tag; }
 void AP_FeedOnLocationSent(long code) { (void)code; feed++; }
 '''
-for signature in ("static int AP_NamedLetterBit(int64_t code)",
-                  "static int AP_NamedLetterReceived(int64_t code)",
+for signature in ("static int AP_NamedLetterReceived(int64_t code)",
                   "static int AP_ContentLetterItemReceived(int64_t code)",
                   "static int AP_EmitClassCheck(long code,",
                   "static long AP_RelicPerfectCustomCode(int slot)",
@@ -204,6 +203,23 @@ int main(void) {
  for (int t=0;t<3;t++) assert(AP_StandaloneRelicTarget(t)==AP_CORTEX_RELIC_TARGETS.time[t]*2/3);
  assert(AP_NotifyStandaloneRelic(AP_CORTEX_RELIC_TARGETS.time[1]*2/3)==2 && sent(35026001) && sent(35026002) && !sent(35026003)); cases++;
  reset(CORTEX); context.laps=pad.laps=2; assert(AP_NotifyStandaloneRelic(AP_CORTEX_RELIC_TARGETS.time[0]*2/3+1)==0); cases++;
+ /* A4-70: three generations. Before A4-13 and A4-70 the Relic Race is three laps (the targets as authored);
+    an A4-13 room (pad two laps, no relic_laps) keeps a two-lap Relic Race with scaled targets; an A4-70 room
+    (pad two laps, relic_laps 3) races the Relic Race at three laps against the unscaled targets. */
+ reset(CORTEX); pad.laps=2; pad.relic_laps=3; context.laps=3;
+ assert(AP_StandaloneRoutePad(&context)==&pad); cases++;
+ for (int t=0;t<3;t++) assert(AP_StandaloneRelicTarget(t)==AP_CORTEX_RELIC_TARGETS.time[t]);
+ assert(AP_StandaloneRelicTarget(0)==182400 && AP_StandaloneRelicTarget(1)==139200 && AP_StandaloneRelicTarget(2)==100800); cases++;
+ assert(AP_NotifyStandaloneRelic(AP_CORTEX_RELIC_TARGETS.time[1])==2 && sent(35026001) && sent(35026002) && !sent(35026003)); cases++;
+ reset(CORTEX); pad.laps=2; pad.relic_laps=3; context.laps=3; assert(AP_NotifyStandaloneRelic(AP_CORTEX_RELIC_TARGETS.time[0]+1)==0); cases++;
+ reset(CORTEX); pad.laps=2; pad.relic_laps=3; context.laps=2; assert(AP_StandaloneRoutePad(&context)==NULL); cases++; /* a two-lap context is stale on an A4-70 pad */
+ reset(CORTEX); pad.laps=2; pad.relic_laps=0; context.laps=2; assert(AP_StandaloneRoutePad(&context)==&pad); cases++; /* A4-13 room */
+ reset(CORTEX); pad.laps=2; pad.relic_laps=0; context.laps=3; assert(AP_StandaloneRoutePad(&context)==NULL); cases++;
+ reset(CORTEX); pad.laps=3; pad.relic_laps=0; context.laps=3; assert(AP_StandaloneRoutePad(&context)==&pad); cases++; /* pre-A4-13 room */
+ for (int t=0;t<3;t++) assert(AP_StandaloneRelicTarget(t)==AP_CORTEX_RELIC_TARGETS.time[t]);
+ /* The Trophy Race and CTR Challenge of an A4-70 pad stay on the pad's two laps. */
+ reset(CORTEX); pad.laps=2; pad.relic_laps=3; context.mode=AP_CONTENT_MODE_TROPHY; context.laps=2; context.trophyLocation=pad.trophy_location;
+ assert(ap_content_mode_laps(&pad,AP_CONTENT_MODE_TROPHY)==2 && ap_content_mode_laps(&pad,AP_CONTENT_MODE_CTR)==2 && ap_content_mode_laps(&pad,AP_CONTENT_MODE_RELIC)==3); cases++;
  reset(CUSTOM); assert(AP_StandaloneRelicTarget(2)==76800); cases++;
  /* Cortex Vortex letter items 35010200..202 read their own receipts. */
  reset(CORTEX);
@@ -233,3 +249,9 @@ with tempfile.TemporaryDirectory() as temporary:
                     "-fno-sanitize-recover=all", "-I", str(root / "include"), "-I", str(root), "-I", str(root / "ap"),
                     str(path), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
+    # A4-70: the pad entry sets the race's laps per mode (a Relic Race may run other laps
+    # than the pad's Trophy Race), and the context staged for it carries the same laps.
+    warp = (root / "game/232/AH_WarpPad.c").read_text(encoding="utf-8")
+    assert "gGT->numLaps = (char)ap_content_mode_laps(pad, mode);" in warp, "warp pad start uses the mode's laps"
+    assert "gGT->numLaps = (char)pad->laps;" not in warp, "warp pad start never reads the pad's laps for a mode race"
+    print("PASS: warp pad start reads the mode's laps")

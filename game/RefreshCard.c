@@ -1082,6 +1082,10 @@ void RefreshCard_Unknown4(void)
 			u8 *saveData = (u8 *)card->ghostProfile_ptrGhostHeader;
 #if defined(CTR_NATIVE)
 			result = MEMCARD_Save(card->frame1_memcardSlot, saveName, saveIcon, saveData, card->ghostProfile_size3E00, 0);
+#if defined(CTR_AP) && !defined(CTR_AP_AUTHORING)
+			if (card->frame1_memcardSlot == 0 && strcmp(saveName, "BASCUS-94426-SLOTS") == 0)
+				SelectProfile_RoomCardWritten(result == MC_RETURN_IOE);
+#endif
 #else
 			__asm__ volatile("sw $0,20($sp)" : : : "memory");
 			result = RefreshCard_SaveWithPreloadedFlags(card->frame1_memcardSlot, saveName, saveIcon, saveData, card->ghostProfile_size3E00);

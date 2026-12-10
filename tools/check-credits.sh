@@ -46,11 +46,10 @@ fail=0
 [ -f "$notices" ] || { echo "FAIL: $notices not found"; exit 1; }
 [ -f "$credits" ] || { echo "FAIL: $credits not found"; exit 1; }
 
-# The credits text literals, one per line, uppercased. Text lives only in the
-# {header, "TEXT"} table rows.
-credit_lines="$(grep -o '{[01], "[^"]*"' "$credits" \
-	| sed 's/^{[01], "//; s/"$//' \
-	| tr '[:lower:]' '[:upper:]')"
+# Expand shared display strings before checking the credits table.
+credit_src="$(cc -E -P -DCTR_AP -I"$root/include" -x c "$credits")" || exit 1
+credit_text="$(printf '%s\n' "$credit_src" | grep -o '{[01], "[^"]*"' | sed 's/^{[01], "//; s/"$//')"
+credit_lines="$(printf '%s\n' "$credit_text" | tr '[:lower:]' '[:upper:]')"
 
 # name_present NAME -- true when NAME appears in a credits line as a whole token
 # run, i.e. bounded by a non-alphanumeric character or a line edge on both sides.
@@ -90,19 +89,29 @@ wswrap	WSWRAP;BLACK-SLIVER
 nlohmann/json	NLOHMANN JSON;NIELS LOHMANN
 WebSocket++	WEBSOCKET++;PETER THORSON
 Asio	ASIO;CHRIS KOHLHOFF
-Archipelago Logo Marker (AP build only)	MMRECOMPRANDO;KRISTA CORKOS;CHRISTOPHER WILSON
-CTR ModSDK Retro-Fueled mechanics and Blue Fire palette (AP build only)	THEREDHOTBR;AVERY
+Archipelago Logo Marker (AP build and authoring client)	MMRECOMPRANDO;KRISTA CORKOS;CHRISTOPHER WILSON
+CTR ModSDK Retro-Fueled mechanics and Blue Fire palette	THEREDHOTBR;AVERY
+CTR ModSDK ReservesMeter, High Octane slide meter gradient and cyan pads	SUPERSTARXALIEN;RINNEGATAMANTE
+CTR Turbocharged PGXP implementation (via High Octane)	PGXP;CAMERONREDMORE;RINNEGATAMANTE
+OpenSSL	OPENSSL
+zlib	ZLIB;GAILLY;ADLER
+libusb	LIBUSB
+stb_image (AP build, box authoring build and authoring client)	STB_IMAGE;SEAN BARRETT
 AP Box Texture (AP build only)	JURNTHREINAL;KRISTA CORKOS;CHRISTOPHER WILSON
 Cortex Vortex track (AP build only)	LOCKHEART
 SDL3	SDL3;SAM LANTINGA
 CTR Native Expanded controls	THECODINGBOB
+Always Jumping trap (AP build only)	ALIENGENIE
+Solo runtime (AP release archives only)	ARCHIPELAGO;LLCOOLDAVE;BERSERKER66;CPYTHON
+xdelta3 (AP build, box authoring build and authoring client)	XDELTA3;JOSHUA MACDONALD
+utf8proc (AP build, box authoring build and authoring client)	UTF8PROC;STEVEN G. JOHNSON
 EOF
 )"
 
 # Emit "heading<TAB>shipped(0/1)" per section: split on ## / ### headings; a
 # section is shipped when its own body (up to the next heading) contains a
 # License or Copyright line and no "Not shipped" marker.
-sections="$(awk '
+sections="$(tr -d '\r' < "$notices" | awk '
 	/^##+ / {
 		if (heading != "") printf "%s\t%d\n", heading, (lic && !notshipped) ? 1 : 0
 		heading = $0; sub(/^#+ /, "", heading)
@@ -113,7 +122,7 @@ sections="$(awk '
 	END {
 		if (heading != "") printf "%s\t%d\n", heading, (lic && !notshipped) ? 1 : 0
 	}
-' "$notices")"
+')"
 
 shipped_headings=""
 while IFS=$'\t' read -r heading shipped; do
@@ -161,7 +170,7 @@ $EXPECTED_CREDITS
 EOF
 
 # --- 2. Fixed human credits --------------------------------------------------
-for name in DOWLLE ICEBOUND777 TAOR THECODINGBOB SUPERSTARXALIEN; do
+for name in DOWLLE ICEBOUND777 TAOR THECODINGBOB SUPERSTARXALIEN ALIENGENIE; do
 	if ! name_present "$name"; then
 		echo "FAIL: required credit missing from credits data: $name"
 		fail=1
@@ -189,6 +198,10 @@ done <<'EOF'
 OPTIONS MENU - THECODINGBOB
 GRAPHICS OPTIONS - THECODINGBOB
 RESERVES METER - SUPERSTARXALIEN
+ALWAYS JUMPING TRAP - ALIENGENIE
+ARCHIPELAGO - LLCOOLDAVE
+TRACK BY LOCKHEART
+MUSIC BY ARBEE
 EOF
 
 # --- 4. Glyph set + line width ----------------------------------------------
@@ -196,7 +209,7 @@ width="$(sed -n 's/^#define AP_CREDITS_FIELD_WIDTH \([0-9]*\).*/\1/p' "$credits"
 [ -n "$width" ] || { echo "FAIL: AP_CREDITS_FIELD_WIDTH not found in $credits"; exit 1; }
 
 # Text literals live only in the {header, "TEXT"} table rows.
-glyph_fail="$(grep -o '{[01], "[^"]*"' "$credits" | sed 's/^{[01], "//; s/"$//' | awk -v w="$width" '
+glyph_fail="$(printf '%s\n' "$credit_text" | awk -v w="$width" '
 	{
 		if (length($0) > w) {
 			printf "FAIL: credits line longer than %d chars: %s\n", w, $0

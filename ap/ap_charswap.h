@@ -32,7 +32,8 @@ void AP_CharPicker_Draw(void);
 // Draw one racer's portrait anywhere on screen (#237). Used by the warp pad to
 // show which racer a locked pad demands; falls back to the short name when the
 // portrait is not resident in this hub's icon table. `dim` = not owned yet.
-void AP_CharSwap_DrawPortraitAt(int characterID, short x, short y, int dim);
+// When centered is false, use the pad's legacy 16-pixel offset.
+void AP_CharSwap_DrawPortraitAt(int characterID, short x, short y, int dim, int centered);
 
 // True while the picker owns input. Used to keep the driver frozen, to refuse a
 // Start press so the pause menu cannot open on top of it, and to stop AH_Door's
@@ -147,5 +148,15 @@ void AP_CharSwap_ConnectReset(void);
 // (no vanilla data layout is touched, so retail behaviour is unchanged when
 // the package is inactive). No-op unless a test package is active.
 void AP_CharSwap_ApplyStatPackage(struct Driver *driver);
+
+// In-race Kart Setup (ruling of 2026-11-18). The race pause page reuses the picker's
+// panel for the racer being driven (data.characterIDs[0]): the rows it can
+// change (bit r = AP_SS_PANEL_* row r), one LEFT/RIGHT step on a row (returns
+// the row used, or -1 when nothing can change), and the panel drawing. Edits go
+// to the same global or per-racer storage the hub picker uses.
+unsigned AP_CharSwap_KartSetupRows(void);
+int AP_CharSwap_KartSetupAdjust(int row, int dir);
+void AP_CharSwap_KartSetupResetBars(void);
+void AP_CharSwap_KartSetupDrawPanel(int panelY, int focusRow);
 
 #endif // AP_CHARSWAP_H

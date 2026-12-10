@@ -3,7 +3,9 @@
 #include "ap_seedcfg.h"
 #include "ap_content_plan.h"
 #include "ap_content_modes.h"
+#include "ap_content_object_rulings.hpp"
 #include "ap_trap_items.h"
+#include "../include/platform/native_sha256.h"
 #include <nlohmann/json.hpp>
 #include <fstream>
 #include <iostream>
@@ -12,7 +14,9 @@
 #include <algorithm>
 #include <map>
 #include <cstring>
+#include <cstdlib>
 #include <set>
+#include <stdexcept>
 using J = nlohmann::json;
 extern "C" void AP_LogLine(const char *) {}
 static int checks, failures;
@@ -89,6 +93,19 @@ static void mutations(const J &base, const J &node, const J::json_pointer &path)
 }
 int main(int argc, char **argv) {
     int vanilla[20]{}; ctr_cfg_set_vanilla_cup_legs(vanilla);
+    if (argc == 3 && std::string(argv[1]) == "--dump-fill") {
+        const J slot = J::parse(std::cin);
+        if (!parse(slot) || !bind_room(slot)) return 1;
+        std::ofstream out(argv[2]);
+        const auto *package = ap_content_plan_package(0);
+        if (!out || !package || package->fill_crate_count == 0) return 1;
+        out << package->fill_crate_count << '\n';
+        for (int i = 0; i < package->fill_crate_count; ++i) {
+            const auto &crate = package->fill_crates[i];
+            out << crate.pos[0] << ' ' << crate.pos[1] << ' ' << crate.pos[2] << ' ' << (int)crate.type << '\n';
+        }
+        return !out;
+    }
     if (argc > 1 && std::string(argv[1]) == "--probe") {
         std::string line;
         while (std::getline(std::cin, line)) {
@@ -96,6 +113,357 @@ int main(int argc, char **argv) {
             catch (const std::exception &) { std::cout << "REFUSE" << std::endl; }
         }
         return 0;
+    }
+    {
+        std::ifstream input("assets/track_fill/arabian-heights-day/a84dcf7132574b3b.json");
+        const J fill = J::parse(input);
+        const auto lev = fill.at("lev_sha256").get<std::string>();
+        const auto vrm = fill.at("vrm_sha256").get<std::string>();
+        ctr_content_package package{};
+        ctr_content_fill_weapon weapons[AP_CONTENT_MAX_FILL_WEAPONS];
+        expect(ap_content_track_fill_arcade("assets", lev.c_str(), lev.c_str(), 3, &package, weapons) == 0,
+               "standalone Arcade refuses fill for a mismatching VRM");
+        expect(ap_content_track_fill_arcade("assets", lev.c_str(), vrm.c_str(), 4, &package, weapons) == 0,
+               "standalone Arcade refuses a mismatching lap count");
+        expect(ap_content_track_fill_arcade("assets", lev.c_str(), vrm.c_str(), 3, &package, weapons) == 1 &&
+               package.fill_weapon_count == 27 && package.fill_fruit_count == 4 && package.fill_weapons == weapons,
+               "standalone Arcade stages Day's exact weapon and Wumpa crate sets");
+    }
+    {
+        std::ifstream input("tools/fixtures/content-plan/track-fill.json");
+        const J fill = J::parse(input);
+        auto set_fill_switch = [](bool enabled) {
+#ifdef _WIN32
+            _putenv_s("CTR_TRACK_FILL", enabled ? "1" : "");
+#else
+            if (enabled) setenv("CTR_TRACK_FILL", "1", 1);
+            else unsetenv("CTR_TRACK_FILL");
+#endif
+        };
+        // The room's track_fill_v1 is the opt-in: no launch switch needed.
+        set_fill_switch(false);
+        expect(parse(fill) && bind_room(fill) && ctr_cfg.schema_version == 19 && ap_content_plan_package(0) &&
+               ap_content_plan_package(0)->fill_crate_count == 66,
+               "a client without CTR_TRACK_FILL applies the fill of a track_fill_v1 room");
+        set_fill_switch(true);
+        const bool loaded = parse(fill) && bind_room(fill);
+        expect(loaded && ctr_cfg.schema_version == 19, "the opted-in client accepts the apworld fill fixture");
+        const auto *package = loaded ? ap_content_plan_package(0) : nullptr;
+        const auto &crates = fill.at("content_plan").at("packages").at(0).at("fill").at("families").at("time_crates");
+        expect(package && package->fill_crate_count == 66 && package->relic_targets[0] == 153600,
+               "the current room carries 66 TV World crates and the published tier targets");
+        if (package && package->fill_crate_count == (int)crates.size()) {
+            for (int i = 0; i < package->fill_crate_count; ++i) {
+                const auto &crate = package->fill_crates[i];
+                expect(crate.pos[0] == crates[i]["pos"][0] && crate.pos[1] == crates[i]["pos"][1] &&
+                       crate.pos[2] == crates[i]["pos"][2] && crate.type == crates[i]["type"],
+                       "the native crate position and type match the generator");
+            }
+        }
+        auto changed = fill;
+        changed["content_plan"]["packages"][0]["fill"]["families"]["time_crates"][0]["pos"][0] = 0;
+        refuse(changed, "a changed crate position fails the fill digest");
+        changed = fill;
+        changed["content_plan"]["packages"][0]["fill"]["counts"]["time_crates"] = 65;
+        refuse(changed, "the package cannot claim a count different from its fill");
+        changed = fill;
+        changed["content_plan"]["packages"][0]["laps"] = 7;
+        for (auto &track : changed["content_plan"]["tracks"])
+            if (track.value("package_id", "") == "package/tv-world/1.0.0") track["laps"] = 7;
+        refuse(changed, "matching package and track laps still need to match the frozen relic targets");
+        changed = fill;
+        changed["schema_version"] = changed["ctr_options"]["schema_version"] = 18;
+        refuse(changed, "a room with fill cannot use the old schema");
+
+        // WF1: Arabian Heights Day's 27 weapon crates. The 15 picked Item
+        // Box spots stand on 15 of them; sanity picks only the other 12.
+        std::ifstream day_input("tools/fixtures/content-plan/day-weapon-fill.json");
+        const J day = J::parse(day_input);
+        const bool day_loaded = parse(day) && bind_room(day);
+        expect(day_loaded && ctr_cfg.schema_version == 19, "the opted-in client accepts the Day weapon fill room");
+        const auto *day_package = day_loaded ? ap_content_plan_package(0) : nullptr;
+        const auto &weapons = day.at("content_plan").at("packages").at(0).at("fill").at("families").at("weapon_crates");
+        expect(day_package && day_package->fill_weapon_count == 27 && day_package->fill_crate_count == 0 &&
+               day_package->weapon_crates == 0 && !(day_package->capabilities & AP_CONTENT_CAP_RELIC),
+               "Day carries 27 filled weapon crates, no time crates and its measured zero");
+        for (int i = 0; day_package && i < day_package->fill_weapon_count && i < (int)weapons.size(); ++i) {
+            const auto &crate = day_package->fill_weapons[i];
+            expect(crate.pos[0] == weapons[i]["pos"][0] && crate.pos[1] == weapons[i]["pos"][1] &&
+                   crate.pos[2] == weapons[i]["pos"][2] && crate.rot[0] == weapons[i]["rot"][0] &&
+                   crate.rot[1] == weapons[i]["rot"][1] && crate.rot[2] == weapons[i]["rot"][2] &&
+                   crate.rank == weapons[i]["rank"], "the native weapon crate matches the generator");
+        }
+        const auto *day_sanity = day_loaded ? ap_content_plan_sanity("custom/arabian-heights-day/1.0.0") : nullptr;
+        expect(day_sanity && day_sanity->counts[0] == 27, "sanity counts the filled weapon crates");
+        std::set<int> picked;
+        for (const auto &spot : day["content_plan"]["item_boxes"]["spot_sets"])
+            if (spot["track_id"] == "custom/arabian-heights-day/1.0.0")
+                for (const auto &n : spot["picked"]) picked.insert(n.get<int>());
+        expect(picked.size() == 15, "the Day room picks 15 seats");
+        for (int n = 1; day_sanity && n <= 27; ++n)
+            expect((day_sanity->locations[0][n - 1] > 0) == !picked.count(n),
+                   "a weapon crate is a sanity check exactly when no AP box stands on it");
+        J day_changed;
+        for (auto &row : (day_changed = day)["content_plan"]["sanity"]["tracks"])
+            if (row["track_id"] == "custom/arabian-heights-day/1.0.0") {
+                row["weapon_crate"][0] = *picked.begin();
+                std::sort(row["weapon_crate"].begin(), row["weapon_crate"].end());
+            }
+        refuse(day_changed, "a seated weapon crate cannot be a sanity check too");
+        day_changed = day;
+        day_changed["content_plan"]["packages"][0]["fill"]["families"]["weapon_crates"][0]["rot"][1] = 0;
+        refuse(day_changed, "a changed weapon crate angle fails the fill digest");
+        day_changed = day;
+        day_changed["content_plan"]["packages"][0]["capabilities"]["weapon_crates"] = 4;
+        refuse(day_changed, "weapon crates fill only a LEV measured without weapon crates");
+        // Item Box Count 50 still seats at most 15 boxes on filled crates.
+        std::ifstream day50_input("tools/fixtures/content-plan/day-weapon-fill-50.json");
+        const J day50 = J::parse(day50_input);
+        expect(parse(day50) && bind_room(day50), "a count-50 Day fill room with 15 seats is accepted");
+        day_changed = day50;
+        day_changed["content_plan"]["packages"][0].erase("fill");
+        day_changed["content_plan"]["required_features"].erase(
+            std::find(day_changed["content_plan"]["required_features"].begin(),
+                      day_changed["content_plan"]["required_features"].end(), "track_fill_v1"));
+        day_changed["schema_version"] = day_changed["ctr_options"]["schema_version"] = 18;
+        refuse(day_changed, "without the fill a count-50 room must pick every spot");
+        // A BX3 track without AP spots seats its fallback boxes on its
+        // filled crates: Tribal Trials 1.0.0's nine, all seated.
+        std::ifstream tribal_input("tools/fixtures/content-plan/tribal-weapon-fill.json");
+        const J tribal = J::parse(tribal_input);
+        const bool tribal_loaded = parse(tribal) && bind_room(tribal);
+        expect(tribal_loaded, "the opted-in client accepts the Tribal Trials fallback fill room");
+        const ctr_content_pad *tribal_pad = nullptr;
+        for (int physical = 0; tribal_loaded && physical < 105 && !tribal_pad; ++physical) {
+            const auto *pad = ap_content_plan_pad(physical);
+            if (pad && pad->occupied && pad->package_index == 0) tribal_pad = pad;
+        }
+        expect(tribal_pad && tribal_pad->box_count == 9 && tribal_pad->box_crates == 9 && !tribal_pad->box_spots,
+               "Tribal Trials seats nine fallback boxes on its nine filled crates");
+        const auto *tribal_sanity = tribal_loaded ? ap_content_plan_sanity("custom/tribal-trials/1.0.0") : nullptr;
+        expect(tribal_sanity && tribal_sanity->counts[0] == 9, "sanity counts Tribal Trials' filled crates");
+        // WF1b (dowlle, 2026-11-26): filled weapon crates are Itemsanity and
+        // Hit Character routes through the crates no AP box takes over.
+        auto load = [&](const char *name) {
+            std::ifstream in(std::string("tools/fixtures/content-plan/") + name + ".json");
+            return J::parse(in);
+        };
+        auto pad_of_package = [&]() -> const ctr_content_pad * {
+            for (int physical = 0; physical < 105; ++physical) {
+                const auto *pad = ap_content_plan_pad(physical);
+                if (pad && pad->occupied && !pad->cup && pad->package_index == 0) return pad;
+            }
+            return nullptr;
+        };
+        auto routes_on = [](const J &slot, const std::string &kind, const std::string &track) {
+            int n = 0;
+            for (const auto &check : slot["content_plan"]["checks"])
+                if (check["kind"] == kind)
+                    for (const auto &route : check["routes"]) n += route["entry_id"] == "entry/" + track;
+            return n;
+        };
+        const J day_items = load("day-itemsanity");
+        expect(parse(day_items) && bind_room(day_items), "a Day-only pool with Itemsanity and Hit Character is admitted");
+        const auto *day_pad = pad_of_package();
+        expect(day_pad && day_pad->fill_weapon_route && day_pad->box_count == 15,
+               "Day keeps 12 free filled crates beside its 15 seats, so its pad routes the weapon checks");
+        expect(routes_on(day_items, "itemsanity", "custom/arabian-heights-day/1.0.0") == 22 * 2 &&
+               routes_on(day_items, "hit", "custom/arabian-heights-day/1.0.0") == 16 * 2,
+               "every Itemsanity and Hit check routes from Day's Trophy Race and CTR Challenge");
+        J forged = day_items;
+        for (auto &check : forged["content_plan"]["checks"])
+            if (check["kind"] == "itemsanity") check["routes"] = J::array();
+        refuse(forged, "a filled track's Itemsanity routes cannot be dropped");
+        const J seated = load("tribal-seated-itemsanity");
+        expect(parse(seated) && bind_room(seated), "a fully seated fallback fill room is admitted");
+        const auto *seated_pad = pad_of_package();
+        expect(seated_pad && !seated_pad->fill_weapon_route && seated_pad->box_count == 9 &&
+               !routes_on(seated, "itemsanity", "custom/tribal-trials/1.0.0") &&
+               !routes_on(seated, "hit", "custom/tribal-trials/1.0.0"),
+               "Tribal Trials with all nine crates seated is no weapon route");
+        forged = seated;
+        for (auto &check : forged["content_plan"]["checks"])
+            if (check["kind"] == "itemsanity" && !check["routes"].empty()) {
+                J route = check["routes"][0];
+                for (const auto &entry : seated["content_plan"]["entries"])
+                    if (entry.value("track_id", std::string()) == "custom/tribal-trials/1.0.0") route["entry_id"] = entry["id"];
+                for (const auto &pad : seated["content_plan"]["pads"])
+                    if (pad["entry_id"] == "entry/custom/tribal-trials/1.0.0") route["own_pad_id"] = pad["id"];
+                route["mode"] = "trophy";
+                check["routes"].push_back(route);
+            }
+        refuse(forged, "a fully seated filled track cannot carry an Itemsanity route");
+        const J free_room = load("tribal-free-itemsanity");
+        expect(parse(free_room) && bind_room(free_room), "a fallback fill room with free crates is admitted");
+        const auto *free_pad = pad_of_package();
+        expect(free_pad && free_pad->fill_weapon_route && free_pad->box_count == 5 &&
+               routes_on(free_room, "itemsanity", "custom/tribal-trials/1.0.0") > 0 &&
+               routes_on(free_room, "hit", "custom/tribal-trials/1.0.0") > 0,
+               "Tribal Trials at Item Box Count 5 keeps four free crates and routes both families");
+        const J usf_room = load("dark-ruins-usf-itemsanity");
+        expect(parse(usf_room) && bind_room(usf_room), "a filled track whose free crates all need USF is admitted");
+        // The client's YAML export leaves fruit_crates and loose_fruit out.
+        const J no_fruit = load("tribal-no-fruit-counts");
+        expect(!no_fruit["content_plan"]["packages"][0]["capabilities"].contains("fruit_crates") &&
+               parse(no_fruit) && bind_room(no_fruit), "a filled descriptor without fruit counts is admitted");
+        const auto *no_fruit_sanity = ap_content_plan_sanity("custom/tribal-trials/1.0.0");
+        int no_fruit_checks = 0;
+        for (int n = 0; no_fruit_sanity && n < 9; ++n) no_fruit_checks += no_fruit_sanity->locations[0][n] > 0;
+        expect(no_fruit_sanity && no_fruit_sanity->counts[0] == 9 && no_fruit_sanity->counts[1] == 0 &&
+               no_fruit_sanity->counts[2] == 0 && no_fruit_checks == 4,
+               "its four free filled crates are Weapon Crate checks, its unstated fruit none");
+        set_fill_switch(false);
+        expect(parse(day) && bind_room(day) && ap_content_plan_package(0) &&
+               ap_content_plan_package(0)->fill_weapon_count == 27,
+               "a client without CTR_TRACK_FILL applies the Day weapon fill room");
+    }
+    {
+        // JB1: a hand-placed weapon-only fill has no donor; `source` names its
+        // review and is allowed and required only then (apworld track_fill).
+        std::ifstream input("tools/fixtures/content-plan/jb1-authored-fill.json");
+        const J room = J::parse(input);
+        int jb = -1;
+        const auto &packages = room.at("content_plan").at("packages");
+        for (size_t i = 0; i < packages.size(); ++i)
+            if (packages[i].at("id") == "package/jungle-boogie-n-gage/1.0.0") jb = (int)i;
+        expect(jb >= 0, "the JB1 room carries Jungle Boogie N-Gage");
+        auto rehash = [](J &fill) {
+            J data = fill;
+            data.erase("fill_sha256");
+            const std::string canonical = data.dump();
+            NativeSha256Ctx ctx;
+            unsigned char digest[NATIVE_SHA256_DIGEST_BYTES];
+            char hex[NATIVE_SHA256_HEX_BYTES];
+            NativeSha256_Init(&ctx);
+            NativeSha256_Update(&ctx, canonical.data(), canonical.size());
+            NativeSha256_Final(&ctx, digest);
+            NativeSha256_ToHex(digest, hex);
+            fill["fill_sha256"] = std::string(hex);
+        };
+        auto refuse_for = [&](const std::function<void(J &)> &change, const char *reason, const std::string &why) {
+            J changed = room;
+            J &fill = changed["content_plan"]["packages"][jb]["fill"];
+            change(fill);
+            rehash(fill);
+            refuse(changed, why);
+            expect(std::strstr(ap_seedcfg_reject_reason(), reason) != nullptr,
+                   why + " (reason: " + ap_seedcfg_reject_reason() + ")");
+        };
+#ifdef _WIN32
+        _putenv_s("CTR_TRACK_FILL", "");
+#else
+        unsetenv("CTR_TRACK_FILL");
+#endif
+        const bool loaded = jb >= 0 && parse(room) && bind_room(room);
+        const auto *pkg = loaded ? ap_content_plan_package(jb) : nullptr;
+        expect(loaded && ctr_cfg.schema_version == 19 && pkg && pkg->fill_weapon_count == 16 &&
+               pkg->fill_crate_count == 0,
+               "the generated JB1 room with 16 authored crates is accepted without CTR_TRACK_FILL");
+        if (jb >= 0) {
+            J same = room["content_plan"]["packages"][jb]["fill"];
+            rehash(same);
+            expect(same == room["content_plan"]["packages"][jb]["fill"],
+                   "the native fill hash covers the authored source like the apworld");
+            {
+                J changed = room;
+                changed["content_plan"]["packages"][jb]["fill"]["source"]["provenance"] = "jb1-other";
+                refuse(changed, "the fill digest covers the authored source");
+            }
+            refuse_for([](J &f) {
+                f["donors"] = J::array({{{"lev_sha256", std::string(64, 'a')}, {"road_sha256", std::string(64, 'b')},
+                                         {"kind", "identical"}, {"overlap", 100000}}});
+            }, "unsupported or incomplete record fields", "a fill with donors refuses an authored source");
+            refuse_for([](J &f) { f.erase("source"); }, "unsupported or incomplete record fields",
+                       "empty donors without an authored source are refused");
+            refuse_for([](J &f) { f["source"]["kind"] = "ruled"; }, "invalid authored track fill source",
+                       "an authored source must say authored");
+            refuse_for([](J &f) { f["source"]["provenance"] = "JB1 Jungle"; }, "invalid authored track fill source",
+                       "an authored provenance is a lowercase hyphenated key");
+            refuse_for([](J &f) { f["source"]["provenance"] = std::string(65, 'a'); }, "invalid authored track fill source",
+                       "an authored provenance has at most 64 characters");
+            refuse_for([](J &f) { f["source"]["reviewer"] = "x"; }, "unsupported or incomplete record fields",
+                       "an authored source has exactly kind and provenance");
+            refuse_for([](J &f) {
+                f["families"]["weapon_crates"][0]["rank_source"] = "donor_ruling";
+            }, "an authored track fill requires weapon crates ranked on the target alone",
+               "an authored crate cannot take a donor_ruling rank");
+            refuse_for([](J &f) {
+                f["families"]["time_crates"] = J::array({{{"pos", J::array({0, 0, 0})}, {"type", 1}}});
+                f["counts"]["time_crates"] = 1;
+                f["relic_targets"] = nullptr;
+            }, "an authored track fill requires weapon crates ranked on the target alone",
+               "an authored fill cannot carry a time crate");
+        }
+    }
+    {
+        std::ifstream fixture("tools/fixtures/content-plan/oxide-pickups.jsonl");
+        std::string line;
+        int rows = 0;
+        while (std::getline(fixture, line)) {
+            const J row = J::parse(line), slot = row["slot_data"];
+            const std::string tag = row["tag"];
+            ++rows;
+            expect(parse(slot) && bind_room(slot), tag + ": pickup room parses and binds");
+            const bool omitted = tag == "first-only";
+            const auto *sanity = ap_content_plan_sanity_boss(4);
+            expect((sanity == nullptr) == omitted, tag + ": early boss pickup table matches location membership");
+            expect((ap_content_plan_bosses()->wumpa[4] == 0) == omitted,
+                   tag + ": early Reach 10 award matches location membership");
+            if (omitted) {
+                auto bad = slot;
+                bad["content_plan"]["required_features"].erase(
+                    std::remove(bad["content_plan"]["required_features"].begin(),
+                                bad["content_plan"]["required_features"].end(), J("repeatable_pickups_v1")),
+                    bad["content_plan"]["required_features"].end());
+                refuse(bad, "omitted pickups require the new feature marker");
+                bad = slot;
+                bad["content_plan"]["pads"][0].erase("entry_id");
+                refuse(bad, "missing pickup pad entry id refuses without aborting");
+                bad = slot;
+                bad["content_plan"]["encounters"][0].erase("entry_id");
+                refuse(bad, "missing pickup encounter entry id refuses without aborting");
+                bad = slot;
+                bad["content_plan"]["required_features"].push_back("tizi_mask_v1");
+                refuse(bad, "Tizi Mask feature on an unrelated track refuses");
+            }
+        }
+        expect(rows == 12, "all twelve old/new pickup fixtures run");
+    }
+    {
+        // A6-48: a venue whose only route is the Final Challenge (garage 4,
+        // encounter 5) has no lap, Reach 10 Wumpa or pickup checks of its own
+        // in a new room; a pre-feature room keeps them.
+        std::ifstream fixture("tools/fixtures/content-plan/final-only-venue.jsonl");
+        std::string line;
+        int rows = 0;
+        while (std::getline(fixture, line)) {
+            const J row = J::parse(line), slot = row["slot_data"];
+            const std::string tag = row["tag"];
+            ++rows;
+            expect(parse(slot) && bind_room(slot), tag + ": final venue room parses and binds");
+            const bool legacy = tag.rfind("legacy-", 0) == 0, station = tag.find("station-final") != std::string::npos;
+            const bool omitted = !legacy && tag != "vortex-pad";
+            const auto &features = slot["content_plan"]["required_features"];
+            const bool marked = std::find(features.begin(), features.end(), J("final_only_venue_v1")) != features.end();
+            expect(marked == omitted, tag + ": feature marker matches the omission");
+            expect((ap_content_plan_sanity_boss(5) == nullptr) == omitted, tag + ": final pickup table matches location membership");
+            expect((ap_content_plan_bosses()->wumpa[5] == 0) == omitted, tag + ": final Reach 10 award matches location membership");
+            // Oxide Station's lap keeps its First Challenge route, so the final still pays it.
+            expect((ap_content_plan_bosses()->lap[5] == 0) == (omitted && !station), tag + ": final lap award matches location membership");
+            expect(ap_content_plan_bosses()->lap[4] != 0, tag + ": the First Challenge lap stays");
+            auto bad = slot;
+            if (marked) {
+                bad["content_plan"]["required_features"].erase(
+                    std::remove(bad["content_plan"]["required_features"].begin(),
+                                bad["content_plan"]["required_features"].end(), J("final_only_venue_v1")),
+                    bad["content_plan"]["required_features"].end());
+                refuse(bad, tag + ": omitted final venue checks require the feature marker");
+            } else if (legacy) {
+                bad["content_plan"]["required_features"].push_back("final_only_venue_v1");
+                refuse(bad, tag + ": the marker on a room that kept its final venue checks refuses");
+            }
+        }
+        expect(rows == 7, "all seven final venue fixtures run");
     }
     {
         J sanity;
@@ -125,13 +493,146 @@ int main(int argc, char **argv) {
         bad = sanity;
         for (auto &check : bad["content_plan"]["checks"]) if (check["kind"] == "weapon_crate") { check["routes"][0]["award"] = "box"; break; }
         refuse(bad, "sanity forged route refuses");
+        // Maintainer ruling, 2026-11-10: Roo's Tubes Weapon Crate 9 is a dev-placed crate outside the track, on the reviewed exclusion list.
+        expect(parse(sanity) && bind_room(sanity), "sanity room parses again after the refusal cases");
+        const auto *roo = ap_content_plan_sanity("retail:6");
+        expect(roo != nullptr && roo->locations[0][8] == 0 && roo->locations[0][9] > 0, "Roo's Tubes crate 9 is never a check");
+        // Forge a fully consistent room that picks crate 9 in place of crate 10: only the exclusion can refuse it.
+        bad = sanity;
+        for (auto &row : bad["content_plan"]["sanity"]["tracks"]) if (row["track_id"] == "retail:6") row["weapon_crate"][8] = 9;
+        for (auto &check : bad["content_plan"]["checks"]) if (check["location"] == 35029041) {
+            check["location"] = 35029040; check["display_name"] = "Roo's Tubes: Weapon Crate 9";
+        }
+        refuse(bad, "Roo's Tubes excluded crate 9 forged into the picks refuses");
+        // Maintainer ruling, 2026-11-10 18:03 CET (A4-41): Hot Air Skyway Wumpa Crate 4 hangs under the road and
+        // is on the same exclusion list, keyed by exact LEV and model family. Its code stays registered.
+        expect(parse(sanity) && bind_room(sanity), "sanity room parses again before the Skyway cases");
+        const auto *sky = ap_content_plan_sanity("retail:7");
+        expect(sky != nullptr && sky->locations[1][2] > 0 && sky->locations[1][3] == 0, "Hot Air Skyway Wumpa crate 4 is never a check");
+        expect(sky != nullptr && sky->locations[0][3] > 0 && sky->counts[1] == 4, "Hot Air Skyway weapon crate 4 and the crate count are untouched");
+        // Forge a fully consistent room that also picks Wumpa crate 4 with its own check: only the exclusion can refuse it.
+        bad = sanity;
+        for (auto &row : bad["content_plan"]["sanity"]["tracks"]) if (row["track_id"] == "retail:7") row["wumpa_crate"].push_back(4);
+        {
+            auto extra = *std::find_if(bad["content_plan"]["checks"].begin(), bad["content_plan"]["checks"].end(),
+                                       [](const J &c) { return c["location"] == 35029794; });
+            extra["location"] = 35029795; extra["display_name"] = "Hot Air Skyway: Wumpa Crate 4";
+            bad["content_plan"]["checks"].push_back(extra);
+        }
+        refuse(bad, "Hot Air Skyway excluded Wumpa crate 4 forged into the picks refuses");
+    }
+    {
+        // A4-52, ruling 2026-11-11: all difficulty/Blue Fire/boost-mode combinations.
+        std::ifstream fixture("tools/fixtures/content-plan/object-rulings.jsonl");
+        std::string line;
+        int rows = 0;
+        while (std::getline(fixture, line)) {
+            const J sample = J::parse(line);
+            const J room = sample["slot_data"];
+            const bool removed = sample["difficulty"] != "hard" && (sample["boost"] == "off" || !sample["blue"].get<bool>());
+            expect(parse(room) && bind_room(room), "object ruling room parses and binds");
+            const auto *record = ap_content_plan_sanity("custom/tv-world/1.1.0");
+            expect(record && record->counts[1] == 9, "TV World retains physical count");
+            if (record) for (int n = 1; n <= 9; ++n)
+                expect((record->locations[1][n - 1] == 0) == (removed && n >= 3 && n <= 6), "TV World selected ordinal slots");
+            if (record) for (int n = 0; n < 19; ++n)
+                expect(record->locations[0][n] > 0, "TV World weapon crates remain selected");
+            for (const char *key : {"logic_difficulty", "boost_blue_fire"}) {
+                auto bad = room;
+                bad["content_plan"]["sanity"].erase(key);
+                refuse(bad, "unpaired sanity selection settings refuse");
+            }
+            if (removed) {
+                auto bad = room;
+                for (auto &row : bad["content_plan"]["sanity"]["tracks"])
+                    if (row["track_id"] == "custom/tv-world/1.1.0") row["wumpa_crate"].insert(row["wumpa_crate"].begin() + 2, 3);
+                auto extra = *std::find_if(bad["content_plan"]["checks"].begin(), bad["content_plan"]["checks"].end(),
+                                           [](const J &c) { return c["location"] == 37210065; });
+                extra["location"] = 37210066; extra["display_name"] = "TV World: Wumpa Crate 3";
+                bad["content_plan"]["checks"].push_back(extra);
+                refuse(bad, "TV World removed crate forged into room refuses");
+            }
+            ++rows;
+        }
+        expect(rows == 18, "all object ruling fixtures exercised");
+    }
+    {
+        // Project ruling 2026-12-06: North Pole 1.1.0 Wumpa Crate 2 needs Boost 2 on hard and
+        // Blue Fire Boost 3 on easy/medium, or leaves the pool. Catalog 8 only; version 7 rooms keep it.
+        std::ifstream fixture("tools/fixtures/content-plan/north-pole-crate.jsonl");
+        std::string line;
+        int rows = 0, older = 0;
+        const char *np = "custom/north-pole/1.1.0";
+        const int64_t crate2 = 37206865;
+        while (std::getline(fixture, line)) {
+            const J sample = J::parse(line);
+            const J room = sample["slot_data"];
+            const bool hard = sample["difficulty"] == "hard", boost = sample["boost"] != "off";
+            const bool current = sample["version"] == 8;
+            const bool removed = current && !hard && !(boost && sample["blue"].get<bool>());
+            expect(parse(room) && bind_room(room), "North Pole crate room parses and binds");
+            const auto *record = ap_content_plan_sanity(np);
+            expect(record && record->counts[1] == 3, "North Pole retains its three Wumpa crates");
+            if (record) for (int n = 1; n <= 3; ++n)
+                expect((record->locations[1][n - 1] == 0) == (removed && n == 2), "North Pole selected crate slots");
+            const int rank = !current || !boost || removed ? 0 : hard ? 2 : 3;
+            expect(ap_content_plan_check_boost(crate2) == rank, "North Pole Wumpa Crate 2 boost rank");
+            expect(ap_content_plan_check_boost(crate2 - 1) == 0 && ap_content_plan_check_boost(crate2 + 1) == 0,
+                   "North Pole Wumpa Crates 1 and 3 keep no boost rank");
+            if (current) {
+                auto bad = room;
+                bad["content_plan"]["track_ruling_sources"]["version"] = 9;
+                refuse(bad, "a catalog newer than this build refuses");
+            } else {
+                ++older;
+                expect(!room["content_plan"].contains("track_ruling_sources"), "version 7 room carries no ruling sources");
+            }
+            if (removed) {
+                auto bad = room;
+                for (auto &row : bad["content_plan"]["sanity"]["tracks"])
+                    if (row["track_id"] == np) row["wumpa_crate"] = J::array({1, 2, 3});
+                auto extra = *std::find_if(bad["content_plan"]["checks"].begin(), bad["content_plan"]["checks"].end(),
+                                           [&](const J &c) { return c["location"] == crate2 - 1; });
+                extra["location"] = crate2; extra["display_name"] = "North Pole: Wumpa Crate 2";
+                bad["content_plan"]["checks"].push_back(extra);
+                refuse(bad, "North Pole removed crate forged into a catalog 8 room refuses");
+                auto stale = room;
+                stale["content_plan"]["track_ruling_sources"]["version"] = 7;
+                refuse(stale, "a catalog 8 selection relabelled as catalog 7 refuses");
+            }
+            ++rows;
+        }
+        expect(rows == 21 && older == 3, "all North Pole crate fixtures exercised");
+    }
+    {
+        // Synthetic catalog rows exercise the production lookup without
+        // publishing a ruling for either historical Coco Park copy.
+        const std::string st_patrick_pin(64, 'a'), anniversary_pin(64, 'b'), new_pin(64, 'c');
+        const J rules = J::array({{
+            {"content_id", "coco-park-2025"}, {"kind", "wumpa_crate"}, {"ordinal", 1},
+            {"revision", "1.0.0"}, {"lev_sha256", st_patrick_pin}, {"since", 2}, {"hard_rank", 2}
+        }});
+        const J st_patrick_review = J::array({{{"revision", "1.0.0"}, {"lev_sha256", st_patrick_pin}}});
+        const J anniversary_review = J::array({{{"revision", "1.0.0"}, {"lev_sha256", anniversary_pin}}});
+        const auto *carried = content_plan::object_ruling(rules, "release-st-patrick-adventure-slot-55",
+            "wumpa_crate", 1, "2.0.0", new_pin, &st_patrick_review, 2, false);
+        expect(carried && carried->at("hard_rank") == 2, "historical key carries its own reviewed object ruling");
+        expect(!content_plan::object_ruling(rules, "crash-30anniversary-adventure-track-26",
+            "wumpa_crate", 1, "2.0.0", new_pin, &anniversary_review, 2, false),
+            "patch copies sharing a block keep their reviewed object rulings separate");
+        expect(!content_plan::object_ruling(rules, "release-st-patrick-adventure-slot-55",
+            "wumpa_crate", 1, "2.0.0", new_pin, &st_patrick_review, 1, false),
+            "historical key cannot carry a row added after the room's catalog version");
     }
     J base, extras;
     std::ifstream("tools/fixtures/content-plan/baseline.json") >> base;
     std::ifstream("tools/fixtures/content-plan/starts-extras.json") >> extras;
     expect(parse(base) && !ap_content_plan_active() && !ap_content_plan_pad(3), "parsed plan is not admitted before room binding");
+    expect(ap_content_plan_room_identity() == 0, "an unbound plan has no room identity");
     expect(bind_room(base) && ap_content_plan_active(), "actual generated room binds");
     const uint64_t original_epoch = ap_content_plan_epoch();
+    const uint64_t room_identity = ap_content_plan_room_identity();
+    expect(room_identity != 0, "a bound plan supplies a room identity from admission");
     expect(original_epoch != 0, "nonzero admitted epoch");
     int occupied = 0, custom = 0, empty = 0;
     for (int id = 0; id <= 110; ++id) {
@@ -172,11 +673,17 @@ int main(int argc, char **argv) {
     expect(parse(base) && bind_room(base), "return to original plan");
     const uint64_t reconnect_epoch = ap_content_plan_epoch();
     expect(parse(base) && bind_room(base) && ap_content_plan_epoch() == reconnect_epoch, "same room reconnect preserves epoch");
+    expect(ap_content_plan_room_identity() == room_identity, "same plan bind has stable identity across intervening rooms");
     expect(parse(base) && bind_room(base, "seed-B") && ap_content_plan_epoch() != original_epoch, "different seed invalidates old epoch");
+    expect(ap_content_plan_room_identity() != room_identity, "different seed changes the room identity");
     auto previous = ap_content_plan_epoch();
+    auto previous_identity = ap_content_plan_room_identity();
     expect(parse(base) && bind_room(base, "seed-B", 1) && ap_content_plan_epoch() != previous, "different team invalidates old epoch");
+    expect(ap_content_plan_room_identity() != previous_identity, "different team changes the room identity");
     previous = ap_content_plan_epoch();
+    previous_identity = ap_content_plan_room_identity();
     expect(parse(base) && bind_room(base, "seed-B", 1, 2) && ap_content_plan_epoch() != previous, "different slot invalidates old epoch");
+    expect(ap_content_plan_room_identity() != previous_identity, "different slot changes the room identity");
     previous = ap_content_plan_epoch();
     expect(parse(extras) && bind_room(extras, "seed-B", 1, 2) && ap_content_plan_epoch() != previous, "changed plan invalidates epoch");
     const auto *key = ap_content_plan_item(35010014);
@@ -400,6 +907,68 @@ int main(int argc, char **argv) {
     package_refuses("repeated track key", [](J &p) { p[1]["content_id"] = "fixture-loop"; p[1]["id"] = "package/fixture-loop/3"; p[1]["revision"] = "3"; });
     package_refuses("repeated uuid", [](J &p) { p[1]["uuid"] = p[0]["uuid"]; });
     package_refuses("repeated file pair", [](J &p) { p[1]["files"] = p[0]["files"]; });
+    // Merged mode builds: `relic_files`, a second LEV then VRM pair served for
+    // a Relic Race only. Same shape as `files`; refusals match the apworld.
+    {
+        const auto relic_pair = [] {
+            return J::array({J{{"role", "lev"}, {"sha256", std::string(64, 'e')}, {"bytes", 1300000}, {"format", "ctr-lev"}, {"format_version", 1}},
+                             J{{"role", "vrm"}, {"sha256", std::string(64, 'f')}, {"bytes", 450000}, {"format", "ctr-vrm"}, {"format_version", 1}}});
+        };
+        J good = open; good["content_plan"]["packages"][0]["relic_files"] = relic_pair();
+        good["content_plan"]["packages"][0]["relic_revision"] = "2.2";
+        expect(parse(good) && bind_room(good, "seed-RF"), "relic_files with relic_revision admits");
+        {
+            const auto *pkg = ap_content_plan_package(0);
+            expect(pkg && pkg->has_relic_files && std::string(pkg->relic_lev_sha256) == std::string(64, 'e') &&
+                   std::string(pkg->relic_vrm_sha256) == std::string(64, 'f') && pkg->relic_lev_bytes == 1300000 &&
+                   pkg->relic_vrm_bytes == 450000 && std::string(pkg->relic_revision) == "2.2",
+                   "relic pair parsed beside the main pair");
+            expect(pkg && std::string(pkg->lev_sha256).rfind("a1", 0) == 0 && pkg->lev_bytes == 1234567,
+                   "the main pair keeps its pins");
+            const auto *other = ap_content_plan_package(1);
+            expect(other && !other->has_relic_files && other->relic_revision[0] == 0, "a package without relic_files has none");
+        }
+        good = open; good["content_plan"]["packages"][0]["relic_files"] = relic_pair();
+        expect(parse(good), "relic_files without relic_revision admits");
+        good["content_plan"]["packages"][0]["evidence"] = J::array({J{{"capability", "relic"},
+            {"file_hashes", J::array({std::string(64, 'e'), good["content_plan"]["packages"][0]["files"][0]["sha256"]})},
+            {"verifier", "v"}, {"revision", 1}, {"level", "structural"}}});
+        expect(parse(good), "evidence may name a pin from either pair");
+        good = open; good["content_plan"]["packages"][0]["relic_files"] = relic_pair();
+        good["content_plan"]["packages"][0]["relic_files"][0]["sha256"] = good["content_plan"]["packages"][0]["files"][0]["sha256"];
+        expect(parse(good), "a relic pair sharing only the LEV with the main pair admits");
+    }
+    const auto set_relic = [](J &p, const std::function<void(J &)> &tweak = nullptr) {
+        p[0]["relic_files"] = J::array({J{{"role", "lev"}, {"sha256", std::string(64, 'e')}, {"bytes", 1300000}, {"format", "ctr-lev"}, {"format_version", 1}},
+                                         J{{"role", "vrm"}, {"sha256", std::string(64, 'f')}, {"bytes", 450000}, {"format", "ctr-vrm"}, {"format_version", 1}}});
+        if (tweak) tweak(p);
+    };
+    package_refuses("relic_files equal to files", [&](J &p) { set_relic(p, [](J &q) { q[0]["relic_files"] = q[0]["files"]; }); });
+    package_refuses("relic_files reversed", [&](J &p) { set_relic(p, [](J &q) { std::swap(q[0]["relic_files"][0], q[0]["relic_files"][1]); }); });
+    package_refuses("relic_files single pin", [&](J &p) { set_relic(p, [](J &q) { q[0]["relic_files"].erase(1); }); });
+    package_refuses("relic_files third pin", [&](J &p) { set_relic(p, [](J &q) { q[0]["relic_files"].push_back(q[0]["relic_files"][1]); }); });
+    package_refuses("relic_files not an array", [&](J &p) { set_relic(p, [](J &q) { q[0]["relic_files"] = "x"; }); });
+    package_refuses("relic_files uppercase hash", [&](J &p) { set_relic(p, [](J &q) { q[0]["relic_files"][0]["sha256"] = std::string(64, 'E'); }); });
+    package_refuses("relic_files short hash", [&](J &p) { set_relic(p, [](J &q) { q[0]["relic_files"][1]["sha256"] = std::string(63, 'f'); }); });
+    package_refuses("relic_files LEV over 16 MiB", [&](J &p) { set_relic(p, [](J &q) { q[0]["relic_files"][0]["bytes"] = 16 * 1024 * 1024 + 1; }); });
+    package_refuses("relic_files VRM over 4 MiB", [&](J &p) { set_relic(p, [](J &q) { q[0]["relic_files"][1]["bytes"] = 4 * 1024 * 1024 + 1; }); });
+    package_refuses("relic_files zero bytes", [&](J &p) { set_relic(p, [](J &q) { q[0]["relic_files"][0]["bytes"] = 0; }); });
+    package_refuses("relic_files wrong format", [&](J &p) { set_relic(p, [](J &q) { q[0]["relic_files"][1]["format"] = "ctr-lev"; }); });
+    package_refuses("relic_files wrong role", [&](J &p) { set_relic(p, [](J &q) { q[0]["relic_files"][0]["role"] = "vrm"; }); });
+    package_refuses("relic_files format version 2", [&](J &p) { set_relic(p, [](J &q) { q[0]["relic_files"][0]["format_version"] = 2; }); });
+    package_refuses("relic_files extra pin key", [&](J &p) { set_relic(p, [](J &q) { q[0]["relic_files"][0]["path"] = "x"; }); });
+    package_refuses("relic_files without the relic capability", [&](J &p) { set_relic(p); p[0]["capabilities"]["relic"] = false; p[0].erase("relic_targets"); });
+    package_refuses("relic_files without relic_targets", [&](J &p) { set_relic(p); p[0].erase("relic_targets"); });
+    package_refuses("relic_files on a package without relic", [&](J &p) { p[1]["relic_files"] = p[0]["files"]; p[1]["relic_files"][0]["sha256"] = std::string(64, 'e'); });
+    package_refuses("relic_revision with unsupported characters", [&](J &p) { set_relic(p); p[0]["relic_revision"] = ".2"; });
+    package_refuses("relic_revision without relic_files", [&](J &p) { p[0]["relic_revision"] = "2.2"; });
+    package_refuses("relic_revision not text", [&](J &p) { set_relic(p); p[0]["relic_revision"] = 2; });
+    package_refuses("relic pair repeats another package's file pair", [&](J &p) { set_relic(p, [](J &q) { q[0]["relic_files"] = q[1]["files"]; }); });
+    package_refuses("relic pair repeats another package's relic pair", [&](J &p) {
+        set_relic(p); p[1]["relic_files"] = p[0]["relic_files"]; p[1]["capabilities"]["relic"] = true; p[1]["relic_targets"] = p[0]["relic_targets"]; });
+    package_refuses("evidence names a hash of no pair", [&](J &p) {
+        set_relic(p); p[0]["evidence"] = J::array({J{{"capability", "relic"}, {"file_hashes", J::array({std::string(64, '9')})},
+                                                     {"verifier", "v"}, {"revision", 1}, {"level", "structural"}}}); });
     {
         J bad = open;
         for (auto &t : bad["content_plan"]["tracks"]) if (t["origin"] == "custom" && t["laps"] == 3) t["laps"] = 7;
@@ -407,10 +976,8 @@ int main(int argc, char **argv) {
         bad = open; bad["content_plan"]["packages"][1]["capabilities"]["arcade"] = false;
         refuse(bad, "open package: Trophy track without the arcade capability");
     }
-    // Track identity (#133 PR 2 review): native holds the apworld's named-block
-    // table, so a key with a block must use exactly that block and name, a key
-    // without one takes its generic slot, and a generic room title never takes
-    // a retail or named track's name or repeats another check's name.
+    // Named ownership is frozen. A room generated before a block was minted
+    // keeps its generic slot and may use a title that was reserved later.
     {
         auto track_of = [](J &plan, const std::string &key) -> J & {
             for (auto &t : plan["tracks"]) if (t.value("package_id", "").rfind("package/" + key + "/", 0) == 0) return t;
@@ -423,9 +990,40 @@ int main(int argc, char **argv) {
         auto identity_refuses = [&](const std::string &why, const std::function<void(J &)> &change) {
             J bad = open; change(bad["content_plan"]); refuse(bad, "track identity: " + why);
         };
-        identity_refuses("named key moved to a generic slot", [&](J &p) {
-            J &t = track_of(p, "tv-world"); t.erase("named_block");
-            J &c = check_of(p, t["id"]); c["location"] = 35016301; });
+        J older = open;
+        J &older_plan = older["content_plan"];
+        J &promoted = track_of(older_plan, "tv-world");
+        promoted.erase("named_block");
+        check_of(older_plan, promoted["id"])["location"] = 35016301;
+        expect(parse(older) && bind_room(older), "legacy generic room binds after its track key gets a block");
+        J alias_room = open;
+        J &alias_plan = alias_room["content_plan"];
+        const std::string key = "release-st-patrick-adventure-slot-55";
+        const std::string package_id = "package/" + key + "/1.1.0";
+        const std::string track_id = "custom/" + key + "/1.1.0";
+        const std::string entry_id = "entry/" + track_id;
+        J &package = alias_plan["packages"][1];
+        package["content_id"] = key;
+        package["id"] = package_id;
+        J &track = track_of(alias_plan, "tv-world");
+        track["package_id"] = package_id;
+        track["id"] = track_id;
+        track["named_block"] = 15;
+        track["room_title"] = "Coco Park 2025";
+        for (auto &entry : alias_plan["entries"]) {
+            if (entry.value("track_id", "") == "custom/tv-world/1.1.0") {
+                entry["track_id"] = track_id;
+                entry["id"] = entry_id;
+            }
+        }
+        for (auto &pad : alias_plan["pads"])
+            if (pad["entry_id"] == "entry/custom/tv-world/1.1.0") pad["entry_id"] = entry_id;
+        J &check = check_of(alias_plan, "custom/tv-world/1.1.0");
+        check["owner"] = track_id;
+        check["location"] = 35200000 + 200 * 15;
+        check["display_name"] = "Coco Park 2025: Trophy Race";
+        check["routes"][0]["entry_id"] = entry_id;
+        expect(parse(alias_room) && bind_room(alias_room), "historical Coco Park key binds on named block 15");
         identity_refuses("unnamed key given North Pole's block, name and check", [&](J &p) {
             J &t = track_of(p, "fixture-loop"); t["named_block"] = 53; t["room_title"] = "North Pole";
             J &c = check_of(p, t["id"]); c["location"] = 35200000 + 200 * 53; c["display_name"] = "North Pole: Trophy Race"; });
@@ -440,7 +1038,14 @@ int main(int argc, char **argv) {
             J &t = track_of(p, "fixture-loop"); t["room_title"] = title;
             check_of(p, t["id"])["display_name"] = title + ": Trophy Race"; };
         identity_refuses("generic room title equal to the named track in the seed", [&](J &p) { retitle(p, "TV World"); });
-        identity_refuses("generic room title equal to a named track outside the seed", [&](J &p) { retitle(p, "north pole"); });
+        retitle(older_plan, "north pole");
+        older_plan["room_compatibility"] = 1;
+        expect(parse(older) && bind_room(older), "stamped generic room keeps its title after an unrelated block is added");
+        J unknown_format = older;
+        unknown_format["content_plan"]["room_compatibility"] = 2;
+        refuse(unknown_format, "unknown room compatibility format");
+        expect(std::strstr(ctr_cfg.seed_reject_reason, "unsupported room compatibility format"),
+               "the parser keeps the exact compatibility refusal reason");
         identity_refuses("generic room title equal to a retail track", [&](J &p) { retitle(p, "Crash Cove"); });
         J good = open; retitle(good["content_plan"], "Crash Cove (Custom)");
         expect(parse(good), "track identity: a suffixed generic room title admits");
@@ -459,6 +1064,28 @@ int main(int argc, char **argv) {
         expect(parse(two_generic("TV Park")), "track identity: two generic tracks with distinct titles admit");
         refuse(two_generic("Fixture Loop"), "track identity: two generic tracks with one room title");
         refuse(two_generic("FIXTURE LOOP"), "track identity: room titles compare without case");
+    }
+    // The paired apworld froze this wire before TV World and North Pole were
+    // added to the named registry. Native has always read box spots from it.
+    {
+        J older;
+        std::ifstream("tools/fixtures/content-plan/older-room.json") >> older;
+        const bool bound = parse(older) && bind_room(older);
+        expect(bound, "saved room parses and binds after a key and a title are registered");
+        int generic = 0, spot_pads = 0;
+        for (int physical = 0; bound && physical <= 102; ++physical) {
+            const auto *pad = ap_content_plan_pad(physical);
+            if (!pad || !pad->occupied) continue;
+            if (std::string(pad->room_title) == "TV World" || std::string(pad->room_title) == "North Pole") {
+                expect(pad->named_block == -1 && pad->custom_slot > 0, "saved track keeps its generic identity");
+                ++generic;
+            }
+            if (pad->box_spots) {
+                expect(pad->box_count == 7, "saved spot count remains seven");
+                ++spot_pads;
+            }
+        }
+        expect(generic == 2 && spot_pads == 1, "saved room exposes its two tracks and its retail spots");
     }
     // Track modes (#133 PR 3): the paired apworld's plan with all three modes,
     // two stages and a mode order drawn per pad, on the 18 retail tracks and
@@ -815,6 +1442,16 @@ int main(int argc, char **argv) {
         cv_refuse("Cortex Vortex standalone laps three", [&](J &p) { cv_track(p)["standalone_laps"] = 3; });
         cv_refuse("Cortex Vortex standalone laps seven", [&](J &p) { cv_track(p)["standalone_laps"] = 7; });
         cv_refuse("Cortex Vortex standalone laps not an integer", [&](J &p) { cv_track(p)["standalone_laps"] = 2.5; });
+        // A4-70 (ruled 2026-11-12): relic_laps is exactly 3, only beside standalone_laps.
+        cv_refuse("Cortex Vortex relic laps without standalone laps", [&](J &p) { cv_track(p)["relic_laps"] = 3; });
+        cv_refuse("Cortex Vortex relic laps two", [&](J &p) { cv_track(p)["standalone_laps"] = 2; cv_track(p)["relic_laps"] = 2; });
+        cv_refuse("Cortex Vortex relic laps one", [&](J &p) { cv_track(p)["standalone_laps"] = 2; cv_track(p)["relic_laps"] = 1; });
+        cv_refuse("Cortex Vortex relic laps four", [&](J &p) { cv_track(p)["standalone_laps"] = 2; cv_track(p)["relic_laps"] = 4; });
+        cv_refuse("Cortex Vortex relic laps seven", [&](J &p) { cv_track(p)["standalone_laps"] = 2; cv_track(p)["relic_laps"] = 7; });
+        cv_refuse("Cortex Vortex relic laps not an integer", [&](J &p) { cv_track(p)["standalone_laps"] = 2; cv_track(p)["relic_laps"] = 3.5; });
+        cv_refuse("Cortex Vortex relic laps as text", [&](J &p) { cv_track(p)["standalone_laps"] = 2; cv_track(p)["relic_laps"] = "3"; });
+        cv_refuse("relic laps on a retail track", [&](J &p) {
+            for (auto &t : p["tracks"]) if (t["origin"] == "retail") { t["standalone_laps"] = 2; t["relic_laps"] = 3; return; } });
         cv_refuse("standalone laps on a retail track", [&](J &p) {
             for (auto &t : p["tracks"]) if (t["origin"] == "retail") { t["standalone_laps"] = 2; return; } });
         cv_refuse("Cortex Vortex package", [&](J &p) { cv_track(p)["package_id"] = "package/cortex-vortex/1.1.2"; });
@@ -855,6 +1492,42 @@ int main(int argc, char **argv) {
         }
         expect(found, "the two-lap plan keeps its Cortex Vortex pad");
     }
+    // A4-70 (ruled 2026-11-12): three generations of room, each keeps what it
+    // was generated with. Before A4-13: no keys, every race three laps. A4-13:
+    // standalone_laps 2 alone, every race two laps (the Relic Race too, targets
+    // scaled in the production tests). A4-70: standalone_laps 2 and relic_laps 3,
+    // Trophy Race and CTR Challenge two laps, Relic Race three.
+    {
+        auto cortex_pad_laps = [&](const J &room, int &trophy, int &ctr, int &relic) {
+            expect(parse(room) && bind_room(room, "seed-C") && ap_content_plan_active() && ap_content_plan_cortex(),
+                   "Cortex Vortex generation binds");
+            bool found = false;
+            for (int id = 0; id <= 110; ++id) {
+                const auto *p = ap_content_plan_pad(id);
+                if (p && p->occupied && p->cortex) {
+                    found = true;
+                    expect(p->mode_count == 3, "the Cortex Vortex pad keeps all three modes");
+                    trophy = ap_content_mode_laps(p, AP_CONTENT_MODE_TROPHY);
+                    ctr = ap_content_mode_laps(p, AP_CONTENT_MODE_CTR);
+                    relic = ap_content_mode_laps(p, AP_CONTENT_MODE_RELIC);
+                }
+            }
+            expect(found, "the generation keeps its Cortex Vortex pad");
+        };
+        int trophy = 0, ctr = 0, relic = 0;
+        cortex_pad_laps(cvp, trophy, ctr, relic);
+        expect(trophy == 3 && ctr == 3 && relic == 3, "before A4-13: Trophy, CTR and Relic all three laps");
+        J gen2 = cvp;
+        for (auto &t : gen2["content_plan"]["tracks"])
+            if (t["origin"] == "cortex_vortex") t["standalone_laps"] = 2;
+        cortex_pad_laps(gen2, trophy, ctr, relic);
+        expect(trophy == 2 && ctr == 2 && relic == 2, "A4-13 room: Trophy, CTR and Relic all stay two laps");
+        J gen3 = gen2;
+        for (auto &t : gen3["content_plan"]["tracks"])
+            if (t["origin"] == "cortex_vortex") t["relic_laps"] = 3;
+        cortex_pad_laps(gen3, trophy, ctr, relic);
+        expect(trophy == 2 && ctr == 2 && relic == 3, "A4-70 room: Trophy and CTR two laps, Relic three");
+    }
     // Pool-only packs and the content-plan envelope (#133 PR 4a): an apworld-
     // emitted room with Progressive Starting Wumpa 3, Turbo Grant, Tizi
     // Helper, an explicit send mask 6, by-reward-type glow, AP item type
@@ -868,6 +1541,30 @@ int main(int argc, char **argv) {
            AP_TrapResolveEffect(&ctr_trap_identities, AP_TRAP_ITEM_MAP[0].index) >= 0, "trap block read like a normal room's");
     expect(!ap_content_plan_item(35010122) && !ap_content_plan_item(35010188) && !ap_content_plan_item(35010189),
            "pack items are not counted families");
+    {
+        J shop = packs;
+        shop["ctr_options"]["trap_display"] = 1;
+        shop["ctr_options"]["shop_trap_items_salt"] = 2147483647;
+        for (int mode : {1, 2, 3}) {
+            shop["ctr_options"]["shop_trap_items"] = mode;
+            // Re-parse and bind exactly as on reconnect.
+            for (int reconnect = 0; reconnect < 2; ++reconnect)
+                expect(parse(shop) && bind_room(shop) && ctr_cfg.shop_trap_items == mode &&
+                       ctr_cfg.shop_trap_items_salt == 2147483647u && ctr_cfg.trap_display == 1,
+                       "shop trap settings survive room admission and reconnect");
+        }
+        shop["ctr_options"]["shop_trap_items_salt"] = 4294967296ull;
+        expect(parse(shop) && ctr_cfg.shop_trap_items == 0 &&
+               ctr_cfg.shop_trap_items_salt == 0 && ctr_cfg.trap_display == 1,
+               "oversized shop salt does not wrap into a valid disguise");
+        shop["ctr_options"].erase("shop_trap_items_salt");
+        expect(parse(shop) && ctr_cfg.shop_trap_items == 0, "missing salt leaves ordinary shop display");
+        shop["ctr_options"]["shop_trap_items_salt"] = 0;
+        expect(parse(shop) && ctr_cfg.shop_trap_items == 3 && ctr_cfg.shop_trap_items_salt == 0,
+               "zero is a valid shop salt");
+        expect(parse(packs) && bind_room(packs) && ctr_cfg.shop_trap_items == 0 &&
+               ctr_cfg.shop_trap_items_salt == 0, "older room clears both shop fields");
+    }
     {
         J plain = packs;
         for (const char *key : {"death_link_send", "warp_pad_item_display", "ap_item_type_colors"}) plain["ctr_options"].erase(key);
@@ -1212,6 +1909,13 @@ int main(int argc, char **argv) {
     J boxes;
     std::ifstream("tools/fixtures/content-plan/item-boxes.json") >> boxes;
     {
+        J unreviewed = boxes;
+        auto &plan = unreviewed["content_plan"];
+        plan["room_compatibility"] = 1;
+        plan["item_boxes"]["pickup_rules"] = J::array({"custom/acid-lake/1.0"});
+        refuse(unreviewed, "the compatibility stamp retains the physical pickup revision check");
+    }
+    {
         // A3-35: list comes from the world. Existing 20-crate fixture stays
         // at 15 boxes after one exclusion, but native must retain the entry.
         J ex = boxes;
@@ -1552,6 +2256,85 @@ int main(int argc, char **argv) {
         }
         expect(crates, "community spots: without its set DK Pass keeps crate seating");
     }
+    // A4-62b: Country Speedway 1.3.1 (block 17, 14 spots, number 6 left out,
+    // no weapon crates) and Gossamer's Castle 1.0.0 (block 89, 15 spots).
+    J community_b;
+    std::ifstream("tools/fixtures/content-plan/box-spots-community-b.json") >> community_b;
+    expect(parse(community_b) && bind_room(community_b) && ap_content_plan_active(), "community spots b room binds");
+    {
+        std::map<std::string, J> sets;
+        for (const auto &set : community_b["content_plan"]["item_boxes"]["spot_sets"]) sets[set["track_id"]] = set;
+        std::map<int64_t, J> checks;
+        for (const auto &c : community_b["content_plan"]["checks"]) if (c.contains("spot")) checks[c["location"]] = c;
+        const std::vector<int> cs_numbers = {1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+        const std::set<int> cs_boost = {2, 3, 4, 11, 14}, gc_boost = {6};
+        std::map<int, std::vector<int>> stood;
+        bool fields_ok = true, boost_ok = true;
+        for (int p = 0; p < 111; ++p) {
+            const ctr_content_pad *pad = ap_content_plan_pad(p);
+            if (!pad || !pad->occupied || (pad->named_block != 17 && pad->named_block != 89)) continue;
+            const J &set = sets.at(pad->track_id);
+            const int want = pad->named_block == 17 ? 14 : 15;
+            fields_ok &= pad->box_spots && pad->box_crates == 0 && pad->box_count == want && set["pool"] == want;
+            for (int b = 0; b < pad->box_count; ++b) {
+                const int n = pad->box_number[b];
+                const J &c = checks.at(pad->box_locations[b]);
+                fields_ok &= c["spot"]["number"] == n && set["picked"][b] == n &&
+                             pad->box_locations[b] == 35200000 + 200 * pad->named_block + 19 + n &&
+                             c["spot"]["pos"][0] == pad->box_pos[b][0] && c["spot"]["pos"][1] == pad->box_pos[b][1] &&
+                             c["spot"]["pos"][2] == pad->box_pos[b][2] && c["spot"]["rot_y"] == pad->box_rot_y[b];
+                const std::set<int> &boosted = pad->named_block == 17 ? cs_boost : gc_boost;
+                boost_ok &= (c.value("boost", 0) == 1) == (boosted.count(n) == 1);
+                stood[pad->named_block].push_back(n);
+            }
+        }
+        std::vector<int> gc_numbers;
+        for (int n = 1; n <= 15; ++n) gc_numbers.push_back(n);
+        expect(stood[17] == cs_numbers, "community spots b: Country Speedway stands 14 spots, number 6 left out");
+        expect(stood[89] == gc_numbers, "community spots b: Gossamer's Castle (block 89) stands all 15");
+        expect(fields_ok, "community spots b: codes, numbers and positions match the room's checks");
+        expect(boost_ok, "community spots b: only the reviewed jump spots need boost");
+        auto set_of = [](J &j, const std::string &id) -> J & {
+            for (auto &s : j["content_plan"]["item_boxes"]["spot_sets"]) if (s["track_id"] == id) return s;
+            throw std::runtime_error("no spot set " + id);
+        };
+        J bad = community_b;
+        set_of(bad, "custom/gossamer-s-castle/1.0.0")["lev_sha256"] = std::string(64, 'a');
+        refuse(bad, "community spots b: Gossamer's Castle set pinned to another LEV");
+        bad = community_b;
+        set_of(bad, "custom/country-speedway/1.3.1")["picked"].erase(0);
+        refuse(bad, "community spots b: Country Speedway picks one short");
+        bad = community_b;
+        auto &picked = set_of(bad, "custom/country-speedway/1.3.1")["picked"];
+        std::swap(picked[0], picked[1]);
+        refuse(bad, "community spots b: Country Speedway picks out of order");
+        // Merged mode builds: the spot set stays keyed by the MAIN pair's LEV pin
+        // when the package also carries a relic pair, never by the relic pin.
+        J merged = community_b;
+        for (auto &pkg : merged["content_plan"]["packages"]) {
+            if (pkg["id"] != "package/country-speedway/1.3.1") continue;
+            pkg["capabilities"]["relic"] = true;
+            pkg["relic_targets"] = J{{"sapphire", 96000}, {"gold", 86400}, {"platinum", 76800}};
+            pkg["relic_files"] = J::array({J{{"role", "lev"}, {"sha256", std::string(64, 'e')}, {"bytes", 1300000}, {"format", "ctr-lev"}, {"format_version", 1}},
+                                            J{{"role", "vrm"}, {"sha256", std::string(64, 'f')}, {"bytes", 450000}, {"format", "ctr-vrm"}, {"format_version", 1}}});
+        }
+        const bool merged_parses = parse(merged);
+        expect(merged_parses, "community spots b: Country Speedway with a relic pair and the main pin's spot set admits");
+        if (merged_parses) {
+            expect(bind_room(merged), "community spots b: the merged package room binds");
+            bool spots_stand = false;
+            for (int p = 0; p < 111; ++p) {
+                const ctr_content_pad *pad = ap_content_plan_pad(p);
+                if (pad && pad->occupied && pad->named_block == 17)
+                    spots_stand = pad->box_spots && pad->box_count == 14 && pad->package_index >= 0 &&
+                                  ap_content_plan_package(pad->package_index)->has_relic_files;
+            }
+            expect(spots_stand, "community spots b: its 14 spots stand beside the relic pair");
+            set_of(merged, "custom/country-speedway/1.3.1")["lev_sha256"] = std::string(64, 'e');
+            refuse(merged, "community spots b: a spot set pinned to the relic LEV is refused");
+        }
+        expect(parse(community_b) && bind_room(community_b), "community spots b: the plain room binds again");
+    }
     // Cups (#133 PR 5): nine cups over retail, custom (named and generic) and
     // Cortex Vortex legs, shortened laps, sweeps and Cup Leg Victory checks.
     // Every cup pad is checked against the room's own records.
@@ -1590,6 +2373,8 @@ int main(int argc, char **argv) {
                        leg["id"] == l.leg_id && l.cortex == (track["origin"] == "cortex_vortex") &&
                        (l.package_index >= 0) == (track["origin"] == "custom"),
                        "cups: leg host, laps and identity");
+                expect(std::string(l.room_title) == track.value("room_title", track["display_name"].get<std::string>()),
+                       "cups: accepted room title retained even without a standalone pad");
                 expect(l.victory == (victory.count(leg["track_id"]) ? victory[leg["track_id"]] : 0), "cups: leg Cup Leg Victory code");
                 const int full = track["laps"].get<int>();
                 expect(l.laps == (full / 2 > 1 ? full / 2 : 1), "cups: one_lap_cups shortens every leg");
@@ -1604,7 +2389,101 @@ int main(int argc, char **argv) {
                    "cups: the sweep display bit resolves");
         }
         expect(seen == 9, "cups: nine cup pads");
+        // CN1b: which parsed pads take the whole-name title path at the warp pad.
+        // Every cup pad parses with retail_id -1, so the Gem Cups share the custom
+        // sentinel; only the cup test tells them apart.
+        {
+            std::map<std::string, std::string> origin;
+            for (const auto &e : plan["entries"]) if (e["kind"] == "track") origin[e["id"]] = tracks[e["track_id"]]["origin"];
+            int gem = 0, custom_cup = 0, custom_track = 0, retail = 0;
+            for (const auto &pr : plan["pads"]) {
+                if (pr["entry_id"].is_null() || pr["id"].get<std::string>().rfind("pad:", 0) != 0) continue;
+                const ctr_content_pad *pad = ap_content_plan_pad(std::stoi(pr["id"].get<std::string>().substr(4)));
+                if (!pad || !pad->occupied) continue;
+                const std::string eid = pr["entry_id"];
+                if (eid.rfind("entry/gem_cup:", 0) == 0) {
+                    ++gem;
+                    expect(pad->retail_id < 0 && pad->cup && pad->gem_cup >= 100 && !ap_content_pad_custom_title(pad),
+                           "cn1b: an original Gem Cup keeps the retail title line");
+                } else if (eid.rfind("entry/cup:", 0) == 0) {
+                    ++custom_cup;
+                    expect(pad->retail_id < 0 && pad->cup && !pad->gem_cup && ap_content_pad_custom_title(pad),
+                           "cn1b: a custom cup draws its whole name");
+                } else if (origin[eid] == "custom") {
+                    ++custom_track;
+                    expect(pad->retail_id < 0 && !pad->cup && ap_content_pad_custom_title(pad), "cn1b: a custom track draws its whole name");
+                } else if (origin[eid] == "retail") {
+                    ++retail;
+                    expect(pad->retail_id >= 0 && !pad->cup && !ap_content_pad_custom_title(pad), "cn1b: a retail track keeps the retail title line");
+                }
+            }
+            expect(gem == 5 && custom_cup == 4 && custom_track >= 1 && retail >= 1, "cn1b: the fixture covers all four pad kinds");
+            expect(!ap_content_pad_custom_title(nullptr), "cn1b: no pad, no custom title");
+            ctr_content_pad empty{};
+            expect(!ap_content_pad_custom_title(&empty), "cn1b: an unoccupied pad keeps the retail path");
+        }
+
+        // CN2: which parsed cup legs take the whole-name path (the live race classifier itself runs in tools/test-pad-title-wrap.py, CN2b) on the fly-in and the
+        // race start banner. The race title of a cup leg is the leg's own: an
+        // original Gem Cup runs retail tracks and keeps the retail banner, a custom
+        // cup leg on a custom track draws its whole name.
+        {
+            int gem_legs = 0, gem_custom = 0, gem_retail_kept = 0, cup_legs = 0, cup_custom = 0;
+            for (const auto &pr : plan["pads"]) {
+                if (pr["entry_id"].is_null() || pr["id"].get<std::string>().rfind("pad:", 0) != 0) continue;
+                const ctr_content_pad *pad = ap_content_plan_pad(std::stoi(pr["id"].get<std::string>().substr(4)));
+                if (!pad || !pad->occupied || !pad->cup) continue;
+                for (int leg = 0; leg < AP_CONTENT_CUP_LEGS; ++leg) {
+                    const bool custom = ap_content_leg_custom_title(&pad->legs[leg]);
+                    expect(custom == (pad->legs[leg].retail_id < 0), "cn2: a cup leg is custom exactly when it is not a retail track");
+                    if (pad->gem_cup) { ++gem_legs; gem_custom += custom; gem_retail_kept += !custom && pad->legs[leg].retail_id >= 0; }
+                    else { ++cup_legs; cup_custom += custom; }
+                }
+            }
+            // A Gem Cup can carry a custom track on a leg (that leg shows its title); its retail legs keep the retail banner.
+            expect(gem_legs == 5 * AP_CONTENT_CUP_LEGS && gem_retail_kept + gem_custom == gem_legs && gem_retail_kept >= 1,
+                   "cn2: the retail legs of an original Gem Cup keep the retail banner");
+            expect(cup_legs == 4 * AP_CONTENT_CUP_LEGS && cup_custom >= 1, "cn2: the custom cups have legs that do");
+            expect(!ap_content_leg_custom_title(nullptr), "cn2: no leg, no custom title");
+        }
         expect(!victory.empty(), "cups: the fixture has Cup Leg Victory checks");
+        J renamed = cups;
+        const std::string generic_id = "custom/fixture-loop/2.1";
+        for (auto &t : renamed["content_plan"]["tracks"])
+            if (t["id"] == generic_id) t["room_title"] = "Crash Cove (Custom)";
+        for (auto &c : renamed["content_plan"]["checks"])
+            if (c["owner"] == generic_id) {
+                const std::string name = c["display_name"];
+                c["display_name"] = "Crash Cove (Custom)" + name.substr(std::string("Fixture Loop").size());
+            }
+        expect(parse(renamed) && bind_room(renamed), "cups: a generic track with a distinct room title binds");
+        int renamed_legs = 0;
+        for (int id = 0; id <= 110; ++id) {
+            const auto *p = ap_content_plan_pad(id);
+            if (!p || !p->occupied || !p->cup) continue;
+            for (const auto &leg : p->legs) if (generic_id == leg.track_id) {
+                ++renamed_legs;
+                const auto *pkg = ap_content_plan_package(leg.package_index);
+                expect(std::string(leg.room_title) == "Crash Cove (Custom)" && pkg &&
+                       std::string(pkg->display_name) == "Fixture Loop", "cups: leg title differs from package title");
+            }
+        }
+        expect(renamed_legs > 0, "cups: renamed generic track occurs in a cup");
+        J before_mint = cups;
+        auto &older_plan = before_mint["content_plan"];
+        for (auto &track : older_plan["tracks"])
+            if (track["id"] == "custom/tv-world/1.1.0") track.erase("named_block");
+        for (auto &check : older_plan["checks"])
+            if (check["location"] == 35215615) check["location"] = 35016822;
+        older_plan["room_compatibility"] = 1;
+        expect(parse(before_mint) && bind_room(before_mint), "cups: an older generic leg binds after its key is minted");
+        for (auto &track : older_plan["tracks"])
+            if (track["id"] == generic_id) track["room_title"] = "tv world";
+        for (auto &check : older_plan["checks"]) if (check["owner"] == generic_id) {
+            const std::string name = check["display_name"];
+            check["display_name"] = "tv world" + name.substr(std::string("Fixture Loop").size());
+        }
+        refuse(before_mint, "cups: a cup-only and standalone track cannot share a title with different check suffixes");
         // A forged leg refuses the room.
         J forged = cups;
         for (auto &e : forged["content_plan"]["entries"])
@@ -1853,6 +2732,8 @@ int main(int argc, char **argv) {
             J keyed = cuproom;
             for (auto &t : keyed["content_plan"]["tracks"])
                 if (t["origin"] == "cortex_vortex") t["standalone_laps"] = 2;
+            for (auto &t : keyed["content_plan"]["tracks"])
+                if (t["origin"] == "cortex_vortex") t["relic_laps"] = 3; // A4-70: inert for cup legs and venues
             expect(parse(keyed) && bind_room(keyed) && ap_content_plan_active(), "bosses-cups: standalone_laps binds");
             const ctr_content_pad *kroo = ap_content_plan_pad(AP_CONTENT_GARAGE_CUP_PAD + 0);
             const ctr_content_pad *kpapu = ap_content_plan_pad(AP_CONTENT_GARAGE_CUP_PAD + 1);
@@ -2141,6 +3022,62 @@ int main(int argc, char **argv) {
         skip_path = nullptr;
         expect(parse(finalroom), "bosses-final: the room parses again after the walk");
     }
+    // A4-79: bosses-zero-relics.json is a 101_percent room with total_relics
+    // and oxide_final_challenge_relic_count 0 and two Boss wins required. A
+    // count of 0 asks no relic: the Final Challenge's door is the companion
+    // term alone, and native reads the 0 as given.
+    {
+        J zero;
+        std::ifstream("tools/fixtures/content-plan/bosses-zero-relics.json") >> zero;
+        expect(parse(zero) && bind_room(zero) && ap_content_plan_active(), "bosses-zero-relics: room binds");
+        const ctr_content_bosses *b = ap_content_plan_bosses();
+        expect(b->present && b->oxide_goal == 2 && b->final_unlock == 4 && b->final_count == 0 &&
+               ctr_cfg.oxide_final_unlock == 4 && ctr_cfg.oxide_final_count == 0,
+               "bosses-zero-relics: the count 0 is read as given");
+        auto door = [](J &j) -> J & {
+            for (auto &r : j["content_plan"]["requirements"]) if (r["id"] == "oxide:final") return r["predicate"];
+            throw std::runtime_error("no oxide:final");
+        };
+        expect(door(zero)["op"] == "checked", "bosses-zero-relics: the door is the companion term alone");
+        auto zero_refuse = [&](const std::string &why, const std::function<void(J &)> &change) {
+            J j = zero; change(j);
+            expect(!parse(j), "bosses-zero-relics: refused: " + why);
+        };
+        zero_refuse("a relic term forged onto the zero-count door", [&](J &j) {
+            door(j) = J{{"op", "all"}, {"terms", J::array({door(j), J{{"op", "sum"}, {"items", J::array({35010001, 35010002, 35010003})}, {"count", 1}}})}}; });
+        zero_refuse("a negative count", [](J &j) { j["content_plan"]["bosses"]["oxide_final_count"] = -1; });
+        zero_refuse("the record counted while the door stays free of relics", [](J &j) {
+            j["content_plan"]["bosses"]["oxide_final_count"] = 5; });
+        // No companion arm: the door is `always`, and a counted record refuses it.
+        J free_door = zero;
+        free_door["content_plan"]["bosses"]["bosses_required"] = 0;
+        expect(!parse(free_door), "bosses-zero-relics: a record without its Boss arm no longer matches the plan");
+        expect(parse(zero), "bosses-zero-relics: the room parses again");
+    }
+    // A4-79z: bosses-zero-relics-free.json is an any_percent room with no companion arm,
+    // platinum_relics and no Platinum Relic in the pool, count 0: nothing asks
+    // for a relic, so the Final Challenge door is `always` and no supply is needed.
+    {
+        J freeroom;
+        std::ifstream("tools/fixtures/content-plan/bosses-zero-relics-free.json") >> freeroom;
+        expect(parse(freeroom) && bind_room(freeroom) && ap_content_plan_active(), "bosses-zero-relics-free: room binds");
+        const ctr_content_bosses *b = ap_content_plan_bosses();
+        expect(b->present && b->oxide_goal == 1 && b->final_unlock == 2 && b->final_count == 0 &&
+               ctr_cfg.oxide_final_unlock == 2 && ctr_cfg.oxide_final_count == 0,
+               "bosses-zero-relics-free: count 0 with a relic tier that has no supply");
+        auto door = [](J &j) -> J & {
+            for (auto &r : j["content_plan"]["requirements"]) if (r["id"] == "oxide:final") return r["predicate"];
+            throw std::runtime_error("no oxide:final");
+        };
+        expect(door(freeroom) == J{{"op", "always"}}, "bosses-zero-relics-free: the door is always");
+        J forged = freeroom;
+        door(forged) = J{{"op", "count"}, {"item", 35010003}, {"count", 1}};
+        expect(!parse(forged), "bosses-zero-relics-free: a relic term forged onto the free door is refused");
+        J counted = freeroom;
+        counted["content_plan"]["bosses"]["oxide_final_count"] = 1;
+        expect(!parse(counted), "bosses-zero-relics-free: a counted record with no supply is refused");
+        expect(parse(freeroom), "bosses-zero-relics-free: the room parses again");
+    }
     // Bosses off: the garages stay empty and the goal is the Gem arm alone.
     expect(parse(base) && bind_room(base) && !ap_content_plan_bosses()->present && ctr_cfg.goal_oxide == 3 &&
            ctr_cfg.goal_bosses == 0 && ctr_boss_encounters.state == AP_BOSS_ENC_RETAIL, "bosses off: empty garages");
@@ -2174,6 +3111,56 @@ int main(int argc, char **argv) {
         expect(ap_content_mode_open(&pad, AP_CONTENT_MODE_CTR, counts, won_check), "a plan without the feature keeps its gates");
     }
     // Paired real generation with synthetic 50-spot retail and named tracks.
+    // Pool-scaled pad admission uses the production parser, not just the cap
+    // helper. Reuse an existing room with ample filler and preserve its checks.
+    {
+        J room;
+        std::ifstream("tools/fixtures/content-plan/box-count-50.json") >> room;
+        J &plan = room["content_plan"];
+        J tokens = J::array(), relics = J::array();
+        for (auto &row : plan["items"]["rows"]) {
+            const int code = row["item"];
+            if (code >= 35010000 && code <= 35010008) {
+                const int delta = row["base"].get<int>() * (code >= 35010004 ? 15 : 3);
+                for (const char *key : {"base", "remaining", "receipt_cap", "requirement_ceiling"})
+                    row[key] = row[key].get<int>() + delta;
+                plan["items"]["filler_count"] = plan["items"]["filler_count"].get<int>() - delta;
+            }
+            if (row["base"].get<int>() && code >= 35010004 && code <= 35010008) tokens.push_back(code);
+            if (row["base"].get<int>() && code >= 35010001 && code <= 35010003) relics.push_back(code);
+        }
+        auto rule = [](J &j, const std::string &id) -> J & {
+            for (auto &r : j["content_plan"]["requirements"]) if (r["id"] == id) return r["predicate"];
+            throw std::runtime_error("missing scaled-pad fixture rule");
+        };
+        rule(room, "stage1:0") = J{{"op", "sum"}, {"items", tokens}, {"count", 64}};
+        rule(room, "stage2:0") = J{{"op", "sum"}, {"items", relics}, {"count", 24}};
+        expect(parse(room) && bind_room(room, "scaled-pool"), "scaled pool: high-count room parses and binds");
+        const auto *pad = ap_content_plan_pad(0);
+        expect(pad && pad->rule_count == 64 && pad->stage2_count == 24,
+               "scaled pool: parser retains both high counts");
+        if (pad && pad->mode_count > 1) {
+            int counts[15] = {};
+            counts[14] = 4; counts[4] = 63; counts[1] = 23;
+            expect(!ap_content_pad_open(pad, counts), "scaled pool: parsed stage 1 stays closed below 64");
+            counts[4] = 64;
+            expect(ap_content_pad_open(pad, counts), "scaled pool: parsed stage 1 opens at 64");
+            int64_t codes[3] = {};
+            ap_content_mode_codes(pad, pad->modes[0], codes);
+            won_code = codes[0];
+            expect(!ap_content_mode_open(pad, pad->modes[1], counts, won_check),
+                   "scaled pool: parsed stage 2 stays closed below 24");
+            counts[1] = 24;
+            expect(ap_content_mode_open(pad, pad->modes[1], counts, won_check),
+                   "scaled pool: parsed stage 2 opens at 24 after first win");
+        }
+        J bad = room; rule(bad, "stage1:0")["count"] = 81;
+        refuse(bad, "scaled pool: stage 1 above its Token cap");
+        bad = room; rule(bad, "stage2:0")["count"] = 100;
+        refuse(bad, "scaled pool: stage 2 above its Relic cap");
+        bad = room; rule(bad, "stage2:0") = J{{"op", "sum"}, {"items", tokens}, {"count", 16}};
+        refuse(bad, "scaled pool: second stage already implied by stage 1");
+    }
     for (int count : {0, 1, 15, 50}) {
         J room;
         std::ifstream("tools/fixtures/content-plan/box-count-" + std::to_string(count) + ".json") >> room;

@@ -209,7 +209,7 @@ static void AP_FeedOnRungSent(long code, int rungTag)
 	long long item = 0;
 	int player = -1;
 	unsigned flags = 0;
-	if (!ap_net_scout_known(code, &item, &player, &flags))
+	if (!ap_net_scout_known(code, &item, &player, &flags) || AP_FeedFiltersItem(flags))
 		return;
 
 	char itemRaw[64], playerRaw[64];
@@ -235,18 +235,19 @@ static void AP_FeedOnRungSent(long code, int rungTag)
 		snprintf(itemS, sizeof itemS, "%s", AP_FEED_ITEM_UNKNOWN);
 
 	const char *reason = AP_RungFeedReason(rungTag);
+	const int filler = AP_ItemFlagsClass(flags) == AP_ITEM_CLASS_FILLER;
 	if (player == ap_net_self_slot())
 	{
 		snprintf(line, sizeof line, "%s (%s)", itemS, reason);
 		AP_FeedRememberSelfRung(item);
-		AP_FeedEnqueue(line, AP_ClassFontColor(flags), 1);
+		AP_FeedLinesEnqueue(&ap_feed, line, AP_ClassFontColor(flags), 1)->unimportant = filler;
 	}
 	else
 	{
 		if (playerS[0] == '\0')
 			snprintf(playerS, sizeof playerS, "%s", "PLAYER");
 		snprintf(line, sizeof line, "%s TO %s (%s)", itemS, playerS, reason);
-		AP_FeedEnqueue(line, AP_ClassFontColor(flags), 0);
+		AP_FeedLinesEnqueue(&ap_feed, line, AP_ClassFontColor(flags), 0)->unimportant = filler;
 	}
 }
 
@@ -480,6 +481,29 @@ void AP_CortexTrackRelicAward(int raceTime)
 	ap_state_gen++;
 }
 
+// A content-plan CTR Challenge's letters in the legacy Lettersanity encoding.
+static void AP_ContentLetterState(const ctr_content_pad *pad, long codes[3], unsigned char received[3])
+{
+	ap_content_letter_codes(pad, codes);
+	for (int l = 0; l < 3; ++l)
+		received[l] = (unsigned char)AP_ContentLetterItemReceived(pad->letter_items[l]);
+}
+
+static int AP_PlanLettersRequiredCount(const ctr_content_pad *pad)
+{
+	long codes[3];
+	ap_content_letter_codes(pad, codes);
+	return AP_LettersRequiredCountPure(1, ap_content_plan_checks()->lettersanity, codes);
+}
+
+static int AP_PlanLettersRequiredMet(const ctr_content_pad *pad)
+{
+	long codes[3];
+	unsigned char received[3];
+	AP_ContentLetterState(pad, codes, received);
+	return AP_LettersRequiredMetPure(1, ap_content_plan_checks()->lettersanity, codes, received);
+}
+
 #ifdef CTR_CUSTOM_TRACKS
 int AP_StandaloneRaceActive(void)
 {
@@ -497,7 +521,7 @@ static const ctr_content_pad *AP_StandaloneRoutePad(const struct CustomTrackRace
 	    context->seedEpoch != ap_content_plan_epoch() ||
 	    ap_content_mode_codes(pad, context->mode, codes) < 1 ||
 	    ap_content_mode_route(pad, context->mode) != context->trophyLocation ||
-	    pad->hub != context->returnHub || pad->laps != context->laps || pad->custom_slot != context->slot ||
+	    pad->hub != context->returnHub || ap_content_mode_laps(pad, context->mode) != context->laps || pad->custom_slot != context->slot ||
 	    context->retail != (pad->retail_id >= 0) || context->cortex != pad->cortex ||
 	    context->hostLevelID != ap_content_pad_host(pad) ||
 	    strcmp(pad->entry_id, context->entryID) || strcmp(pad->track_id, context->trackID)) return NULL;
@@ -666,15 +690,6 @@ static const ctr_content_pad *AP_StandaloneLetterPad(int track)
 	return AP_StandaloneRoutePad(context);
 }
 
-// A content-plan CTR Challenge's letters in the legacy Lettersanity encoding.
-static void AP_ContentLetterState(const ctr_content_pad *pad, long codes[3], unsigned char received[3])
-{
-	int l;
-	ap_content_letter_codes(pad, codes);
-	for (l = 0; l < 3; ++l)
-		received[l] = (unsigned char)AP_ContentLetterItemReceived(pad->letter_items[l]);
-}
-
 int AP_StandaloneCtrBit(void)
 {
 	const struct CustomTrackRaceContext *context =
@@ -695,10 +710,12 @@ static const ctr_content_pad *AP_StandaloneRelicPad(void)
 
 // Retail tracks keep their retail relic targets; a custom track uses its
 // package's targets, never the host slot's. Cortex Vortex uses the targets
-// its legacy pad track uses (AP_CortexRelicTime, placeholders until the
-// track author supplies real times), scaled to the pad's laps: standalone
-// races are two laps since 2026-11-09 (A4-13); a plan from before the ruling
-// carries no `standalone_laps` and races three, so its targets are unchanged.
+// its legacy pad track uses (AP_CortexRelicTime, the approved 3:10 / 2:25 /
+// 1:45 of 2026-11-25), scaled to the laps the Relic Race runs.
+// Three generations of room: before A4-13 (2026-11-09) no `standalone_laps`,
+// three laps, the targets as authored; A4-13 `standalone_laps` 2 and no
+// `relic_laps`, two laps, targets scaled by two thirds; A4-70 (2026-11-12)
+// `relic_laps` 3 beside it, a three-lap Relic Race, the targets again.
 int AP_StandaloneRelicTarget(int tier)
 {
 	const ctr_content_pad *pad = AP_StandaloneRelicPad();
@@ -707,7 +724,7 @@ int AP_StandaloneRelicTarget(int tier)
 	if (pad->retail_id >= 0)
 		return pad->retail_id < 18 ? data.RelicTime[pad->retail_id * 3 + tier] : -1;
 	if (pad->cortex)
-		return AP_CortexRelicTimeForLaps(tier, pad->laps);
+		return AP_CortexRelicTimeForLaps(tier, ap_content_mode_laps(pad, AP_CONTENT_MODE_RELIC));
 	pkg = ap_content_plan_package(pad->package_index);
 	return pkg && pkg->has_relic_targets ? pkg->relic_targets[tier] : -1;
 }
@@ -757,6 +774,7 @@ int AP_NotifyStandaloneRelic(int raceTime)
 	    (!context->retail && !CustomTrack_ServingLoad(gGT->levelID, 0, 0)) ||
 	    !(pad = AP_StandaloneRoutePad(context)))
 		return 0;
+	const int fill = AP_TrackFillRaceActive(gGT);
 	for (t = 0; t < 3; ++t) targets[t] = AP_StandaloneRelicTarget(t);
 	tiers = ap_content_relic_tiers(raceTime, targets);
 	for (t = 0; t < 3; ++t)
@@ -774,7 +792,9 @@ int AP_NotifyStandaloneRelic(int raceTime)
 		++sent;
 		gGT->podiumRewardID = STATIC_RELIC;
 		gGT->gameModeEnd |= NEW_RELIC;
-		if (t > 0)
+		if (fill)
+			gGT->fillRelicTier = t;
+		if (t > 0 || fill)
 		{
 			sdata->relicTime_1min = targets[t] / 0xe100;
 			sdata->relicTime_10sec = (targets[t] / 0x2580) % 6;
@@ -1061,6 +1081,15 @@ void AP_LetterCollected(int track, int letter)
 	// own-checked guard still dedupes a re-touch, reload or reconnect, and
 	// AP_FeedOnLocationSent still suppresses the toast for a local recipient
 	// (that case is already shown once through the received-item path).
+#ifdef CTR_CUSTOM_TRACKS
+	const ctr_content_pad *pad = AP_StandaloneLetterPad(track);
+	if (pad && pad->placed_letters)
+	{
+		AP_EmitClassCheck(AP_LetterLocation(track, letter), 0, -1, 0, AP_LETTER_TOAST_SENT_ITEM,
+		                  "[AP LETTER] track=%d letter=%c\n", track, ap_content_letter_glyph(pad, letter));
+		return;
+	}
+#endif
 	AP_EmitClassCheck(AP_LetterLocation(track, letter), 0, -1, 0, AP_LETTER_TOAST_SENT_ITEM,
 	                  "[AP LETTER] track=%d%s letter=%d\n", track,
 	                  AP_CortexLetterTrack(track) ? " (Cortex Vortex)" : "", letter);
@@ -1068,16 +1097,20 @@ void AP_LetterCollected(int track, int letter)
 
 void AP_LetterUnavailableTouched(int track, int letter)
 {
-	static const char names[CTR_CFG_LETTER_COUNT] = {'C', 'T', 'R'};
+	const ctr_content_pad *pad = NULL;
 	char msg[160];
 	long code = AP_LetterLocation(track, letter);
 
-	if (track < 0 || track >= CTR_CFG_LETTER_TRACK_COUNT ||
-	    letter < 0 || letter >= CTR_CFG_LETTER_COUNT)
+	if (letter < 0 || letter >= CTR_CFG_LETTER_COUNT)
+		return;
+#ifdef CTR_CUSTOM_TRACKS
+	pad = AP_StandaloneLetterPad(track);
+#endif
+	if (!pad && (track < 0 || track >= CTR_CFG_LETTER_TRACK_COUNT))
 		return;
 	snprintf(msg, sizeof msg,
 	         "[AP LETTER] pickup refused: track=%d%s letter=%c location=%ld; Lettersanity item not received\n",
-	         track, AP_CortexLetterTrack(track) ? " (Cortex Vortex)" : "", names[letter], code);
+	         track, AP_CortexLetterTrack(track) ? " (Cortex Vortex)" : "", ap_content_letter_glyph(pad, letter), code);
 	AP_AppendLog(msg);
 }
 
@@ -1258,12 +1291,7 @@ int AP_LettersRequiredMet(int track)
 	{
 		const ctr_content_pad *pad = AP_StandaloneLetterPad(track);
 		if (pad)
-		{
-			long codes[3];
-			unsigned char received[3];
-			AP_ContentLetterState(pad, codes, received);
-			return AP_LettersRequiredMetPure(1, ap_content_plan_checks()->lettersanity, codes, received);
-		}
+			return AP_PlanLettersRequiredMet(pad);
 	}
 #endif
 	if (AP_CortexLetterTrack(track))
@@ -1291,11 +1319,7 @@ int AP_LettersRequiredCount(int track)
 	{
 		const ctr_content_pad *pad = AP_StandaloneLetterPad(track);
 		if (pad)
-		{
-			long codes[3];
-			ap_content_letter_codes(pad, codes);
-			return AP_LettersRequiredCountPure(1, ap_content_plan_checks()->lettersanity, codes);
-		}
+			return AP_PlanLettersRequiredCount(pad);
 	}
 #endif
 	if (AP_CortexLetterTrack(track))
@@ -1315,33 +1339,53 @@ int AP_LettersRequiredCount(int track)
 
 static void AP_FeedLetterReadyUpdates(void)
 {
-	// Track-wide receipt events, not current-race events. Initial inventory is
-	// baselined while the shared feed is unprimed, including reconnect replay.
-	static const char *const names[CTR_CFG_LETTER_TRACK_COUNT] = {
-		"Dingo Canyon", "Dragon Mines", "Blizzard Bluff", "Crash Cove",
-		"Tiger Temple", "Papu's Pyramid", "Roo's Tubes", "Hot Air Skyway",
-		"Sewer Speedway", "Mystery Caves", "Cortex Castle", "N. Gin Labs",
-		"Polar Pass", "Oxide Station", "Coco Park", "Tiny Arena",
-		"Slide Coliseum", "Turbo Track"
-	};
-	int track;
-	for (track = 0; track < CTR_CFG_LETTER_TRACK_COUNT; track++)
+	if (!ap_content_plan_active() || ap_content_plan_checks()->lettersanity < 2)
+		return;
+	// Use the physical pad to identify the challenge, even outside a race.
+	// Already reachable challenges at initial sync are silent. A complete
+	// set behind a gate stays held across a reconnect to this room.
+	for (int slot = 0; slot < AP_UNLOCK_PAD_COUNT; ++slot)
 	{
-		int ready = ctr_cfg_active() && ctr_cfg.lettersanity_mode >= 2 &&
-			AP_LettersRequiredCountPure(1, ctr_cfg.lettersanity_mode,
-			                          ctr_cfg.lettersanity_locations[track]) > 0 &&
-			AP_LettersRequiredMetPure(1, ctr_cfg.lettersanity_mode,
-			                        ctr_cfg.lettersanity_locations[track],
-			                        ap_letter_received[track]);
-		if (ready && !ap_feed_letters_ready[track] && ap_feed_primed && AP_HubFeedOn())
+		const int phys = AP_UnlockSlotPad(slot);
+		const ctr_content_pad *pad = ap_content_plan_pad(phys);
+		const unsigned bit = 1u << slot;
+		if ((ap_feed_letters_announced & bit) ||
+		    ap_content_mode_slot(pad, AP_CONTENT_MODE_CTR) < 0 ||
+		    AP_PlanLettersRequiredCount(pad) == 0 || !AP_PlanLettersRequiredMet(pad))
+			continue;
+		if (!AP_ContentPadRacerMet(pad) || !AP_ContentModeOpen(pad, AP_CONTENT_MODE_CTR)
+#ifdef CTR_CUSTOM_TRACKS
+		    || !AP_ContentPadReady(phys)
+#endif
+		   )
 		{
-			char line[128];
-			snprintf(line, sizeof line, "%s: Got CTR letters",
-			         names[track]);
-			AP_FeedEnqueue(line, LIGHT_GREEN, 1);
+			ap_feed_letters_held |= bit;
+			continue;
 		}
-		ap_feed_letters_ready[track] = (unsigned char)ready;
+		if (!ap_feed_letters_baseline && ap_feed_resume_pending &&
+		    (ap_feed_saved_letters_announced & bit))
+			continue; // the previous connection may already have announced it
+		if (!ap_feed_letters_baseline || (ap_feed_letters_held & bit))
+		{
+			ap_feed_letters_reported |= bit;
+			if (AP_HubFeedOn())
+			{
+				const char *name = AP_UnlockPadName(phys);
+				char line[AP_FEED_TEXT_CAP];
+#ifdef CTR_CUSTOM_PACKAGES
+				char folded[sizeof pad->room_title];
+				if (CustomPackage_AsciiFold(name, strlen(name), folded, sizeof folded))
+					name = folded;
+#endif
+				snprintf(line, sizeof line, "%.*s: Got CTR letters",
+				         (int)(sizeof line - sizeof ": Got CTR letters"), name);
+				AP_FeedEnqueueHeld(line, (int)(strlen(line) - strlen(": Got CTR letters")), LIGHT_GREEN, 1);
+			}
+		}
+		ap_feed_letters_held &= ~bit;
+		ap_feed_letters_announced |= bit;
 	}
+	ap_feed_letters_baseline = 0;
 }
 
 // Issue #377: "Oxide Final Challenge is open", once per seed, on reaching go

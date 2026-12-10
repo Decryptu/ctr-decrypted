@@ -226,10 +226,10 @@ static void MM_Setup_PageRoom(uint32_t *ot, struct GamepadBuffer *pad)
 		const int y = SETUP_ROW_Y + row * SETUP_ROW_STEP;
 		const int editing = s_connEditing && s_connEditRow == row;
 		MM_Setup_Row(e->label, row, ot);
-		Conn_FormatValue(e, strcmp(e->key, "password") == 0, editing, buf, sizeof buf);
+		Conn_FormatValue((const char *)e->valuePtr, strcmp(e->key, "password") == 0, editing, buf, sizeof buf);
 		DecalFont_DrawLineOT(buf, SETUP_VALUE_X, y, FONT_SMALL, WHITE, ot);
 		if (e->valuePtr == g_config.slot)
-			Conn_DrawSlotCaseMarks(g_config.slot, SETUP_VALUE_X, y, ot);
+			Conn_DrawSlotCaseMarks(g_config.slot, SETUP_VALUE_X, y, 0, DecalFont_GetLineWidth(buf, FONT_SMALL), ot);
 	}
 	MM_Setup_Row("Connect", SETUP_ROOM_CONNECT, ot);
 	MM_Setup_Row("Next", SETUP_ROOM_NEXT, ot);
@@ -242,7 +242,7 @@ static void MM_Setup_PageRoom(uint32_t *ot, struct GamepadBuffer *pad)
 		const char *status = AP_Net_StatusLine();
 		DecalFont_DrawLineOT("Status", SETUP_TEXT_X, y, FONT_SMALL, ORANGE, ot);
 		if ((int)strlen(status) > CONN_STATUS_INLINE_MAX)
-			Conn_DrawLongStatus(status, y, SETUP_VALUE_X, SETUP_ROW_STEP, ot);
+			Conn_DrawLongStatus(status, y, SETUP_VALUE_X, SETUP_ROW_STEP, 2, NULL, ot);
 		else
 			DecalFont_DrawLineOT((char *)status, SETUP_VALUE_X, y, FONT_SMALL, WHITE, ot);
 	}
@@ -317,7 +317,7 @@ static void MM_Setup_PageOptions(uint32_t *ot, struct GamepadBuffer *pad)
 	{
 		const ConfigEntry *e = Setup_Entry(s_setupOptions[i]);
 		MM_Setup_Row(e->label, i, ot);
-		Config_DrawValue(e, CONFIG_VALUE_X, SETUP_ROW_Y + i * SETUP_ROW_STEP, ot, buf, 0);
+		Config_DrawValue(e, CONFIG_VALUE_X, SETUP_ROW_Y + i * SETUP_ROW_STEP, ot, buf, sizeof buf, 0);
 	}
 	MM_Setup_Row("Next", SETUP_OPTION_COUNT, ot);
 	if (sel != NULL)
@@ -342,7 +342,7 @@ static void MM_Setup_PageDone(struct RectMenu *menu, uint32_t *ot, struct Gamepa
 	{
 		DecalFont_DrawLineOT("Archipelago", SETUP_TEXT_X, 0x62, FONT_SMALL, ORANGE, ot);
 		if ((int)strlen(AP_Net_StatusLine()) > CONN_STATUS_INLINE_MAX)
-			Conn_DrawLongStatus(AP_Net_StatusLine(), 0x62, SETUP_VALUE_X + 0x28, SETUP_ROW_STEP, ot);
+			Conn_DrawLongStatus(AP_Net_StatusLine(), 0x62, SETUP_VALUE_X + 0x28, SETUP_ROW_STEP, 2, NULL, ot);
 		else
 			DecalFont_DrawLineOT((char *)AP_Net_StatusLine(), SETUP_VALUE_X + 0x28, 0x62, FONT_SMALL, WHITE, ot);
 	}

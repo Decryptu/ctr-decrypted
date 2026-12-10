@@ -82,11 +82,13 @@ check(override.index("CustomTrack_GarageVenueServing(") < override.index("Custom
       "the loader override checks the garage venue before the Oxide 2 venue and the standalone path")
 # MainInit.c: the instance pool sizing. The per-level primitive arena sizing
 # that also asked is gone; native builds give every level one fixed arena.
-for rel, count in (("game/MAIN/MainInit.c", 1), ("game/BOTS.c", 1), ("ap/ap_navrec.c", 1),
+for rel, count in (("game/MAIN/MainInit.c", 1), ("ap/ap_navrec.c", 1),
                    ("ap/ap_boxes.c", 1), ("ap/ap_hooks_race.c", 1)):
     body = read(rel)
     check(body.count("CustomTrack_GarageVenueServing(") >= max(count, body.count("CustomTrack_OxideFinalServing(")),
           rel + " consults the garage venue wherever it consults the Oxide 2 venue")
+check("AP_NavRec_RederiveLoadIdentity(" in read("game/BOTS.c"),
+      "bot setup consults the garage venue through the shared recording resolver")
 gates = read("ap/ap_hooks_gates.c")
 venue = gates[gates.index("int AP_BossGarageVenue(int bossIdx)"):]
 venue = venue[:venue.index("\n}\n")]

@@ -16,9 +16,8 @@
 #define AP_LNG_TRAVEL     0x7f07 // hub pause menu: TRAVEL
 #define CTR_LNG_GHOST_REPLAY    0x7f08 // title screen: GHOST REPLAY
 #define CTR_LNG_CHALLENGE_GHOST 0x7f09 // ghost replay end menu: CHALLENGE GHOST
-#define AP_LNG_AI_DIFFICULTY 0x7f10
-#define AP_LNG_AI_PRESET     0x7f11 // six consecutive preset labels
 #define AP_LNG_CHAT          0x7f17 // Adventure pause menu: ARCHIPELAGO CHAT
+#define AP_LNG_KART_SETUP    0x7f18 // Adventure race pause menu: KART SETUP
 #define CTR_LNG_LAP_1     0x7f20 // lap count rows "1" to "9": 0x7f20 to 0x7f28
 #define CTR_LNG_LAP_COUNT 9
 

@@ -21,6 +21,7 @@ int CustomOffline_PackageTimeTrialReason(const struct CustomPackageOwned *packag
    for the host slot to serve the package. */
 #define CTR_OFFLINE_MODE_ARCADE 1
 #define CTR_OFFLINE_MODE_TIME_TRIAL 2
+#define CTR_OFFLINE_MODE_RELIC 3
 /* GameTracker.lapTime has seven entries; PlayLevel indexes it per lap. */
 #define CTR_OFFLINE_MAX_LAPS 7
 /* The lap count an offline race uses: the pinned race_settings value, or
@@ -49,6 +50,9 @@ int CustomOffline_RuntimeLaps(void); /* The race's laps, zero when inactive. */
    its records are keyed by. 0 when no runtime is active or laps is out of range. */
 int CustomOffline_SetRuntimeLaps(int laps);
 int CustomOffline_RuntimeFinishTerrain(void);
+/* The active package is Tizi Madness by its exact LEV and VRM pins
+   (native_tizi_madness.h, A4-96), zero when inactive. */
+int CustomOffline_RuntimeTiziMadness(void);
 /* Monotonic run identity; survives teardown, increments only on BeginRuntime. */
 uint64_t CustomOffline_RuntimeGeneration(void);
 /* A load request keeps the runtime: the host slot's geometry stays resident,
@@ -85,6 +89,7 @@ void CustomOffline_OnRaceFinished(int levelID, int singleRace, int humanDriver);
 int CustomOffline_RuntimeLoaded(void);
 int CustomOffline_RuntimeCompleted(void);
 int CustomOffline_RuntimeManifest(struct CustomPackageManifest *out);
+struct CustomPackageOwned *CustomOffline_RuntimePackage(void);
 struct CustomOfflineObservation
 {
     int64_t attemptStarted;
@@ -99,12 +104,15 @@ int CustomOffline_RuntimeObservation(struct CustomOfflineObservation *out);
    or the package has no .sca. The pointer stays valid until the next run
    begins or EndRuntime; callers must not keep it across a level load. */
 int CustomOffline_RuntimeAudio(const void **data, size_t *size);
-/* The retail arcade level (0..17) the active package replaces when it is an
-   xdelta import, -1 otherwise or when inactive. A package without its own
-   .sca plays that level's retail music; with -1 it plays Crash Cove's. */
+/* The retail race level (0..17) whose bank and song the active package plays
+   when it has no verified .sca of its own: a deterministic pick from the
+   package's pin (CustomMusic_FallbackPick, native_custom_music.h), so one
+   track plays the same fallback music in Arcade and Time Trial. -1 when no
+   runtime is active. */
 int CustomOffline_MusicFallbackLevel(void);
 int CustomOffline_HasSnowOrIce(void);
-/* Set by the custom page right after BeginRuntime succeeds (-1 clears it). */
+/* Set by the custom page right after BeginRuntime succeeds: the retail level an
+   xdelta-imported package replaces (-1 clears it). */
 void CustomOffline_SetMusicFallbackLevel(int level);
 /* BIGFILE group mapping: returns 1 VRM / 2 LEV / 0 unrelated. */
 int CustomOffline_RuntimeFile(int subfile, int levelID, int singleRace, size_t *size);
@@ -118,6 +126,7 @@ void CustomOffline_Free(struct CustomOfflineRequest **request);
 int CustomOffline_GetManifest(const struct CustomOfflineRequest *request,
                               struct CustomPackageManifest *out);
 int CustomOffline_RetainPackage(const struct CustomOfflineRequest *request, struct CustomPackageOwned **out);
+int CustomOffline_RequestLaps(const struct CustomOfflineRequest *request, unsigned int *laps);
 /* Structural prerequisite only: an eight-kart Single Race requires detected
    Arcade structures and eight measured spawns; a Time Trial a lap checkpoint
    graph. Success is NOT certification. */

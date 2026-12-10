@@ -73,6 +73,7 @@ void DecalFont_DrawLineOT(char *s, int x, int y, int font, int flags, uint32_t *
 char *NativeMenu_Labels(const char *hint) { return (char *)hint; }
 void OtherFX_Play(int a, int b) { (void)a; (void)b; }
 void CTR_Box_DrawClearBox(RECT *r, int *c, int t, uint32_t *ot, struct PrimMem *pm) { (void)r; (void)c; (void)t; (void)ot; (void)pm; }
+static void CTR_MenuDrawScrollBar(int x, int y, int h, int total, int visible, int top, uint32_t *ot) { (void)x; (void)y; (void)h; (void)total; (void)visible; (void)top; (void)ot; }
 void RECTMENU_DrawInnerRect(RECT *r, int x, uint32_t *ot) { (void)r; (void)x; (void)ot; }
 static int s_contentSearchEditing;
 static char s_saphiQuery[81];

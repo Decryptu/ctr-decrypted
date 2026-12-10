@@ -1,5 +1,9 @@
 #include <common.h>
 #include "AH_UI.h"
+#include <text_box.h>
+#ifdef CTR_AP
+#include "../../ap/ap_goal_line.h"
+#endif
 
 enum AHPauseIconGroupID
 {
@@ -168,6 +172,9 @@ void AH_Pause_Draw(s32 pageID, s32 inputPosX)
 	s16 savedPosX = posX;
 	struct AHPausePage *page = &AH_PAUSE_PAGES[(s16)pageID];
 	s16 lngIndex = page->titleLng;
+#ifdef CTR_AP
+	int goalCount = 0;
+#endif
 
 	s32 titleX = posX + AH_PAUSE_TITLE_CENTER_X;
 	if (page->titleLng < 0)
@@ -221,7 +228,8 @@ void AH_Pause_Draw(s32 pageID, s32 inputPosX)
 		}
 		for (trackID = 0; trackID < AH_PAUSE_LEVEL_SCAN_COUNT; trackID++)
 		{
-			const char *rowName = GAME_LANGUAGE_STRINGS[AH_LEVEL_METADATA[trackID].name_LNG];
+			// A custom track on this pad shows its own name.
+			const char *rowName = UI_TrackName(trackID);
 			s32 plan = 0, planTrophy = 0, planRelic = 0, planToken = 0;
 			if (AH_LEVEL_METADATA[trackID].hubID != hubID)
 				continue;
@@ -280,7 +288,8 @@ void AH_Pause_Draw(s32 pageID, s32 inputPosX)
 				translation->x = SelectProfile_UI_ConvertX(savedPosX + iconX + AH_PAUSE_ROW_ICON_STEP_X, AH_PAUSE_UI_COORD_SCALE);
 				translation->y = SelectProfile_UI_ConvertY(rowY + AH_PAUSE_ROW_ICON_Y, AH_PAUSE_UI_COORD_SCALE);
 			}
-			DecalFont_DrawLine((char *)rowName, savedPosX + textX, rowY + AH_PAUSE_ROW_TEXT_Y, FONT_BIG, 0);
+			// A long name ends in an ellipsis before the reward icons.
+			DecalFont_DrawLineBox(rowName, savedPosX + textX, rowY + AH_PAUSE_ROW_TEXT_Y, iconX - textX - 8, FONT_BIG, 0, TEXT_ELLIPSIS, 0, NULL);
 			rowY += AH_PAUSE_ROW_STEP_Y;
 #undef AH_PAUSE_ROW_HAS
 		}
@@ -314,8 +323,8 @@ void AH_Pause_Draw(s32 pageID, s32 inputPosX)
 			s16 crystalRowY = rowY + AH_PAUSE_ROW_STEP_Y;
 			// NOTE(aalhendi): Both draw calls retain this short row coordinate.
 			CTR_PSX_KEEP_VALUE_RELAXED(crystalRowY);
-			DecalFont_DrawLine(GAME_LANGUAGE_STRINGS[AH_LEVEL_METADATA[crystalID].name_LNG], savedPosX + textX, crystalRowY + AH_PAUSE_ROW_TEXT_Y, FONT_BIG,
-			                   PERIWINKLE);
+			DecalFont_DrawLineBox(UI_TrackName(crystalID), savedPosX + textX, crystalRowY + AH_PAUSE_ROW_TEXT_Y, iconX - textX - 8, FONT_BIG, PERIWINKLE,
+			                      TEXT_ELLIPSIS, 0, NULL);
 			member->iconIndex = AH_PAUSE_ICON_FIRST_TOKEN + AH_LEVEL_METADATA[crystalID].ctrTokenGroupID;
 			if (CHECK_ADV_BIT(GAME_ADV_PROGRESS.rewards, hubID + ADV_REWARD_PURPLE_TOKEN_HUB_ID_BASE))
 				member->unlockFlags |= AH_PAUSE_MEMBER_UNLOCKED;
@@ -415,6 +424,19 @@ void AH_Pause_Draw(s32 pageID, s32 inputPosX)
 			else if (CHECK_ADV_BIT(GAME_ADV_PROGRESS.rewards, i + ADV_REWARD_FIRST_SAPPHIRE_RELIC))
 				totals[0]++;
 		}
+		s32 relicY = AH_PAUSE_RELIC_TOTAL_Y;
+		s32 totalY = AH_PAUSE_TOTAL_TEXT_Y;
+#ifdef CTR_AP
+		// The goal readout takes up to four lines under the totals: lift the
+		// relic row and the Total line to make room for it.
+		AP_GoalLines goals;
+		goalCount = AP_GoalAdvertLines(goals);
+		if (goalCount)
+		{
+			relicY -= 9;
+			totalY = 92;
+		}
+#endif
 		for (i = 0; i < AH_PAUSE_RELIC_ICON_COUNT; i++, member++)
 		{
 			Vec3 *translation;
@@ -423,27 +445,27 @@ void AH_Pause_Draw(s32 pageID, s32 inputPosX)
 			member->unlockFlags |= AH_PAUSE_MEMBER_UNLOCKED;
 			translation = AH_PAUSE_MEMBER_TRANSLATION(member->inst);
 			translation->x = SelectProfile_UI_ConvertX(instPosX, AH_PAUSE_UI_COORD_SCALE);
-			translation->y = SelectProfile_UI_ConvertY(AH_PAUSE_RELIC_TOTAL_Y, AH_PAUSE_UI_COORD_SCALE);
-			SelectProfile_PrintInteger(totals[i], (s16)(instPosX + AH_PAUSE_RELIC_TOTAL_NUMBER_X), AH_PAUSE_RELIC_TOTAL_Y, 0, 0);
-			DecalFont_DrawLine(AH_PAUSE_X_GLYPH, instPosX + AH_PAUSE_RELIC_TOTAL_X_GLYPH_X, AH_PAUSE_RELIC_TOTAL_X_GLYPH_Y, FONT_SMALL, 0);
+			translation->y = SelectProfile_UI_ConvertY(relicY, AH_PAUSE_UI_COORD_SCALE);
+			SelectProfile_PrintInteger(totals[i], (s16)(instPosX + AH_PAUSE_RELIC_TOTAL_NUMBER_X), relicY, 0, 0);
+			DecalFont_DrawLine(AH_PAUSE_X_GLYPH, instPosX + AH_PAUSE_RELIC_TOTAL_X_GLYPH_X, relicY + (AH_PAUSE_RELIC_TOTAL_X_GLYPH_Y - AH_PAUSE_RELIC_TOTAL_Y), FONT_SMALL, 0);
 		}
 		sprintf(totalString, AH_PAUSE_TOTAL_FORMAT, GAME_LANGUAGE_STRINGS[LNG_TOTAL], totals[0] + totals[1] + totals[2]);
-		DecalFont_DrawLine(totalString, savedPosX + AH_PAUSE_TITLE_CENTER_X, AH_PAUSE_TOTAL_TEXT_Y, FONT_BIG, JUSTIFY_CENTER | ORANGE);
+		DecalFont_DrawLine(totalString, savedPosX + AH_PAUSE_TITLE_CENTER_X, totalY, FONT_BIG, JUSTIFY_CENTER | ORANGE);
 
 #ifdef CTR_AP
-		// Issue #152 (Q32 ruling): the composed-goal readout, alongside this
-		// existing AP-aware screen and styled to match it (small font, same
-		// colour family as the schema-warning banner, centred under the
-		// Total line). A dedicated new pause PAGE would need to grow the
-		// fixed-layout pause page table in overlay 232, which is a materially
-		// larger, higher-risk change than a text-only insert into an EXISTING
-		// page, so this rides the relics page instead.
-		if (ctr_cfg_active())
+		// The composed-goal readout rides the relics page (the pause page table
+		// is a fixed overlay layout), one small line per goal; a line too wide
+		// for the frame scrolls.
+		for (i = 0; i < goalCount; ++i)
 		{
-			char goalLine[160];
-			if (AP_GoalAdvert(goalLine, (int)sizeof goalLine))
-				DecalFont_DrawLine(goalLine, savedPosX + AH_PAUSE_TITLE_CENTER_X, AH_PAUSE_TOTAL_TEXT_Y + 0x10, FONT_SMALL,
-				                   JUSTIFY_CENTER | ORANGE);
+			const s32 centerX = savedPosX + AH_PAUSE_TITLE_CENTER_X;
+			const s32 width = 448;
+			s32 y = 109 + i * 9;
+			if (DecalFont_GetLineWidth(goals[i], FONT_SMALL) <= width)
+				DecalFont_DrawLine(goals[i], centerX, y, FONT_SMALL, JUSTIFY_CENTER | WHITE);
+			else
+				DecalFont_DrawLineBox(goals[i], centerX - width / 2, y, width, FONT_SMALL, WHITE, TEXT_MARQUEE, TEXT_SLOT_GOAL + i,
+				                      GAME_TRACKER->backBuffer->otMem.uiOT);
 		}
 #endif
 		break;
@@ -467,6 +489,10 @@ void AH_Pause_Draw(s32 pageID, s32 inputPosX)
 		r.y = AH_PAUSE_INNER_RECT_Y;
 		r.w = width;
 		r.h = AH_PAUSE_INNER_RECT_H;
+#ifdef CTR_AP
+		if (goalCount == AP_GOAL_MAX_LINES)
+			r.h += 6;
+#endif
 		RECTMENU_DrawInnerRect(&r, AH_PAUSE_INNER_RECT_COLOR, &GAME_TRACKER->backBuffer->otMem.uiOT[AH_PAUSE_INNER_RECT_OT_OFFSET]);
 	}
 	member = AH_PAUSE_OBJECT->members;

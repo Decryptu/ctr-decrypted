@@ -112,13 +112,6 @@ internal void Platform_GetWindowName(const char *appName, char *buffer, size_t b
 #endif
 }
 
-internal void Platform_HandleWindowResize(int width, int height)
-{
-	g_windowWidth = width;
-	g_windowHeight = height;
-	NativeRenderer_ResetDevice();
-}
-
 internal void Platform_UpdateCursorVisibility(void)
 {
 	if (g_window == NULL)
@@ -151,7 +144,6 @@ internal void Platform_HandleFullscreenToggle(void)
 	g_config.fullscreen = NativeConfig_FullscreenToggledFromWindow(fullscreen);
 	SDL_SetWindowFullscreen(g_window, g_config.fullscreen);
 	s_fullscreenRequested = g_config.fullscreen ? 1 : 0;
-	SDL_GetWindowSize(g_window, &g_windowWidth, &g_windowHeight);
 	Platform_UpdateCursorVisibility();
 	NativeRenderer_ResetDevice();
 	NativeConfig_Save();
@@ -401,7 +393,6 @@ void Platform_BeginFrame(void)
 	{
 		SDL_SetWindowFullscreen(g_window, g_config.fullscreen);
 		s_fullscreenRequested = g_config.fullscreen ? 1 : 0;
-		SDL_GetWindowSize(g_window, &g_windowWidth, &g_windowHeight);
 		Platform_UpdateCursorVisibility();
 		NativeRenderer_ResetDevice();
 	}
@@ -621,7 +612,7 @@ internal void Platform_SetTextInputArea(int fieldX, int fieldY, int fieldW, int 
 	// Logged because it is the only way to tell, from a support bundle, whether a
 	// missing on-screen keyboard means the host never offered one or means it was
 	// raised somewhere unhelpful.
-	Platform_Log("*Text input: area %d,%d %dx%d (window %dx%d, screen keyboard support: %d)\n",
+	Platform_Log("*Text input: area %d,%d %dx%d (drawable %dx%d, screen keyboard support: %d)\n",
 		area.x, area.y, area.w, area.h, g_windowWidth, g_windowHeight, NativeText_ScreenKeyboardAvailable());
 }
 
@@ -842,8 +833,9 @@ void Platform_PollHostEvents(void)
 		case SDL_EVENT_QUIT:
 			Platform_ExitClean();
 			break;
-		case SDL_EVENT_WINDOW_RESIZED:
-			Platform_HandleWindowResize(event.window.data1, event.window.data2);
+		case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+			if (event.window.windowID == SDL_GetWindowID(g_window))
+				NativeRenderer_ResetDevice();
 			break;
 		case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
 		case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
@@ -1012,6 +1004,13 @@ int NikoGetEnterKey(void)
 {
 	const bool *kb = SDL_GetKeyboardState(NULL);
 	return (kb && kb[SDL_SCANCODE_RETURN]) ? 1 : 0;
+}
+
+// Escape as held state, for name entry's held-input guard (A4-87b).
+int NikoGetEscapeKey(void)
+{
+	const bool *kb = SDL_GetKeyboardState(NULL);
+	return (kb && kb[SDL_SCANCODE_ESCAPE]) ? 1 : 0;
 }
 
 // NOTE(aalhendi): VSyncCallback uses the PSX facade, but native owns the VBlank

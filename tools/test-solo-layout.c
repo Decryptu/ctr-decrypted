@@ -19,6 +19,7 @@
 #include <common.h>
 #include <platform/native_input.h>
 #include "ap_solo.h"
+#include "../ap/ap_save_room.h"
 struct sData sdata_static;
 struct Data data;
 NativeConfig g_config;
@@ -73,6 +74,20 @@ void CTR_Box_DrawClearBox(const RECT *r, const Color *c, s32 t, u32 *ot, struct 
 	CHECK(panels == 0); /* Highlights also remain in front of the panel. */
 	CHECK(r->x >= 0x18 && r->x + r->w <= 0x1E8 && r->y >= 0x30 && r->y + r->h <= 0xC2);
 }
+
+#include "../include/ctr_menu_scrollbar.h"
+/* The scroll bar (A4-36): the real thumb geometry, drawn through the highlight stub above so its bounds checks apply. */
+static int scrollBars;
+void CTR_MenuDrawScrollBar(int x, int y, int h, int total, int visible, int top, uint32_t *ot)
+{
+	int ty, th;
+	if (!CTR_ScrollBarThumb(total, visible, top, h, 8, &ty, &th))
+		return;
+	scrollBars++;
+	RECT track = {x, y, 4, h}, thumb = {x, y + ty, 4, th};
+	CTR_Box_DrawClearBox(&track, NULL, 0, ot, NULL);
+	CTR_Box_DrawClearBox(&thumb, NULL, 0, ot, NULL);
+}
 int OtherFX_Play(u32 a, int b) { (void)a; (void)b; return 0; }
 int Platform_OpenURL(const char *u) { (void)u; return 1; }
 int Platform_InputRawGamepadButtons(void) { return 0; }
@@ -89,7 +104,7 @@ void NativeText_Begin(char *b, int c, int x, int y, int w, int h, int p)
 #define CONN_ROW_H 0x0C
 
 /* ---- Solo runtime stubs ---- */
-/* The overlay's options (worlds/ctr/solo/options-overlay.json) with their
+/* The overlay's options (worlds/ctr/tools/solo/options-overlay.json) with their
    display names and longest values. */
 static const char *const optLabel[] = {
 	"Oxide Goal", "Bosses Required Goal", "Gems Required Goal", "Oxide's Final Challenge Unlock",
@@ -134,19 +149,40 @@ static char generatedName[AP_SOLO_TEXT];
 static int itemGets;
 static int shortLetters;
 static char inbox[512];
+static const char *runtimeProblem; /* NULL: every file is there (PS1) */
 int AP_Solo_RuntimePresent(void) { return 1; }
+const char *AP_Solo_RuntimeProblem(void) { return runtimeProblem; }
 int ap_net_dial_blocked(void) { return 0; } // Box Author Mode off (ap/ap_author_gate.h)
-int AP_Solo_ListStart(void) { return 0; }
+static int listStarts;
+int AP_Solo_ListStart(void) { return listStarts; }
 int AP_Solo_DescribeStart(const char *y) { (void)y; describes++; return 1; }
 int AP_Solo_ImportRoomStart(const char *p) { (void)p; return 0; }
 int AP_Solo_ImportYamlStart(const char *p) { (void)p; return 0; }
 int AP_Solo_TracksStart(const char *y) { (void)y; return 0; }
+static int yamlStarts;
+int AP_Solo_SaveRoomYamlStart(const char *path, const char *name, const char *preset, int useOptions)
+{
+	(void)path; (void)name; (void)preset; (void)useOptions;
+	yamlStarts++;
+	return 0;
+}
+const char *AP_Solo_JobResultYaml(void) { return ""; }
 int AP_Solo_GenerateStart(const char *a, const char *b, const char *c, int d) { (void)a; (void)c; (void)d; snprintf(generatedName, sizeof generatedName, "%s", b); return 0; }
+static int generatedPlayers, assignedRows[4], assignments;
+int AP_Solo_PlayersStart(int saveYaml, const char *const *yamls, const char *const *names, int count, int options)
+{
+	(void)options;
+	CHECK(!strcmp(names[0], "RenamedPlayer") && !strcmp(names[1], "Polar"));
+	CHECK(!strcmp(yamls[0], "source2") && !strcmp(yamls[1], "source0"));
+	if (saveYaml) yamlStarts++;
+	generatedPlayers = count; return 1;
+}
 int AP_Solo_JobState(void) { return jobState; }
 const char *AP_Solo_JobPhase(void) { return "Filling the multiworld with items, this takes a few seconds"; }
 const char *AP_Solo_JobErrorText(void) { return ""; }
 const char *AP_Solo_JobErrorOption(void) { return ""; }
-const char *AP_Solo_JobResultRoom(void) { return ""; }
+static const char *jobRoom = "";
+const char *AP_Solo_JobResultRoom(void) { return jobRoom; }
 void AP_Solo_JobCancel(void) { cancels++; }
 void AP_Solo_JobClear(void) {}
 int AP_Solo_RoomCount(void) { return rooms; }
@@ -168,11 +204,24 @@ int AP_Solo_StartGet(int i, struct APSoloStartInfo *o)
 	memset(o, 0, sizeof *o);
 	snprintf(o->label, sizeof o->label, "%s", i == 0 ? "Full Adventure" : i == 1 ? "Standard" : "my-imported-yaml-with-a-long-name.yaml");
 	o->isPreset = i < 2;
+	snprintf(o->path, sizeof o->path, "source%d", i);
 	if (!o->isPreset) snprintf(o->name, sizeof o->name, "ImportedPlayer");
 	return 1;
 }
 const char *AP_Solo_InboxPath(void) { return inbox; }
 int AP_Solo_RoomDelete(const char *r) { (void)r; return 1; }
+static int boundRow = -1, playRow = -1;
+int AP_SaveRoom_Read(int row, APSaveRoom *room) { (void)row; memset(room, 0, sizeof *room); return 1; }
+int AP_SaveRoom_BindSoloMany(const int *rows, const char *const *players, int count, const char *roomId)
+{
+	(void)roomId;
+	CHECK((count == 2 || count == 4) && !strcmp(players[0], "Coco") && !strcmp(players[1], "Polar"));
+	memcpy(assignedRows, rows, count * sizeof(int)); assignments++; return 1;
+}
+int AP_SaveRoom_FindSolo(const char *room, const char *player) { (void)room; (void)player; return boundRow; }
+int AP_SaveRoom_RequestPlay(int row) { playRow = row; return 1; }
+int AP_SaveRoom_BindSolo(int row, const char *room, const char *player) { (void)room; (void)player; boundRow = row; return 1; }
+void AP_SaveRoom_Describe(int row, char *out, int capacity) { (void)row; snprintf(out, capacity, "No room"); }
 int AP_Solo_OptionCount(void) { return OPTS; }
 int AP_Solo_OptionGet(int i, struct APSoloOptionInfo *o)
 {
@@ -270,7 +319,8 @@ int AP_Solo_PickStart(int r) { (void)r; return 0; }
 int AP_Solo_PickTake(char *p, int n) { (void)p; (void)n; return 0; }
 int AP_Solo_SessionStart(const char *r) { (void)r; return 1; }
 void AP_Solo_SessionStop(void) {}
-int AP_Solo_SessionActive(void) { return 0; }
+static int sessionActive;
+int AP_Solo_SessionActive(void) { return sessionActive; }
 static char testPassword[64];
 const char *AP_Solo_Password(void) { return testPassword; }
 int AP_Solo_SetPassword(const char *p)
@@ -283,6 +333,16 @@ int AP_Solo_SessionState(void) { return AP_SOLO_SESSION_FAILED; }
 const char *AP_Solo_SessionError(void)
 { return "The solo server stopped before it was ready. See solo/logs/server.log for the reason."; }
 
+#include "../game/230/MM_CustomText.c"
+#include "text-box-layout-stub.h"
+static int s_roomDraftOnly, draftPicks;
+static char draftPlayer[64];
+static void SaveRoom_PickSolo(const char *id, const char *name, const char *seed)
+{
+	CHECK(id && *id && seed);
+	snprintf(draftPlayer,sizeof draftPlayer,"%s",name);
+	draftPicks++;
+}
 #include "../game/230/MM_Solo.c"
 
 /* No two texts overlap. */
@@ -308,10 +368,13 @@ static void frame(int buttons, const char *where)
 	CHECKM(panels == 1, where);
 	CHECKM(s_soloPage == SOLO_BUSY || strstr(drawn, "BACK") || strstr(drawn, "OK") || strstr(drawn, "CANCEL"), where);
 	/* Same draw-record format as the Custom Tracks screen harness. */
-	if (getenv("CT_SHOT_DIR") && !strcmp(where, "home empty"))
+	if (getenv("CT_SHOT_DIR") && (!strcmp(where, "home empty") || !strcmp(where, "missing apworld") ||
+	                            !strcmp(where, "review save room yaml")))
 	{
 		char path[1024];
-		snprintf(path, sizeof path, "%s/solo-home.txt", getenv("CT_SHOT_DIR"));
+		const char *file = !strcmp(where, "home empty") ? "solo-home.txt" :
+		                   !strcmp(where, "missing apworld") ? "solo-missing-apworld.txt" : "solo-save-room-yaml.txt";
+		snprintf(path, sizeof path, "%s/%s", getenv("CT_SHOT_DIR"), file);
 		FILE *f = fopen(path, "w");
 		if (f)
 		{
@@ -364,6 +427,33 @@ int main(void)
 
 	s_soloRoom.checksDone = 0;
 	AP_Solo_RoomGet(1, &s_soloRoom);
+	MM_Solo_StartSession(s_soloRoom.roomId);
+	CHECK(s_soloPage == SOLO_BIND && playRow == -1);
+	frame(0, "bind saves");
+	frame(BTN_CROSS, "confirm save");
+	CHECK(boundRow == -1);
+	frame(BTN_DOWN, "change save");
+	frame(BTN_CROSS, "confirm other save");
+	CHECK(boundRow == -1);
+	tap(BTN_CROSS);
+	CHECK(boundRow == 1 && playRow == 1 && s_soloPage == SOLO_OFF);
+	playRow = -1;
+	MM_Solo_StartSession(s_soloRoom.roomId);
+	CHECK(playRow == 1);
+	/* Configuring an inactive save must neither steal a player nor launch it. */
+	playRow = -1;
+	MM_Solo_OpenForSave(2);
+	MM_Solo_StartSession(s_soloRoom.roomId);
+	CHECK(s_soloPage == SOLO_MESSAGE && boundRow == 1 && playRow == -1);
+	boundRow = -1;
+	MM_Solo_StartSession(s_soloRoom.roomId);
+	CHECK(s_soloPage == SOLO_BIND && s_soloSel == 2);
+	frame(BTN_DOWN, "configured save stays selected");
+	CHECK(s_soloSel == 2);
+	frame(BTN_CROSS, "confirm configured save");
+	tap(BTN_CROSS);
+	CHECK(s_soloPage == SOLO_OFF && boundRow == 2 && playRow == -1);
+	s_soloSettingsTarget = -1;
 	MM_Solo_Go(SOLO_DETAILS);
 	frame(0, "details");
 	MM_Solo_Go(SOLO_NEW);
@@ -376,9 +466,107 @@ int main(void)
 	MM_Solo_Go(SOLO_REVIEW); s_soloSel = 2;
 	tap(BTN_CROSS);
 	CHECK(generatedName[0] == 0); /* preserve the source name expression */
+	s_soloSel = 4;
+	frame(0, "review save room yaml");
+	CHECK(strstr(drawn, "Save YAML for a room") != NULL);
+	tap(BTN_CROSS);
+	CHECK(yamlStarts == 1 && generatedName[0] == 0);
+	s_soloSel = 2;
 	snprintf(s_soloName, sizeof s_soloName, "RenamedPlayer");
 	tap(BTN_CROSS);
 	CHECK(strcmp(generatedName, "RenamedPlayer") == 0);
+	s_soloSel = 3;
+	tap(BTN_CROSS);
+	CHECK(s_soloPage == SOLO_PLAYERS);
+	frame(BTN_RIGHT, "add player");
+	CHECK(s_soloCount == 2 && s_soloSources[1] == s_soloSources[0]);
+	s_soloSel = 2;
+	frame(BTN_RIGHT, "second yaml");
+	MM_Solo_Go(SOLO_REVIEW); s_soloSel = 2; tap(BTN_CROSS);
+	CHECK(s_soloPage == SOLO_PLAYERS && s_soloSel == 2 && generatedPlayers == 0);
+	snprintf(s_soloExtraNames[0], sizeof s_soloExtraNames[0], "Polar");
+	MM_Solo_Go(SOLO_REVIEW); s_soloSel = 4; tap(BTN_CROSS);
+	CHECK(yamlStarts == 2 && s_soloPage == SOLO_BUSY && s_soloBusyJob == SOLO_JOB_SAVE_ROOM_YAML);
+	jobState = AP_SOLO_JOB_DONE; tap(0);
+	CHECK(s_soloPage == SOLO_MESSAGE);
+	tap(BTN_CROSS);
+	CHECK(s_soloPage == SOLO_REVIEW);
+	MM_Solo_Go(SOLO_REVIEW); s_soloSel = 2; tap(BTN_CROSS);
+	CHECK(generatedPlayers == 2 && s_soloPage == SOLO_BUSY);
+	jobState = AP_SOLO_JOB_FAILED; tap(0);
+	CHECK(s_soloPage == SOLO_GENERATION_ERROR);
+	tap(BTN_CROSS);
+	CHECK(s_soloPage == SOLO_REVIEW && !strcmp(s_soloExtraNames[0], "Polar"));
+	jobState = AP_SOLO_JOB_IDLE;
+	s_soloCount = 1;
+	boundRow = -1;
+	s_soloRoom.playerCount = 2;
+	strcpy(s_soloRoom.players[0].name, "Coco"); strcpy(s_soloRoom.players[1].name, "Polar");
+	MM_Solo_StartSession(s_soloRoom.roomId);
+	frame(BTN_CROSS, "assign first");
+	tap(BTN_CROSS);
+	CHECK(!assignments && s_soloBindPlayer == 1);
+	frame(BTN_CROSS, "reject reused save");
+	CHECK(!assignments && s_soloConfirmRow == -1);
+	frame(BTN_DOWN, "different save"); frame(BTN_CROSS, "assign second"); tap(BTN_CROSS);
+	CHECK(assignments == 1 && assignedRows[0] == 0 && assignedRows[1] == 1 && s_soloPage == SOLO_ROSTER);
+	s_soloSel = 1; tap(BTN_CROSS);
+	CHECK(playRow == 1 && s_soloPage == SOLO_OFF);
+	playRow = -1;
+	MM_Solo_OpenForSave(3); MM_Solo_StartSession(s_soloRoom.roomId);
+	CHECK(s_soloPage == SOLO_ROSTER && !s_soloBindAll);
+	s_soloRows[0] = 2;
+	s_soloSel = 0; tap(BTN_CROSS);
+	CHECK(s_soloPage == SOLO_ROSTER && playRow == -1);
+	s_soloSel = 1; tap(BTN_CROSS);
+	CHECK(s_soloPage == SOLO_BIND);
+	frame(BTN_UP, "keep requested settings save"); CHECK(s_soloSel == 3);
+	frame(BTN_CROSS, "confirm selected settings save"); tap(BTN_CROSS);
+	CHECK(boundRow == 3 && playRow == -1 && s_soloPage == SOLO_OFF);
+	const struct APSoloRoomInfo beforeDraft=s_soloRoom;
+	s_roomDraftOnly = 1;
+	MM_Solo_OpenForSave(3); MM_Solo_StartSession(s_soloRoom.roomId);
+	s_soloRows[0]=1; s_soloSel=0; tap(BTN_CROSS);
+	CHECK(!draftPicks && s_soloPage==SOLO_ROSTER);
+	s_soloRows[1]=-1; s_soloSel=1; tap(BTN_CROSS);
+	CHECK(draftPicks==1 && !strcmp(draftPlayer,"Polar") && boundRow==3 && assignments==1 && playRow==-1);
+	s_soloRoom.playerCount=1; boundRow=-1;
+	MM_Solo_OpenForSave(3); MM_Solo_StartSession(s_soloRoom.roomId);
+	CHECK(draftPicks==2 && !strcmp(draftPlayer,s_soloRoom.slot) && boundRow==-1 && playRow==-1);
+	MM_Solo_OpenForSave(3); sessionActive=1; MM_Solo_Go(SOLO_HOME);
+	frame(BTN_SQUARE,"draft picker cannot open delete or password settings");
+	CHECK(s_soloPage==SOLO_HOME && !strstr(drawn,"Stop the solo session") && !strstr(drawn,"DETAILS"));
+	tap(BTN_CROSS); CHECK(draftPicks==3 && playRow==-1);
+	sessionActive=0;
+	listStarts=1; jobRoom="room1"; jobState=AP_SOLO_JOB_DONE;
+	for (int i=0; i<2; ++i) {
+		s_soloBusyJob=i ? SOLO_JOB_IMPORT_ROOM : SOLO_JOB_GENERATE;
+		s_soloPage=SOLO_BUSY; tap(0);
+		CHECK(s_soloPage==SOLO_BUSY && s_soloBusyJob==SOLO_JOB_LIST);
+		tap(0);
+		CHECK(s_soloPage==SOLO_OFF && draftPicks==4+i && boundRow==-1 && playRow==-1);
+	}
+	listStarts=0; jobRoom=""; jobState=AP_SOLO_JOB_IDLE;
+	s_roomDraftOnly = 0;
+	s_soloRoom=beforeDraft;
+	MM_Solo_Open();
+	boundRow = -1;
+	s_soloRoom.playerCount = 4;
+	strcpy(s_soloRoom.players[2].name, "Pura"); strcpy(s_soloRoom.players[3].name, "Tiny");
+	MM_Solo_StartSession(s_soloRoom.roomId);
+	frame(BTN_CROSS, "first of four"); tap(BTN_CROSS);
+	tap(BTN_TRIANGLE);
+	CHECK(assignments == 1);  /* No partial bindings after cancellation. */
+	MM_Solo_StartSession(s_soloRoom.roomId);
+	for (int i = 0; i < 4; i++)
+	{
+		s_soloSel = 3-i;
+		frame(BTN_CROSS, "assign four independently"); tap(BTN_CROSS);
+	}
+	CHECK(assignments == 2 && assignedRows[0] == 3 && assignedRows[1] == 2 && assignedRows[2] == 1 && assignedRows[3] == 0);
+	CHECK(s_soloPage == SOLO_ROSTER);
+	frame(0, "four player progress");
+	s_soloRoom.playerCount = 0;
 	MM_Solo_Go(SOLO_NEW);
 
 	/* Options, first level: the groups and Continue. */
@@ -668,9 +856,32 @@ int main(void)
 	snprintf(s_soloMsg, sizeof s_soloMsg, "The path of that file is too long. Move it to a shorter folder, or use the inbox.");
 	s_soloPage = SOLO_MESSAGE; frame(0, "message");
 
+	/* PS1: a missing ctr.apworld stops Play Solo at the door, in plain words
+	   that fit the message page, and the page's back returns out of Play Solo. */
+	runtimeProblem = "ctr.apworld is missing from the game folder. Put it back next to the game: copy it, do not move it. Lost it? Reinstall or update the client.";
+	MM_Solo_Open();
+	CHECK(s_soloPage == SOLO_MESSAGE && !strcmp(s_soloMsg, runtimeProblem));
+	frame(0, "missing apworld");
+	CHECK(strstr(drawn, "ctr.apworld is missing") && strstr(drawn, "not move it."));
+	/* Dismissing it (OK or Back) leaves Play Solo; it never opens an unloaded home page. */
+	tap(BTN_CROSS); CHECK(s_soloPage == SOLO_OFF);
+	MM_Solo_Open(); tap(BTN_TRIANGLE); CHECK(s_soloPage == SOLO_OFF);
+	/* Copying the file back while the message is up still leaves, so Home is never entered unloaded. */
+	MM_Solo_Open(); runtimeProblem = NULL; tap(BTN_CROSS); CHECK(s_soloPage == SOLO_OFF);
+	/* A later job error dismisses to Home as before. */
+	MM_Solo_Open(); CHECK(s_soloPage != SOLO_MESSAGE);
+	snprintf(s_soloMsg, sizeof s_soloMsg, "x"); s_soloPage = SOLO_MESSAGE; tap(BTN_CROSS); CHECK(s_soloPage == SOLO_HOME);
+	runtimeProblem = "ctr.apworld is missing from the game folder. Put it back next to the game: copy it, do not move it. Lost it? Reinstall or update the client.";
+	/* A running session keeps its Home page, where it can be stopped. */
+	sessionActive = 1; MM_Solo_Open(); CHECK(s_soloPage != SOLO_MESSAGE); sessionActive = 0;
+	runtimeProblem = NULL;
+	MM_Solo_Open();
+	CHECK(s_soloPage != SOLO_MESSAGE);
+
 	menuTestLetters = true;
 	MM_Solo_Go(SOLO_HOME); frame(0, "Xbox home hints");
 	CHECK(strstr(drawn, "A: PLAY") && strstr(drawn, "X: DETAILS") && strstr(drawn, "Y: BACK"));
+	CHECKM(scrollBars > 0, "the long Play Solo lists draw a scroll bar");
 	printf("%d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;
 }

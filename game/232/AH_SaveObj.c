@@ -73,6 +73,13 @@ void AH_SaveObj_ThTick(struct Thread *t)
 				if ((save->flags & AH_SAVEOBJ_FLAG_MENU_SHOWN) == 0)
 				{
 					save->flags |= AH_SAVEOBJ_FLAG_MENU_SHOWN;
+#ifdef CTR_AP
+					// A4-58: a load requested during the approach. Skip the
+					// menu; with the flag set the camera returns to the kart
+					// as after EXIT.
+					if (!AP_HubSaveBoxMayOpenNow())
+						goto LAB_800af72c;
+#endif
 
 					SelectProfile_GetTrackID();
 
@@ -109,7 +116,14 @@ void AH_SaveObj_ThTick(struct Thread *t)
 		    ((GAME_TRACKER->gameMode1 & PAUSE_ALL) != 0) ||
 
 		    // If driver is too far away from screen
-		    (AH_SAVEOBJ_INTERACTION_DIST_SQ < dist))
+		    (AH_SAVEOBJ_INTERACTION_DIST_SQ < dist)
+#ifdef CTR_AP
+		    // A4-58: not while a level load or an AP hub move is pending.
+		    // The hub keeps ticking until the checkered flag covers it, and
+		    // a box opened then would outlive the hub.
+		    || !AP_HubSaveBoxMayOpenNow()
+#endif
+		)
 		{
 			// dont trigger menu, but play
 			// sound of the load/save screen

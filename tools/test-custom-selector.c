@@ -40,6 +40,18 @@ static int MM_CustomLibrary_Busy(void) { return busy; }
 static const char *offTitle = "";
 static int MM_Mods_IsOff(const struct CustomTrackLibraryEntry *e) { return !strcmp(e->title, offTitle); }
 int AP_CustomOfflineLaunchAllowed(void) { return allowed; }
+#ifdef CTR_AP
+static int fillAvailable;
+int ap_content_track_fill_available(const char *levSha, const char *vrmSha, unsigned int laps)
+{
+    (void)vrmSha;
+    return fillAvailable && laps == 3 && !strcmp(levSha, "fill fixture");
+}
+int AP_TrackFillStageOffline(const struct CustomOfflineRequest *request, int mode)
+{
+    return request != NULL && (mode == CTR_OFFLINE_MODE_ARCADE || fillAvailable);
+}
+#endif
 static const char *roomNote = "";
 const char *AP_CustomOfflineRoomNote(void) { return roomNote; }
 static int rawPad, textResult, textActive;
@@ -95,8 +107,9 @@ void DecalHUD_Arrow2D(struct Icon *icon, s32 posX, s32 posY, struct PrimMem *pri
     CHECK(icon == &arrowGroup->icon);
     CHECK(posX >= 0 && posX <= 512);
 }
+static char preparedPin[65];
 int CustomOffline_StartPrepare(const char *assets, const char *pin)
-{ (void)assets; (void)pin; prepared++; return 1; }
+{ (void)assets; snprintf(preparedPin, sizeof preparedPin, "%s", pin); prepared++; return 1; }
 int CustomOffline_PollPrepare(struct CustomOfflineRequest **out, char *e, size_t n)
 { (void)e; (void)n; *out = (struct CustomOfflineRequest *)1; return 1; }
 void CustomOffline_Free(struct CustomOfflineRequest **out) { *out = NULL; }
@@ -160,6 +173,7 @@ int NativeTrackMinimap_LoadPackage(const char *dir, const char *pin, struct Nati
 void NativeRacers_TrackMinimap(const struct NativeTrackMinimap *m, struct Icon **t, struct Icon **b) { (void)m; *t = *b = NULL; }
 void UI_Map_DrawMap(struct Icon *t, struct Icon *b, s32 x, s32 y, struct PrimMem *pm, u32 *ot, u8 c)
 { (void)t; (void)b; (void)x; (void)y; (void)pm; (void)ot; (void)c; }
+#include "text-box-layout-stub.h"
 #include "../game/230/MM_CustomTrackSelect.c"
 
 /* What a finished store scan leaves behind. */
@@ -291,6 +305,18 @@ static void generic_scenarios(const struct CustomTrackLibraryEntry *start)
     /* A new entry starts with the whole list. */
     MM_CustomTrackSelect_Init(); CHECK(s_arcadeLibrary.visibleCount == 17);
     D230.trackSelect.transition.state = IN_MENU; tick(0);
+
+    {
+        struct CustomTrackLibraryEntry installed[2];
+        memcpy(installed, entries, sizeof installed);
+        strcpy(installed[0].local.levSha256, "87f416ec29a93f16013f7497de35c0832c13712aaf94695b6597d309e37edf80");
+        installed[0].local.timeTrial = installed[1].local.timeTrial = 1;
+        installed[1].local.arcade = 0;
+        publish(installed, 2);
+        MM_CustomTrackSelect_Init(); D230.trackSelect.transition.state = IN_MENU; tick(0);
+        CHECK(s_contentLibrary.count == 2 && s_arcadeLibrary.count == 1);
+        CHECK(!strcmp(CustomTrackLibrary_Row(&s_arcadeLibrary, 0)->manifestSha256, installed[1].manifestSha256));
+    }
 
     /* A revision that failed its checks stays visible, says why, and cannot
        start; Ready is the only state that prepares a launch. */
@@ -483,6 +509,36 @@ int main(void)
     /* A retail Time Trial exit is left to the retail ghost selection. */
     CHECK(!MM_CustomTrackSelect_TimeTrialStart());
     tracker.gameMode1=ARCADE_MODE;
+#ifdef CTR_AP
+    /* Each playable Relic edition has a row. Square never borrows a sibling. */
+    struct CustomTrackLibraryEntry revisions[2] = {entries[0], entries[0]};
+    strcpy(revisions[0].local.levSha256, "fill fixture");
+    strcpy(revisions[1].manifestSha256, entries[1].manifestSha256);
+    strcpy(revisions[1].version, "2.0.0");
+    revisions[0].local.laps = 3;
+    revisions[1].local.laps = 5;
+    revisions[1].local.arcade = 1;
+    publish(revisions, 2);
+    MM_CustomTrackSelect_Init(); D230.trackSelect.transition.state = IN_MENU; tick(0); tick(BTN_RIGHT);
+    s_arcadeRows[0] = 0;
+    CHECK(s_arcadeLibrary.count == 1 && !strcmp(s_arcadeLibrary.entries[0].version, "2.0.0"));
+    int before = prepared;
+    tick(BTN_SQUARE_one); CHECK(prepared == before);
+    fillAvailable = 1;
+    ++s_contentStoreGeneration;
+    tick(0);
+    CHECK(s_arcadeLibrary.count == 2);
+    const struct CustomTrackLibraryEntry *firstRelicRow = CustomTrackLibrary_Row(&s_arcadeLibrary, 0);
+    s_arcadeRows[0] = !strcmp(firstRelicRow->version, "2.0.0") ? 0 : 1;
+    tick(BTN_SQUARE_one); CHECK(prepared == before);
+    s_arcadeRows[0] = 1 - s_arcadeRows[0];
+    /* Square is the choice: the prepared edition starts at once, on its own laps. */
+    tick(BTN_SQUARE_one); tick(0);
+    CHECK(prepared == before + 1 && !s_arcadeConfirm && checkedMode == CTR_OFFLINE_MODE_RELIC);
+    CHECK(!strcmp(preparedPin, revisions[0].manifestSha256));
+    CHECK(beganMode == CTR_OFFLINE_MODE_RELIC && tracker.currLEV == 6 && tracker.numLaps == 7);
+    CHECK(D230.trackSelect.transition.state == EXITING_MENU && D230.trackSelect.transition.startAfterExit == 1);
+#endif
     CustomTrackLibrary_Free(&s_contentLibrary);
     CustomTrackLibrary_Free(&s_arcadeLibrary);
     CHECK(arrows > 0 && arrows % 2 == 0); /* both arrows, every time the title is drawn */

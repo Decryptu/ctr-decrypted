@@ -1,11 +1,13 @@
 name: VerifySweepC03
-description: 'Verifier sweep: profile-candidate-03. Exercises accessibility=full, warppad_unlock_requirements=randomized,
-  oxide_goal=101_percent, oxide_final_challenge_unlock=sapphire_relics, pad_placement=shuffle, cup_count=5, crystal_challenge_count=4.'
+
+description: Bethany's pad shuffle, full two-stage density, every podium rung, one-lap cups and 18 exclusions. Default requirement weights and a Sapphire Relic goal isolate the structural settings from her custom weights and any-relic goal.
+
 game: Crash Team Racing
 requires:
   version: 0.6.8
   game:
     Crash Team Racing: 0.3.0
+
 Crash Team Racing:
   progression_balancing: normal
   accessibility: full
@@ -13,50 +15,21 @@ Crash Team Racing:
   oxide_final_challenge_unlock: sapphire_relics
   oxide_final_challenge_relic_count: 18
   shuffle_gems: 'true'
+  cup_count: 5
+  cup_tracks: 'off'
   shuffle_keys: 'true'
   trap_fill_percentage: 0
+  crystal_challenge_count: 4
+  pad_placement: shuffle
   warppad_unlock_requirements: randomized
   two_stage_density: full
+  podium_rungs: [held_1st, held_3rd, held_5th, finish_any, finish_on_podium]
   one_lap_cups: 'true'
   death_link: 'off'
   deathlink_amnesty: 1
-  exclude_locations:
-  - 'Crash Cove: Platinum Time Trial'
-  - 'Roo''s Tubes: Platinum Time Trial'
-  - 'Mystery Caves: Platinum Time Trial'
-  - 'Sewer Speedway: Platinum Time Trial'
-  - 'Dingo Canyon: Platinum Time Trial'
-  - 'Tiger Temple: Platinum Time Trial'
-  - 'Papu''s Pyramid: Platinum Time Trial'
-  - 'Coco Park: Platinum Time Trial'
-  - 'Blizzard Bluff: Platinum Time Trial'
-  - 'Dragon Mines: Platinum Time Trial'
-  - 'Polar Pass: Platinum Time Trial'
-  - 'Tiny Arena: Platinum Time Trial'
-  - 'Hot Air Skyway: Platinum Time Trial'
-  - 'Cortex Castle: Platinum Time Trial'
-  - 'N. Gin Labs: Platinum Time Trial'
-  - 'Oxide Station: Platinum Time Trial'
-  - 'Slide Coliseum: Platinum Time Trial'
-  - 'Turbo Track: Platinum Time Trial'
-  pad_placement: shuffle
-  cup_count: 5
-  cup_tracks: 'off'
-  crystal_challenge_count: 4
-  crystal_arenas:
-  - Rocky Road
-  - Rampage Ruins
-  - Skull Rock
-  - Nitro Court
-  podium_rungs:
-  - finish_on_podium
-  - finish_any
-  - held_1st
-  - held_3rd
-  - held_5th
   item_pool:
     base:
-      relics:
-        sapphire: 18
-        gold: 18
-        platinum: 18
+      relics: {sapphire: 18, gold: 18, platinum: 18}
+
+  exclude_locations:
+    ["Crash Cove: Platinum Time Trial", "Roo's Tubes: Platinum Time Trial", "Mystery Caves: Platinum Time Trial", "Sewer Speedway: Platinum Time Trial", "Dingo Canyon: Platinum Time Trial", "Tiger Temple: Platinum Time Trial", "Papu's Pyramid: Platinum Time Trial", "Coco Park: Platinum Time Trial", "Blizzard Bluff: Platinum Time Trial", "Dragon Mines: Platinum Time Trial", "Polar Pass: Platinum Time Trial", "Tiny Arena: Platinum Time Trial", "Hot Air Skyway: Platinum Time Trial", "Cortex Castle: Platinum Time Trial", "N. Gin Labs: Platinum Time Trial", "Oxide Station: Platinum Time Trial", "Slide Coliseum: Platinum Time Trial", "Turbo Track: Platinum Time Trial"]

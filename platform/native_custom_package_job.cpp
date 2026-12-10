@@ -1,6 +1,7 @@
 #include <platform/native_custom_package.h>
 #include <platform/native_custom_track_library.h>
 #include <platform/native_custom_offline.h>
+#include "native_track_identity.hpp"
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -61,6 +62,13 @@ extern "C" int CustomPackage_StartStoreScan(const char *store)
         std::string path(store);
         stopStoreScan.store(false, std::memory_order_relaxed);
         storeJob = std::async(std::launch::async, [path] {
+            const auto packages = path.find_last_of("/\\");
+            if (packages != std::string::npos && packages > 0)
+            {
+                const auto tracks = path.find_last_of("/\\", packages - 1);
+                if (tracks != std::string::npos)
+                    TrackIdentity::refresh(path.substr(0, tracks + 1) + "track-registry-cache.json");
+            }
             StoreResult result;
             /* The store is <assets>/tracks/packages: put the built-in tracks in first. */
             const auto cut = path.size() >= 16 ? path.size() - 16 : std::string::npos;

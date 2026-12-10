@@ -1,5 +1,9 @@
 #include <common.h>
 
+#ifdef CTR_CUSTOM_TRACKS
+#include <platform/native_custom_tracks.h>
+#endif
+
 extern struct BoundingBox fjBounds;
 
 struct FlameJetLight
@@ -488,7 +492,15 @@ void RB_FlameJet_LInB(struct Instance *inst)
 	fjBounds.max.z = 0x140;
 	fjBounds.min.z = 0;
 
+#ifdef CTR_CUSTOM_TRACKS
+	// A custom LEV can have count > 0 with no ST1_SPAWN entry (NULL, or cleared at
+	// load because the pointer map leaves it out; policy header decision 6).
+	// Without one the object keeps its defaults.
+	if (CustomTrackPolicy_St1EntryPresent(PSX_GET(GAME_TRACKER->level1->ptrSpawnType1)->count, ST1_SPAWN,
+	                                  (const u32 *)ST1_GETPOINTERS(PSX_GET(GAME_TRACKER->level1->ptrSpawnType1))))
+#else
 	if (PSX_GET(GAME_TRACKER->level1->ptrSpawnType1)->count > 0)
+#endif
 	{
 		// NOTE(aalhendi): The name's final digit selects a packed halfword delay to stagger instances.
 		s32 byteOffset = (inst->name[strlen(inst->name) - 1] - '0') * 2;

@@ -2,6 +2,9 @@
 
 #ifdef CTR_CUSTOM_TRACKS
 #include <platform/native_custom_tracks.h>
+#ifdef CTR_CUSTOM_TRACKS
+#include <text_box.h>
+#endif
 #endif
 
 enum
@@ -170,7 +173,7 @@ void UI_CupStandings_InputAndDraw(void)
 		// Level ID
 		titleString = data.metaDataLEV[gGT->levelID].name_LNG;
 #if defined(CTR_AP) && defined(CTR_CUSTOM_TRACKS)
-		ctCupName = AP_ContentCupTrackName();
+		ctCupName = UI_TrackName(-1);
 #endif
 	}
 
@@ -202,13 +205,15 @@ void UI_CupStandings_InputAndDraw(void)
 	}
 
 	// title text
-	DecalFont_DrawLine(
 #ifdef CTR_CUSTOM_TRACKS
-	    ctCupName != NULL ? (char *)ctCupName : sdata->lngStrings[titleString],
-#else
-	    sdata->lngStrings[titleString],
+	if (ctCupName != NULL)
+		// Custom names can outrun the panel: box and ellipsize them.
+		DecalFont_DrawLineBox((char *)ctCupName, drawPos.x, drawPos.y + UI_CUP_STANDINGS_TITLE_Y_OFFSET, 480, FONT_BIG,
+		                      JUSTIFY_CENTER | ORANGE, TEXT_ELLIPSIS, 0, NULL);
+	else
 #endif
-	    drawPos.x, drawPos.y + UI_CUP_STANDINGS_TITLE_Y_OFFSET, FONT_BIG, JUSTIFY_CENTER | ORANGE);
+		DecalFont_DrawLine(sdata->lngStrings[titleString], drawPos.x, drawPos.y + UI_CUP_STANDINGS_TITLE_Y_OFFSET,
+		                   FONT_BIG, JUSTIFY_CENTER | ORANGE);
 
 	DecalFont_DrawLine(sdata->lngStrings[LNG_STANDINGS], drawPos.x, drawPos.y, FONT_BIG, JUSTIFY_CENTER | ORANGE);
 

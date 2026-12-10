@@ -1,6 +1,6 @@
 # Extras
 
-OPTIONS → Extras holds optional character, HUD and effect changes. Settings are saved in `config.ini` under `[Extras]`. Japanese Fake Crash is an import action. Visual changes apply at once, except Cyan Super Pads, which applies at the next track load. Penta changes driving stats on the next race or driver birth.
+OPTIONS → Extras holds optional character, camera and HUD changes; OPTIONS → Kart Effects holds the boost, fire and pad effects (from Reserves Meter down, Colour Filter excepted). Both are saved in `config.ini` under `[Extras]`. Japanese Fake Crash is an import action. Visual changes apply at once, except Cyan Super Pads, which applies at the next track load. Penta changes driving stats on the next race or driver birth.
 
 `tools/test-options-pages.c` checks the Extras row order, panel capacity and saved sections, including the character and AI roster options.
 

@@ -64,9 +64,11 @@ NativeConfig g_config = {
 	false, // skipPodium (default off: ceremonies play unless the player opts out)
 	false, // skipCutscenes (default off: boss and Oxide scenes play unless the player opts out)
 	true,  // mapFlash (default on: vanilla-style Raceable flicker)
+	false, // trackerPartialColour
 	true,  // itemBoxColours (default on: follow the seed's item box colours)
 	true,  // itemBoxNumbers (default on: show the authored location number)
-	true,  // itemFeed (default on: the item feed shows, as before)
+	false, // sanityNumbers (default off: ordinary check object ordinals)
+	AP_ITEM_FEED_ALL, // itemFeed
 	0,     // aiDifficulty (0 = vanilla)
 	-1,    // deathLink (-1 = follow the seed option)
 	-1,    // dlSendFall (-1 = follow the seed's send triggers)
@@ -74,6 +76,8 @@ NativeConfig g_config = {
 	-1,    // dlSendLoss
 	15,    // trapDuration (recommended default, seconds; 0 = full race)
 	-1,    // raceTypeSelector (-1 = follow the seed's race_type_selector)
+	0,     // bossMusic (0 = BOSS THEME, the behaviour every build had)
+	0,     // lookJoe (0 = ORIGINAL: Komodo Joe's own model)
 	"",    // uri      (empty = no saved room; startup skips the auto-dial)
 	"",    // slot
 	"",    // password
@@ -83,6 +87,8 @@ NativeConfig g_config = {
 	false, // boxAuthor (off: an authoring tool, not a player option)
 	false, // navRecord (off: this one writes files to the player's disk)
 	false, // navUseRecorded (off: changes how the AI drives)
+	false, // navRepeatLaps (off: one recorded lap per contributor)
+	false, // navOnlyMine
 	"",    // navDriverName (empty = fall back to the Archipelago slot name)
 	false, // discordStatus (off: nothing is opened or sent unless the player opts in)
 	"",    // discordAppId (empty = the built-in AP_DISCORD_APPLICATION_ID)
@@ -94,6 +100,8 @@ NativeConfig g_config = {
 #ifdef CTR_AI_LAP_RECORDER
 	false, // navRecord
 	false, // navUseRecorded
+	false, // navRepeatLaps
+	false, // navOnlyMine
 	"",    // navDriverName (empty = recordings carry no name)
 #endif
 #endif
@@ -101,11 +109,11 @@ NativeConfig g_config = {
 
 const ConfigEntry g_configEntries[] = {
 #ifdef CTR_AP
-	{"Video & QoL", "device_aware_labels",      "Device-aware Button Labels",   CFG_BOOL, &g_config.deviceAwareLabels, 0, 0, 0},
+	{"Video & QoL", "device_aware_labels",      "Button Prompts",               CFG_BOOL, &g_config.deviceAwareLabels, 0, 0, 0},
 #endif
 	{"Video & QoL", "skip_intro",               "Skip Intros",                  CFG_BOOL, &g_config.skipIntro, 0, 0, 0},
 	{"Video & QoL", "increase_draw_distance",   "Increase Draw Distance",       CFG_BOOL, &g_config.increaseDrawDistance, 0, 0, 0},
-	{"Video & QoL", "disable_split_screen_lod", "Hi-Res Models in Multiplayer", CFG_BOOL, &g_config.disableSplitScreenLod, 0, 0, 0},
+	{"Video & QoL", "disable_split_screen_lod", "Split-Screen Detail",          CFG_BOOL, &g_config.disableSplitScreenLod, 0, 0, 0},
 	// The three graphics options ported from thecodingbob/ctr-native
 	// (widescreen-option / fullscreen-option / dithering-option branches). The
 	// aspect_ratio row is CFG_ENUM: 0 = 4:3 (vanilla default), 1 = 16:9,
@@ -142,7 +150,7 @@ const ConfigEntry g_configEntries[] = {
 	// by NativeAudio_UpdateFocusMuteState (platform/native_audio.c) from
 	// Platform_BeginScene, so it is picked up on the next frame and needs no
 	// menu-exit hook.
-	{"Video & QoL", "mute_when_unfocused",      "Mute When Unfocused",          CFG_BOOL, &g_config.muteWhenUnfocused, 0, 0, 0},
+	{"Video & QoL", "mute_when_unfocused",      "Mute in Background",           CFG_BOOL, &g_config.muteWhenUnfocused, 0, 0, 0},
 	// 60 FPS (CFG_BOOL, default on): High Octane's 60 FPS mode. Applied at the
 	// next level load, never mid-race (MainMain_ApplyFrameRateMode in
 	// game/MAIN/MainMain.c), which the label says.
@@ -214,17 +222,29 @@ const ConfigEntry g_configEntries[] = {
 	{"Connection",  "uri",                      "Server",                       CFG_STRING, g_config.uri,      0, (int)sizeof(g_config.uri),      0},
 	{"Connection",  "slot",                     "Slot",                         CFG_STRING, g_config.slot,     0, (int)sizeof(g_config.slot),     0},
 	{"Connection",  "password",                 "Password",                     CFG_STRING, g_config.password, 0, (int)sizeof(g_config.password), 0},
-	{"Archipelago", "skip_hints",               "Skip Mask Hints",              CFG_BOOL, &g_config.skipHints, 0, 0, 0},
+	{"Archipelago", "skip_hints",               "Skip Aku Aku Hints",           CFG_BOOL, &g_config.skipHints, 0, 0, 0},
 	// Race type menu on plan pads (#208, CFG_ENUM SEED / ALWAYS / PRODUCTIVE).
 	// SEED follows the seed's race_type_selector. Shown on the Gameplay page.
 	{"Archipelago", "race_type_selector",       "Race Type Menu",               CFG_ENUM, &g_config.raceTypeSelector, 0, 0, 0},
-	{"Archipelago", "map_flash",                "Map Flash",                    CFG_BOOL, &g_config.mapFlash, 0, 0, 0},
+	// Boss Music (A4-61, CFG_ENUM BOSS THEME / TRACK): a LOCAL client option,
+	// default BOSS THEME. TRACK plays the venue's own music in boss races and
+	// boss cup legs instead of the boss theme. Not slot_data: a presentation
+	// preference each player picks for themselves. Shown on the Gameplay page.
+	{"Archipelago", "boss_music",               "Boss Music",                   CFG_ENUM, &g_config.bossMusic, 0, 0, 0},
+	// Joe Look (character looks, JL2, CFG_ENUM): ORIGINAL or a look this seed
+	// delivered as a filler item ("Joe Mama" = KOMODO MOE). Saved as the look's
+	// item index; ap/ap_looks.c steps and labels it. Local, not slot_data.
+	// Shown on the Gameplay page.
+	{"Archipelago", "look_joe",                 "Joe Look",                     CFG_ENUM, &g_config.lookJoe, 0, 0, 0},
+	{"Archipelago", "map_flash",                "Hub Map Flashing",             CFG_BOOL, &g_config.mapFlash, 0, 0, 0},
+	{"Archipelago", "tracker_partial_colour",   "Tracker: Mark Partial Pads",   CFG_BOOL, &g_config.trackerPartialColour, 0, 0, 0},
 	// Item Box Colours: this player's opt-out of the seed's AP item box colours
 	// (color_boxes_by_item). Off = pink boxes for this player only. The menu
 	// shows "OFF (SEED)" and ignores input while a loaded seed has colours off.
 	{"Archipelago", "item_box_colours",         "Item Box Colours",             CFG_BOOL, &g_config.itemBoxColours, 0, 0, 0},
 	{"Archipelago", "item_box_numbers",         "Item Box Numbers",             CFG_BOOL, &g_config.itemBoxNumbers, 0, 0, 0},
-	{"Archipelago", "item_feed",                "Item Feed",                    CFG_BOOL, &g_config.itemFeed, 0, 0, 0},
+	{"Archipelago", "sanity_numbers",           "Crate / Fruit Numbers",        CFG_BOOL, &g_config.sanityNumbers, 0, 0, 0},
+	{"Archipelago", "item_feed",                "Item Feed",                    CFG_ENUM, &g_config.itemFeed, 0, 0, 0},
 	// CFG_ENUM: AI-difficulty preset, stepped through a fixed value ladder and
 	// rendered as a preset name (see MM_ConfigMenu.c). Stored as its raw value.
 	{"Archipelago", "ai_difficulty",            "AI Difficulty",                CFG_ENUM, &g_config.aiDifficulty, 0, 0, 0},
@@ -232,13 +252,13 @@ const ConfigEntry g_configEntries[] = {
 	// DeathLink send triggers, one row each (SEED / OFF / ON), independent of the
 	// receive row above. SEED follows slot_data death_link_send, or the legacy
 	// coupling from death_link when the seed has no such key.
-	{"Archipelago", "dl_send_fall",             "DL Send Fall",                 CFG_ENUM, &g_config.dlSendFall, 0, 0, 0},
-	{"Archipelago", "dl_send_hit",              "DL Send Hit",                  CFG_ENUM, &g_config.dlSendHit, 0, 0, 0},
-	{"Archipelago", "dl_send_loss",             "DL Send Loss",                 CFG_ENUM, &g_config.dlSendLoss, 0, 0, 0},
+	{"Archipelago", "dl_send_fall",             "Send When I Fall",             CFG_ENUM, &g_config.dlSendFall, 0, 0, 0},
+	{"Archipelago", "dl_send_hit",              "Send When Hit",                CFG_ENUM, &g_config.dlSendHit, 0, 0, 0},
+	{"Archipelago", "dl_send_loss",             "Send When I Lose",             CFG_ENUM, &g_config.dlSendLoss, 0, 0, 0},
 	{"Archipelago", "trap_duration",            "Trap Duration",                CFG_ENUM, &g_config.trapDuration, 0, 0, 0},
 	// Pair-version update notice (issue #150). A plain CFG_BOOL alongside
 	// skip_hints/map_flash, so it renders and toggles with no menu changes.
-	{"Archipelago", "update_check",             "Update Check",                 CFG_BOOL, &g_config.updateCheck, 0, 0, 0},
+	{"Archipelago", "update_check",             "New Version Notice",           CFG_BOOL, &g_config.updateCheck, 0, 0, 0},
 	// Discord Status (issue #366, CFG_BOOL): a LOCAL option, off by default.
 	// On, the Discord client on this machine shows the track, mode and check
 	// count (ap/ap_discord.c). No room, slot or seed details are sent. Not
@@ -277,6 +297,8 @@ const ConfigEntry g_configEntries[] = {
 	// manual nobody reads.
 	{"Authoring",   "nav_record",               "Save AI Lap Recordings",       CFG_BOOL, &g_config.navRecord, 0, 0, 0},
 	{"Authoring",   "nav_use_recorded",         "Use Recorded AI Laps",         CFG_BOOL, &g_config.navUseRecorded, 0, 0, 0},
+	{"Authoring",   "nav_repeat_laps",          "Several Laps Per Driver",      CFG_BOOL, &g_config.navRepeatLaps, 0, 0, 0},
+	{"Authoring",   "nav_only_mine",            "Only My Recordings",           CFG_BOOL, &g_config.navOnlyMine, 0, 0, 0},
 	// Read-only on the menu, edited in config.ini. Empty renders as "-" and, in
 	// an AP build, means the Archipelago slot name is used instead.
 	{"Authoring",   "nav_driver_name",          "Driver Name",                  CFG_STRING, g_config.navDriverName, 0, (int)sizeof(g_config.navDriverName), 0},
@@ -436,6 +458,15 @@ void NativeConfig_Load(void)
 			if (e->type != CFG_ACTION && strcmp(section, e->section) == 0 &&
 			    strcmp(key, e->key) == 0)
 			{
+#ifdef CTR_AP
+				if (e->valuePtr == &g_config.itemFeed)
+				{
+					// Old configs saved true/false and also accepted 1/0.
+					g_config.itemFeed = strcmp(value, "2") == 0 ? AP_ITEM_FEED_IMPORTANT :
+					                    ParseBool(value) ? AP_ITEM_FEED_ALL : AP_ITEM_FEED_OFF;
+				}
+				else
+#endif
 				if (e->type == CFG_BOOL)
 					*(bool *)e->valuePtr = ParseBool(value);
 				else if (e->type == CFG_STRING)

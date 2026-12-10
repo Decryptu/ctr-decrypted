@@ -93,6 +93,18 @@ def require_release_title(binary):
         raise ValueError('Release build window title still contains the Internal dev marker')
 
 
+def require_no_character_models(root, binary):
+    looks = root / 'assets' / 'looks'
+    if looks.is_symlink() or any(file.is_file() or file.is_symlink() for file in looks.rglob('*')):
+        raise ValueError('Client package contains files under assets/looks/')
+    # Header signature of the previously embedded model, independent of the
+    # symbol table and of the model's former file hash.
+    old_model_header = bytes.fromhex(
+        '503d0000 66616b65 00000000 00000000 00000000 ffff0100 18000000 66616b65 5f686900')
+    if old_model_header in binary:
+        raise ValueError('Client executable contains the previously embedded character model')
+
+
 # Build targets (tools/release/release_policy.py TARGETS) and the ELF machine
 # of each Linux one.
 TARGETS = ('windows-x86', 'linux-x86_64', 'linux-arm64', 'macos-arm64')
@@ -411,16 +423,21 @@ def main():
             shutil.copy2('docs/CUSTOM_TRACKS.md', root / 'CUSTOM-TRACKS.md')
         shutil.copy2('tools/extract-assets/extract_assets.py', root / 'extract_assets.py')
         if variant in ('ap', 'authoring'):
+            shutil.copytree(Path('assets/track_fill'), root / 'assets' / 'track_fill')
             cortex = root / 'assets' / 'tracks' / 'cortex-vortex'
             cortex.mkdir(parents=True)
-            for file in ('CVortex Arcade All.lev', 'CVortex Arcade All.vrm', 'CVortex Arcade All.sca',
-                         'CVortex Picture.ctp'):
+            # A merged mode build (CV1): the main pair (Saphi 1.1.5), its music,
+            # and the relic pair (Saphi 1.1.6) served only in a Relic Race.
+            pins = {'CVortex Arcade All.lev': 'cabeba054ad1416a67ab2af2dcaad46e8ded71213319035750377b244fd9aa1a',
+                    'CVortex Arcade All.vrm': 'a81cb4aa483d884b4d6b616bb12e0e8778439c1f4075d79b3807682a19dbe914',
+                    'CVortex Relic.lev': '08afeda329194b737014f29324d0930bafbd0b940d02e72b29b37b0e9cded911',
+                    'CVortex Relic.vrm': '9e15a816e547b8a3b3d913a1767d58b1866e9b9d643f11cd3411381da6255500'}
+            for file in (*pins, 'CVortex Arcade All.sca', 'CVortex Picture.ctp'):
                 source = Path('assets/tracks/cortex-vortex') / file
                 shutil.copy2(source, cortex / file)
-            if digest(cortex / 'CVortex Arcade All.lev') != '4e3a2daf56c67be3ac645d3bb5375e516c828a0bca24c35ac69b3366c466fe13':
-                raise ValueError('Bundled Cortex Vortex LEV hash mismatch')
-            if digest(cortex / 'CVortex Arcade All.vrm') != '4131444b9d1d53971befcfd11349efceaf887c20b795c8890fdcb2c36bdff07d':
-                raise ValueError('Bundled Cortex Vortex VRM hash mismatch')
+            for file, pin in pins.items():
+                if digest(cortex / file) != pin:
+                    raise ValueError(f'Bundled Cortex Vortex {file} hash mismatch')
             if digest(cortex / 'CVortex Arcade All.sca') != 'ddde81cf1be8042400c717edeeded0d8727e3bb8ba24f0100201708372ef8b1c':
                 raise ValueError('Bundled Cortex Vortex music hash mismatch')
         for file in (('support-bundle.bat', 'support-bundle.ps1') if platform == 'windows' else ('support-bundle.sh',)):
@@ -450,6 +467,7 @@ def main():
             (root / 'AUTHORING-BUILD.txt').write_text(AUTHORING_NOTICE)
         if variant == 'authoring-client':
             (root / 'AUTHORING-CLIENT.txt').write_text(AUTHORING_CLIENT_NOTICE)
+        require_no_character_models(root, (root / exe.name).read_bytes())
         archive = out / (name + ('.zip' if platform == 'windows' else '.tar.gz'))
         if platform == 'windows':
             with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as bundle:

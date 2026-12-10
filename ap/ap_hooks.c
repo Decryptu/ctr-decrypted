@@ -7,6 +7,8 @@
 
 #include <stdlib.h> // realloc: the #299 held-effect list
 #include "ap_hooks.h"
+#include "ap_save_room.h"
+#include <platform/native_memcard.h>
 #include "ap_content_plan.h"
 #include "ap_deathlink.h" // AP_RaceAttemptIsForcedLoss: #286 result-producer latch
 #include "ap_win_logic.h" // #449 received-items-by-id tally for the race stakes
@@ -33,6 +35,7 @@
 #include "ap_relic_perfect.h" // freestanding Relic Race perfect decision (#49)
 #include "ap_glow_slots_logic.h"
 #include "ap_pad_hints_logic.h" // #124 Pad Approach Hints
+#include "ap_pad_stage2_line.h" // A4-59 stage 2 line under the pad name
 #include "ap_hint_filters_logic.h" // A2-23 hint filters
 #include "ap_pad_glow_items.h" // box / letter / Wumpa pad display identities
 #include "ap_trial_pad_glow.h" // SC/TT Trophy + CTR pad display identities (#343)

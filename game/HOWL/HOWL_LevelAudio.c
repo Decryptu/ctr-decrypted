@@ -20,7 +20,17 @@
 #define GAME_LEVEL_AUDIO_TRACKER_LOAD_AFTER(result, dependency) ((void)(dependency), (result) = GAME_LEVEL_AUDIO_TRACKER)
 #endif
 #ifndef GAME_LEVEL_AUDIO_CAMERA_ECHO
+#ifdef CTR_NATIVE
+// CAM leaves ptrQuadBlock NULL when no quadblock is under the camera (CAM.c
+// checks it before every use). On PS1 the read lands in low RAM; natively it
+// faults (an AI kart breaking a weapon crate on a Coco Team Racing track). No
+// quadblock means no echo.
+#define GAME_LEVEL_AUDIO_CAMERA_ECHO(result, tracker, offset, index)                                    \
+	((void)(offset), (result) = (tracker)->cameraDC[index].ptrQuadBlock != NULL ?                       \
+	                                (tracker)->cameraDC[index].ptrQuadBlock->quadFlags : 0)
+#else
 #define GAME_LEVEL_AUDIO_CAMERA_ECHO(result, tracker, offset, index) ((void)(offset), (result) = (tracker)->cameraDC[index].ptrQuadBlock->quadFlags)
+#endif
 #endif
 #ifndef GAME_LEVEL_AUDIO_CAMERA_QUAD_LOAD
 #define GAME_LEVEL_AUDIO_CAMERA_QUAD_LOAD(result, tracker, offset, index) ((void)(offset), (result) = (tracker)->cameraDC[index].ptrQuadBlock)

@@ -1,4 +1,8 @@
 #include <common.h>
+#ifdef CTR_AP
+// The Boss Music row decides between the boss banks and the venue's own music.
+#include "../../ap/ap_boss_music_logic.h"
+#endif
 #ifdef CTR_NATIVE
 #include <platform/native_racers.h>
 #endif
@@ -39,23 +43,37 @@ void Music_LoadBanks(void)
 	struct Bank thisBank;
 	struct GameTracker *gGT = GAME_TRACKER;
 	s32 level;
+	s32 reverbLevel = gGT->levelID;
 
 #ifdef CTR_CUSTOM_PACKAGES
 	// Retail slot sizes back before any bank of this load (HOWL_CustomMusic.c).
 	HOWL_CustomMusic_Reset();
+	// A custom-page race passes its own id, which has no reverb row, so the
+	// engine's default for such a level applies (native_custom_identity.h).
+	reverbLevel = MainRaceTrack_IdentityLevelID();
+#endif
+#if defined(CTR_AP) && defined(CTR_CUSTOM_TRACKS)
+	// AP custom venues keep a retail host slot. Match the byte loader's serving
+	// predicates rather than borrowing that slot's reverb row.
+	{
+		int bossRace = (gGT->gameMode1 & ADVENTURE_BOSS) != 0;
+		if (CustomTrack_GarageVenueServing(gGT->levelID, gGT->bossID, bossRace) >= 0 ||
+		    CustomTrack_OxideFinalServing(gGT->levelID, gGT->bossID, bossRace) || CustomTrack_CortexTrackServing(gGT->levelID, bossRace) ||
+		    CustomTrack_ServingLoad(gGT->levelID, (gGT->gameMode1 & ADVENTURE_CUP) != 0, gGT->cup.cupID))
+			reverbLevel = INTRO_RACE_TODAY; // no retail row: default mode
+	}
 #endif
 
 	Audio_SetReverbMode(
-	    // Level ID
-#ifdef CTR_CUSTOM_PACKAGES
-	    // A custom-page race passes its own id, which has no reverb row, so the
-	    // engine's default for such a level applies (native_custom_identity.h).
-	    MainRaceTrack_IdentityLevelID(),
+	    reverbLevel,
+#ifdef CTR_AP
+	    // bossID is the garage, whose shuffled venue may be another track: use
+	    // that track's reverb. Collision still enables engine echo on the
+	    // loaded LEV's own quads.
+	    0,
 #else
-	    gGT->levelID,
-#endif
-
 	    (u32)gGT->gameMode1 & ADVENTURE_BOSS,
+#endif
 
 	    // Boss ID
 	    gGT->bossID);
@@ -135,7 +153,13 @@ u32 Music_AsyncParseBanks(void)
 		if (Bank_AssignSpuAddrs() == 0)
 			goto PARSE_FINISH;
 		gGT = GAME_TRACKER;
+#ifdef CTR_AP
+		// With the Boss Music row on TRACK the load takes the venue's own music
+		// below, a custom venue's .sca included, like a non-boss race there.
+		if (AP_BossMusic_BossBanks(IS_BOSS_RACE(gGT->gameMode1), g_config.bossMusic))
+#else
 		if (IS_BOSS_RACE(gGT->gameMode1))
+#endif
 		{
 			if (gGT->bossID >= 6)
 				goto LEVEL_FX_DONE;
@@ -146,17 +170,20 @@ u32 Music_AsyncParseBanks(void)
 			level = gGT->levelID;
 #ifdef CTR_CUSTOM_PACKAGES
 			// A custom-page race: the package's own .sca bank when it has one
-			// that fits, the fixed default otherwise (HOWL_CustomMusic.c).
+			// that fits, the picked fallback bank otherwise (HOWL_CustomMusic.c).
 			if ((level < INTRO_RACE_TODAY) && MainRaceTrack_OfflineCustomLoad())
 			{
 				if (HOWL_CustomMusic_LoadBank(&thisBank))
 					goto LEVEL_FX_DONE;
 				bankID = HOWL_CustomMusic_FallbackFXBank();
 			}
-			// The Cortex Vortex race: its bundled music when it fits,
-			// Oxide Station's bank (the host level) otherwise.
-			else if (HOWL_CustomMusic_CortexLoadBank(level, &thisBank))
+			// A seed race or a custom boss venue with Boss Music set to TRACK.
+			else if (HOWL_CustomMusic_ContentLoadBank(level, &thisBank))
 				goto LEVEL_FX_DONE;
+			// A custom race without verified music plays the picked retail
+			// level's bank; a retail race keeps its own.
+			else if (HOWL_CustomMusic_FallbackLevel() >= 0)
+				bankID = HOWL_CustomMusic_FallbackFXBank();
 			else
 #endif
 			if (level < INTRO_RACE_TODAY)
@@ -383,7 +410,13 @@ u32 Music_AsyncParseBanks(void)
 		NativeRacers_LoadSelectedSamplesToSpu();
 #endif
 		gGT = GAME_TRACKER;
+#ifdef CTR_AP
+		// With the Boss Music row on TRACK the load takes the venue's own music
+		// below, a custom venue's .sca included, like a non-boss race there.
+		if (AP_BossMusic_BossBanks(IS_BOSS_RACE(gGT->gameMode1), g_config.bossMusic))
+#else
 		if (IS_BOSS_RACE(gGT->gameMode1))
+#endif
 		{
 			if (gGT->bossID >= 6)
 				goto LEVEL_SONG_DONE;
@@ -400,10 +433,12 @@ u32 Music_AsyncParseBanks(void)
 					goto LEVEL_SONG_DONE;
 				songID = HOWL_CustomMusic_FallbackSongBank();
 			}
-			// Cortex Vortex's song goes with its bank: SetSong answers 0
-			// unless stage 0 loaded the bundled bank.
+			// Seed races and boss venues use the .sca paired with their bank,
+			// or the picked fallback's song when there is none.
 			else if (HOWL_CustomMusic_SetSong())
 				goto LEVEL_SONG_DONE;
+			else if (HOWL_CustomMusic_FallbackLevel() >= 0)
+				songID = HOWL_CustomMusic_FallbackSongBank();
 			else
 #endif
 			if (level < INTRO_RACE_TODAY)
@@ -488,7 +523,31 @@ void Music_Adjust(u32 songID, s32 newTempo, struct SongSet *set, u32 songSetActi
 	selectedSong = (u16)rawSong;
 	if (sdata->cseqHighestIndex != selectedSong)
 	{
-		CseqMusic_Start(selectedSong, newTempo, set, songSetActiveBits, 1);
+		int started = CseqMusic_Start(selectedSong, newTempo, set, songSetActiveBits, 1);
+#ifdef CTR_CUSTOM_PACKAGES
+		if (selectedSong == CSEQ_SONG_LEVEL && s_customSongReady)
+		{
+			// The next race audio update retries if the sequencer was busy.
+			if (!started)
+			{
+				Music_End();
+				return;
+			}
+			// Once per race: which song data is active when the song starts.
+			if (!s_songStartLogged)
+			{
+				s_songStartLogged = 1;
+				HOWL_CustomMusic_Log("started the track's own music", NULL);
+			}
+		}
+		else if (selectedSong == CSEQ_SONG_LEVEL && started && !s_songStartLogged && s_fallbackLevel >= 0)
+		{
+			s_songStartLogged = 1;
+			HOWL_CustomMusic_LogFallback("started fallback music");
+		}
+#else
+		(void)started;
+#endif
 		sdata->cseqBoolPlay = true;
 		sdata->cseqHighestIndex = selectedSong;
 		sdata->cseqTempo = newTempo;
@@ -539,6 +598,11 @@ void Music_Restart(void)
 
 void Music_Stop(void)
 {
+#ifdef CTR_CUSTOM_PACKAGES
+	// A paused Retry reaches the traffic-light stop without Music_End: the
+	// next song start logs its song data again.
+	s_songStartLogged = 0;
+#endif
 	// quit if no music is playing
 	if (GAME_MUSIC_PLAYING_INITIAL == 0)
 	{
@@ -563,6 +627,11 @@ void Music_Start(u32 songID)
 
 void Music_End(void)
 {
+#ifdef CTR_CUSTOM_PACKAGES
+	// A Retry stops the music and starts the song again on banks that stay
+	// loaded: the next start logs its song data again.
+	s_songStartLogged = 0;
+#endif
 	sdata->cseqBoolPlay = false;
 
 	// no songs are playing

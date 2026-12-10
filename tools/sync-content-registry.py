@@ -27,8 +27,16 @@ HEADER = ROOT / "ap" / "ap_content_registry.hpp"
 PATTERN = re.compile(r'(R"CTRREG\()(.*)(\)CTRREG")', re.S)
 
 
+
+def world_dir(apworld: Path) -> Path:
+    """The world package: worlds/ctr in an Archipelago-style checkout, ctr in
+    this repository's apworld folder."""
+    nested = apworld / "worlds" / "ctr"
+    return nested if nested.is_dir() else apworld / "ctr"
+
+
 def named_blocks(apworld: Path):
-    document = json.loads((apworld / "worlds/ctr/data/named_tracks.json").read_text(encoding="utf-8"))
+    document = json.loads((world_dir(apworld) / "data/named_tracks.json").read_text(encoding="utf-8"))
     return [dict(key=t["track_key"], block=t["block_index"], name=t["ap_name"])
             for t in sorted(document["tracks"], key=lambda t: t["track_key"])]
 
@@ -39,7 +47,7 @@ def cup_pool(apworld: Path):
     base + i; a later name takes the growth range, base + 100 + (i - 27), because
     35027027 is Cortex Vortex's Cup Leg Victory (cup_checks._pool_code).
     tools/test-content-plan-parity.py checks the result against the live world."""
-    tree = ast.parse((apworld / "worlds/ctr/cup_checks.py").read_text(encoding="utf-8"))
+    tree = ast.parse((world_dir(apworld) / "cup_checks.py").read_text(encoding="utf-8"))
     consts = {}
     for node in tree.body:
         target = node.target if isinstance(node, ast.AnnAssign) else node.targets[0] if isinstance(node, ast.Assign) else None
@@ -64,15 +72,25 @@ def main():
     registry = json.loads(match[2])
     expected = named_blocks(args.apworld)
     cups = cup_pool(args.apworld)
-    sanity = json.loads((args.apworld / "worlds/ctr/data/sanity_needs.json").read_text())
-    exclusions = json.loads((args.apworld / "worlds/ctr/data/crate_exclusions.json").read_text())
-    data = json.loads((args.apworld / "worlds/ctr/data/locations.json").read_text())
+    sanity = json.loads((world_dir(args.apworld) / "data/sanity_needs.json").read_text())
+    exclusions = json.loads((world_dir(args.apworld) / "data/crate_exclusions.json").read_text())
+    seat_spots_path = world_dir(args.apworld) / "data/box_spots/seat-spots-v2.json"
+    seat_spots = json.loads(seat_spots_path.read_text())
+    object_rulings = json.loads((world_dir(args.apworld) / "data/object_rulings.json").read_text())
+    revisions_path = world_dir(args.apworld) / "data/track_ruling_revisions.json"
+    revisions = json.loads(revisions_path.read_text()) if revisions_path.is_file() else registry.get("track_ruling_revisions", {})
+    pickup_path = world_dir(args.apworld) / "data/pickup_ruling_counts.json"
+    pickup_counts = json.loads(pickup_path.read_text()) if pickup_path.is_file() else registry.get("pickup_ruling_counts", {})
+    data = json.loads((world_dir(args.apworld) / "data/locations.json").read_text())
     box_tracks = [n for _, n in sorted((r["code"], r["region"]) for r in data if r["name"].endswith(": Sapphire Time Trial") and r["code"] is not None)]
     bases = {name: [35029000 + 32 * i, 35029600 + 16 * i, 35026300 + 16 * i] for i, name in enumerate(box_tracks)}
     bases["Cortex Vortex"] = [35026100, 35026180, 35026200]
     bases.update({t["name"]: [37200000 + 128 * t["block"] + off for off in (0, 80, 96)] for t in expected})
     if (registry.get("named_blocks") == expected and registry.get("cups") == cups and registry.get("sanity") == sanity
-            and registry.get("sanity_exclusions") == exclusions and registry.get("sanity_locations") == bases):
+            and registry.get("sanity_exclusions") == exclusions and registry.get("sanity_locations") == bases
+            and registry.get("object_rulings") == object_rulings and registry.get("track_ruling_revisions") == revisions
+            and registry.get("pickup_ruling_counts") == pickup_counts
+            and registry.get("seat_spots_v2") == seat_spots):
         print(f"PASS named-block table and cup pool match the apworld ({len(expected)} blocks, {len(cups)} cups)")
         return 0
     if not args.write:
@@ -82,6 +100,10 @@ def main():
     registry["cups"] = cups
     registry["sanity"] = sanity
     registry["sanity_exclusions"] = exclusions
+    registry["seat_spots_v2"] = seat_spots
+    registry["object_rulings"] = object_rulings
+    registry["track_ruling_revisions"] = revisions
+    registry["pickup_ruling_counts"] = pickup_counts
     registry["sanity_locations"] = bases
     body = "\n" + json.dumps(registry, indent=2) + "\n"
     HEADER.write_text(text[:match.start(2)] + body + text[match.end(2):], encoding="utf-8")

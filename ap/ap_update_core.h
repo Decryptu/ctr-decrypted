@@ -24,7 +24,7 @@
 // The archive is then validated member by member, and the install set is
 // taken out of it: the client executable, ctr.apworld, the files under
 // assets/tracks/cortex-vortex/ (the custom track the release ships, whose
-// hashes the client checks at load, so it must move with the executable) and
+// hashes the client checks at load, so it must move with the executable), and
 // the whole solo-runtime/ folder (#89: the bundled Python runtime, replaced as
 // one folder so no file of an older runtime stays behind). Nothing else in
 // the archive is installed: config.ini, ap-config.txt, the rest of assets/,
@@ -165,8 +165,8 @@ struct ReleaseInfo
 // manifest.json.minisig and every Target's client archive for that tag. Returns false
 // otherwise (a silent "no update").
 bool ParseLatestRelease(const Bytes &json, ReleaseInfo &out);
-// 1 when `tag` should be offered to a build whose compatibility version is
-// `running` and which declined `declined` (may be empty).
+// True when stable `tag` is newer than the running build (including stable
+// after its own prerelease) and newer than the last declined tag, if any.
 bool ShouldOffer(const std::string &tag, const std::string &running, const std::string &declined);
 
 // ── Full verification of a downloaded release ──

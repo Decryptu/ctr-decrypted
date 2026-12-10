@@ -1,11 +1,13 @@
 name: VerifySweepC04
-description: 'Verifier sweep: profile-candidate-04. Exercises accessibility=full, warppad_unlock_requirements=randomized,
-  oxide_goal=101_percent, oxide_final_challenge_unlock=total_relics, pad_placement=shuffle, cup_count=5, crystal_challenge_count=4.'
+
+description: Oxide Final uses 18 relics summed across Sapphire, Gold and Platinum, with 18 of each tier in the pool. Eight Platinum Time Trials are excluded, podium rungs are disabled and item boxes supply checks.
+
 game: Crash Team Racing
 requires:
   version: 0.6.8
   game:
     Crash Team Racing: 0.3.0
+
 Crash Team Racing:
   progression_balancing: normal
   accessibility: full
@@ -13,36 +15,22 @@ Crash Team Racing:
   oxide_final_challenge_unlock: total_relics
   oxide_final_challenge_relic_count: 18
   shuffle_gems: 'true'
+  cup_count: 5
+  cup_tracks: 'off'
   shuffle_keys: 'true'
   trap_fill_percentage: 0
+  crystal_challenge_count: 4
+  pad_placement: shuffle
   warppad_unlock_requirements: randomized
   two_stage_density: standard
-  box_locations: 'true'
+  podium_rungs: []
+  item_box_count: 15
   one_lap_cups: 'false'
   death_link: 'off'
   deathlink_amnesty: 1
-  exclude_locations:
-  - 'Crash Cove: Platinum Time Trial'
-  - 'Roo''s Tubes: Platinum Time Trial'
-  - 'Mystery Caves: Platinum Time Trial'
-  - 'Sewer Speedway: Platinum Time Trial'
-  - 'Dingo Canyon: Platinum Time Trial'
-  - 'Tiger Temple: Platinum Time Trial'
-  - 'Papu''s Pyramid: Platinum Time Trial'
-  - 'Coco Park: Platinum Time Trial'
-  pad_placement: shuffle
-  cup_count: 5
-  cup_tracks: 'off'
-  crystal_challenge_count: 4
-  crystal_arenas:
-  - Rocky Road
-  - Rampage Ruins
-  - Skull Rock
-  - Nitro Court
-  podium_rungs: []
   item_pool:
     base:
-      relics:
-        sapphire: 18
-        gold: 18
-        platinum: 18
+      relics: {sapphire: 18, gold: 18, platinum: 18}
+
+  exclude_locations:
+    ["Crash Cove: Platinum Time Trial", "Roo's Tubes: Platinum Time Trial", "Mystery Caves: Platinum Time Trial", "Sewer Speedway: Platinum Time Trial", "Dingo Canyon: Platinum Time Trial", "Tiger Temple: Platinum Time Trial", "Papu's Pyramid: Platinum Time Trial", "Coco Park: Platinum Time Trial"]

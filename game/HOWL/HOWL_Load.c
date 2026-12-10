@@ -18,6 +18,11 @@ u32 howl_InstrumentPitch(int basePitch, int pitchIndex, u32 distort)
 	u32 freq;
 	u32 distortScale;
 	int noteOffset = CTR_MipsSra((s32)distort, 6) - 2;
+#ifdef CTR_NATIVE
+	// Distortion can shift a sequenced pitch beyond the note table.
+	if ((u32)(pitchIndex + noteOffset) >= sizeof(GAME_NOTE_FREQUENCY) / sizeof(GAME_NOTE_FREQUENCY[0]))
+		return 0;
+#endif
 
 	freq = CTR_MipsSrl(CTR_MipsMulLo(GAME_NOTE_FREQUENCY[pitchIndex + noteOffset], basePitch), 12);
 

@@ -1,4 +1,7 @@
 #include <common.h>
+#ifdef CTR_AP
+#include "../ap/ap_trial_letters.h"
+#endif
 
 void INSTANCE_Birth(struct Instance *inst, struct Model *model, const char *name, struct Thread *th, u32 flags)
 {
@@ -264,7 +267,11 @@ void INSTANCE_LevInitAll(struct InstDef *definitions, s32 count)
 	struct Instance *inst;
 	struct MetaDataMODEL *meta;
 	s32 i;
+	int replaceBakedLetters = 0;
 
+#ifdef CTR_AP
+	replaceBakedLetters = AP_TrialLetters_ReplaceBaked(GAME_TRACKER);
+#endif
 #if defined(CTR_NATIVE)
 	ConvertedMover_LevelStart(definitions, count);
 #endif
@@ -324,6 +331,14 @@ void INSTANCE_LevInitAll(struct InstDef *definitions, s32 count)
 		{
 			inst->idpp[j].mh = 0;
 			inst->idpp[j].pushBuffer = &gGT->pushBuffer[j];
+		}
+
+		if (replaceBakedLetters && (u32)((u16)PSX_GET(levInstDef->model)->id - STATIC_C) < 3)
+		{
+			// Keep the instance references used by collision and visibility tables.
+			// The placed challenge supplies its own visible, collidable letter.
+			inst->flags = (inst->flags & ~DRAW_COLLISION_MASK) | HIDE_MODEL;
+			continue;
 		}
 
 		// The podium suppresses LEV callbacks; models without one stay static.
@@ -416,6 +431,9 @@ void INSTANCE_LevInitAll(struct InstDef *definitions, s32 count)
 	// the crates a mode disables, and the census reads exactly that flag.
 	AP_TrapLevelInstances(definitions, count);
 	AP_SanityLevelInstances(definitions, count);
+	// The hub behind name entry runs no birth functions, so hide the warp pad
+	// and save box markers they would hide.
+	AP_HubNameEntry_LevInstances(definitions, count);
 #endif
 }
 

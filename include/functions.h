@@ -1,6 +1,19 @@
 #ifndef CTR_NATIVE_FUNCTIONS_H
 #define CTR_NATIVE_FUNCTIONS_H
 
+const char *UI_TrackName(int physicalPad);
+#ifdef CTR_CUSTOM_PACKAGES
+const char *UI_TrackCredit(int physicalPad);
+void UI_DrawTrackCredit(const char *credit, int x, int y, int width, int mode);
+int UI_TrackNameIsCustom(void);
+int UI_RaceTitleLiftUp(const char *name, int width);
+int UI_RaceIntroTitleLift(void);
+int UI_DrawRaceTitleUp(const char *name, int x, int bottomY, int width);
+int UI_DrawRaceTitleDown(const char *name, int x, int topY, int width);
+void UI_ResetTrackCreditBanner(void);
+int UI_TrackCreditNeedsCountdown(void);
+#endif
+
 // Retail overlay address labels; declared as functions to preserve existing address-taking call sites.
 void OVR_Region1(void);
 void OVR_Region2(void);
@@ -478,6 +491,10 @@ void MainFreeze_ConfigDrawNPC105(s16 startX, s16 startY, s16 radius, int angleSt
 void MainFreeze_ConfigSetupEntry(void);
 void MainFreeze_SafeAdvDestroy(void);
 void MainFreeze_MenuPtrOptions(struct RectMenu *menu);
+void MM_ConfigOpen(struct RectMenu *parent);
+int MM_ConfigIsChild(const struct RectMenu *child);
+int MM_ConfigReturnFromChild(struct RectMenu *child);
+int MM_ConfigOwnsPauseInput(void);
 void MainFreeze_MenuPtrQuit(struct RectMenu *menu);
 void MainFreeze_MenuPtrDefault(struct RectMenu *menu);
 void MainFreeze_IfPressStart(void);
@@ -502,6 +519,7 @@ void MainRaceTrack_StartLoad(s16 levelID);
 void MainRaceTrack_RequestLoad(s16 levelID);
 #ifdef CTR_CUSTOM_PACKAGES
 int MainRaceTrack_OfflineCustomLoad(void);
+int MainRaceTrack_OfflineNavIdentity(unsigned char uuid[16], unsigned int *revision);
 // Custom runtime engine hooks: they pass the engine's race mode, never the
 // serving yes/no (MainRaceTrack.c).
 int MainRaceTrack_OfflineRuntimeFile(int subfileIndex, size_t *size);
@@ -520,7 +538,6 @@ int MainRaceTrack_CustomRecordKey(struct CustomRecordKey *key);
 // (game/HOWL/HOWL_CustomMusic.c).
 void HOWL_CustomMusic_Reset(void);
 int HOWL_CustomMusic_LoadBank(struct Bank *thisBank);
-int HOWL_CustomMusic_CortexLoadBank(int level, struct Bank *thisBank);
 void HOWL_CustomMusic_BankDone(void);
 int HOWL_CustomMusic_ServeSectors(void *destination, int firstSector, int numSector);
 int HOWL_CustomMusic_SetSong(void);
@@ -768,6 +785,9 @@ void UI_DrawNumTrophy(s16 posX, s16 posY, struct Driver *driver);
 void UI_DrawNumCrystal(s16 posX, s16 posY, struct Driver *d);
 void UI_DrawNumTimebox(s16 posX, s16 posY, struct Driver *d);
 void UI_DrawSpeedBG(s16 posX, s16 posY, struct Driver *driver);
+#ifdef CTR_AP
+void UI_DrawSpeedNum(s16 posX, s16 posY, struct Driver *driver);
+#endif
 void UI_DrawSpeedNeedle(s16 posX, s16 posY, struct Driver *driver);
 void UI_JumpMeter_Draw(s16 posX, s16 posY, struct Driver *driver);
 void UI_JumpMeter_Update(struct Driver *d);
@@ -794,7 +814,6 @@ void LevSuperTurboPads_Mark(struct GameTracker *gGT);
 void LevSuperTurboPads_Cycle(struct GameTracker *gGT);
 #endif
 #ifdef CTR_AP
-void UI_DrawSpeedNum(s16 posX, s16 posY, struct Driver *driver);
 #endif
 u32 UI_VsQuipReadDriver(struct Driver *driver, int offset, int size);
 void UI_VsQuipAssign(struct Driver *driver, struct QuipMeta *meta, struct Driver *bestDriver, int characterID);
@@ -1036,6 +1055,11 @@ void RB_Player_KillPlayer(struct Driver *attacker, struct Driver *victim);
 void RB_MinePool_Init(void);
 void RB_MinePool_Remove(struct MineWeapon *mw);
 void RB_MinePool_Add(struct MineWeapon *mw);
+#ifdef CTR_AP
+void RB_MinePool_BossShot(struct Driver *driver);
+void RB_MinePool_BossMine(struct MineWeapon *mw, struct Instance *inst);
+void RB_MinePool_BossProgress(struct Driver *driver, int progress, int length, int checkpoint, const SVec3 *backward);
+#endif
 void RB_Potion_OnShatter_TeethSearch(struct Instance *inst);
 
 void RB_MaskWeapon_FadeAway(struct Thread *t);
@@ -1321,6 +1345,7 @@ void AA_EndEvent_DisplayTime(s16 driverId, s16 timeOffsetFrames);
 void UI_DrawPosSuffix(s16 posX, s16 posY, struct Driver *d, s16 flags);
 void UI_DrawRaceClock(s16 labelPosX, s16 labelPosY, u32 flags, struct Driver *driver);
 s32 DecalFont_GetLineWidth(char *str, s16 fontType);
+#include <text_box.h>
 void RR_EndEvent_UnlockAward(void);
 void RR_EndEvent_DrawHighScore(s16 startX, s32 startY, s16 scoreMode);
 b32 LOAD_IsOpen_RacingOrBattle(void);
@@ -1389,6 +1414,7 @@ void CAM_LookAtPosition(struct CameraScratchWork *scratchWork, Vec3 *positions, 
 void CAM_FollowDriver_Spin360(struct CameraDC *cDC, struct CameraScratchWork *scratchWork, struct Driver *d, SVec3 *desiredPos, SVec3 *desiredRot);
 void CAM_FollowDriver_AngleAxis(struct CameraDC *cDC, struct Driver *d, struct CameraAngleAxisScratch *scratchWork, SVec3 *pushBufferPos, SVec3 *pushBufferRot);
 int MainDB_GetClipSize(u32 levelID, int numPlyrCurrGame);
+int MainDB_GetClipEntries(u32 levelID, int numPlyrCurrGame);
 void MainFreeze_ConfigDrawArrows(s16 offsetX, s16 offsetY, char *str);
 void CAM_StartOfRace(struct CameraDC *cDC);
 void CAM_SkyboxGlow(struct SkyboxGlowGradient *grad, struct PushBuffer *pb, struct PrimMem *primMem, u32 *ptrOT);

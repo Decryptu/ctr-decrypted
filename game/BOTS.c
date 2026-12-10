@@ -820,75 +820,8 @@ void BOTS_Adv_AdjustDifficulty(void)
 	}
 
 #if (defined(CTR_AP) || defined(CTR_AI_LAP_RECORDER)) && defined(CTR_CUSTOM_TRACKS)
-	// Which track's recordings may replay on this load. Settled BEFORE the
-	// BOTS_InitNavPath loop below, because AP_NavRec_AfterBotsInit is what opens
-	// a recording and it runs a few lines further down; by then the answer has
-	// to already be standing.
-	//
-	// Every arm runs unconditionally, so no load can inherit the previous
-	// load's answer: a cup exit, a race pad to the host slot in an armed session
-	// and an ordinary retail race all come through here and all settle it.
-	//
-	// A load that SERVES custom bytes but yields no identity (the config-only
-	// path with a missing or malformed UUID) must BLOCK rather than clear:
-	// cleared, the borrowed host LevelID would match retail recordings onto
-	// custom geometry, and laps recorded here would be stamped as retail lines
-	// of the host slot. The same predicates that decide the bytes decide this,
-	// so geometry and recording policy cannot disagree.
-	//
-	// There is deliberately no CTR_CUSTOM_TRACKS-off arm. Nothing else in the
-	// tree calls AP_NavRec_SetActiveCustomTrack, so a build without the loader
-	// leaves the navrec identity statics at their zero-initialised value, which
-	// IS AP_NAVREC_IDENTITY_RETAIL. Clearing it there would be a no-op that cost
-	// this file its guard-off object identity for nothing.
-	//
-	// All THREE serving predicates are gathered, not just the event race's.
-	// Asking only some of them leaves the loads it skipped resolving to the
-	// borrowed host slot's retail identity, which is issue #356: N. Oxide's
-	// Final Challenge and the Cortex Vortex pad track both borrow LevelID 13,
-	// and Oxide Station's recordings must never replay on either.
-	{
-		struct GameTracker       *navGGT = GAME_TRACKER;
-		unsigned char             ctNavUuid[CTR_CT_NAV_UUID_BYTES];
-		unsigned int              ctNavRevision = 0;
-		struct AP_NavRecLoadFacts facts;
-		int                       advCup = (navGGT->gameMode1 & ADVENTURE_CUP) != 0;
-		int                       advBoss = (navGGT->gameMode1 & ADVENTURE_BOSS) != 0;
-
-		facts.eventRaceServing = CustomTrack_ServingLoad((int)navGGT->levelID, advCup, navGGT->cup.cupID);
-		facts.eventRaceNavIdentity =
-		    CustomTrack_NavIdentityForLoad((int)navGGT->levelID, advCup, navGGT->cup.cupID, ctNavUuid, &ctNavRevision);
-		// A garage venue on custom bytes (#133 PR 6b) blocks the host's
-		// retail lanes the same way.
-		facts.oxideFinalServing = CustomTrack_OxideFinalServing((int)navGGT->levelID, navGGT->bossID, advBoss) ||
-		                          CustomTrack_GarageVenueServing((int)navGGT->levelID, navGGT->bossID, advBoss) >= 0;
-		facts.cortexTrackIntent = CustomTrack_CortexTrackIntent((int)navGGT->levelID, advBoss);
-#ifdef CTR_CUSTOM_PACKAGES
-		// An Arcade custom-page race has no recording identity: block the host
-		// slot's retail lanes rather than replay them on custom geometry.
-		if (MainRaceTrack_OfflineCustomLoad())
-		{
-			facts.eventRaceServing = 1;
-			facts.eventRaceNavIdentity = 0;
-		}
-#endif
-
-		int navrecOutcome = AP_NavRecIdentity_ForLoad(&facts);
-		s_bossLaneAhead = AP_BossLane_Applies(navrecOutcome);
-
-		switch (navrecOutcome)
-		{
-		case AP_NAVREC_LOAD_CUSTOM:
-			AP_NavRec_SetActiveCustomTrack(ctNavUuid, ctNavRevision);
-			break;
-		case AP_NAVREC_LOAD_BLOCKED:
-			AP_NavRec_BlockRecordedLanes();
-			break;
-		default:
-			AP_NavRec_ClearActiveCustomTrack();
-			break;
-		}
-	}
+	// Settle identity before either the recorder or the bot paths use this load.
+	s_bossLaneAhead = AP_BossLane_Applies(AP_NavRec_RederiveLoadIdentity(GAME_TRACKER));
 #endif
 
 	{
@@ -952,6 +885,21 @@ void BOTS_Adv_AdjustDifficulty(void)
 		}
 	}
 
+#ifdef CTR_AP
+	// A roster swap field that could not fill races fewer karts
+	// (MainInit_Drivers). The places the pad wrote for eight karts then leave
+	// one empty: a blank standings portrait before the start and P1 shown 8TH.
+	// Renumber the seated karts' places before the grid, the paths and the
+	// launch order read them. Same test as MainInit_Drivers.
+	if ((s32)GAME_TRACKER->gameMode1 >= 0 && AP_HitFieldShortSeats() >= 0)
+	{
+		s32 karts = GAME_TRACKER->numPlyrCurrGame + AP_HitFieldShortSeats();
+		if (karts < BOTS_MAX_KARTS)
+		{
+			AP_RosterCompactSpawnOrder((unsigned char *)sdata->kartSpawnOrderArray, karts);
+		}
+	}
+#endif
 
 	{
 		u8 pathOrder[8];
@@ -1396,6 +1344,9 @@ void BOTS_ThTick_RevEngine(struct Thread *botThread)
 
 void BOTS_MaskGrab(struct Thread *botThread)
 {
+#ifdef CTR_AP
+	RB_MinePool_BossProgress(botThread->object, 0, 0, -1, NULL);
+#endif
 	int midpoint;
 	u32 groundActions;
 	register struct Driver *maskDriver CTR_PSX_REGISTER("$4");

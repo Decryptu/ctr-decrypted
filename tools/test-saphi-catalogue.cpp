@@ -116,6 +116,46 @@ int main(int argc,char **argv)
     auto r=*CustomSaphi_Row(c,0);CHECK(r.trackID==7 && r.lev.id==11 && r.vrm.id==12);
     CHECK(r.lev.crc32==UINT32_MAX && r.sourceLaps==3 && r.current && !r.disabledReason[0]);
     CHECK(!CustomSaphi_Row(c,1));CHECK(!parse(j,&c));CHECK(CustomSaphi_Count(c)==1);CustomSaphi_Free(&c);
+    {
+        auto source = fixture();
+        auto &track = source["data"][0];
+        track["lap_count"] = 7;
+        // A current pair with source hashes can carry the author's targets.
+        // Arcade is deliberately absent. Include a hundredth requiring rounding.
+        for (auto &file : track["downloads"])
+        {
+            file["modes"] = {"relic_race"};
+            file["sha256_hash"] = std::string(64, file["type"] == "lev" ? 'a' : 'b');
+        }
+        track["target_times"] = {
+            {{"kind", "relic_platinum"}, {"time", 3500}},
+            {{"kind", "relic_sapphire"}, {"time", 6001}},
+            {{"kind", "relic_gold"}, {"time", 4500}}
+        };
+        auto checkTargets = [&](bool expected) {
+            CHECK(parse(source, &c));
+            const auto &selected = *CustomSaphi_Row(c, 0);
+            const int targets[] = {57610, 43200, 33600};
+            const int absent[3] = {};
+            CHECK(!std::memcmp(selected.relicTicks, expected ? targets : absent, sizeof targets));
+            CustomSaphi_Free(&c);
+        };
+        checkTargets(true);
+        track["downloads"][0]["is_current"] = false;
+        checkTargets(false);
+        track["downloads"][0]["is_current"] = true;
+        track["downloads"][1].erase("sha256_hash");
+        checkTargets(false);
+        track["downloads"][1]["sha256_hash"] = std::string(64, 'b');
+        track["lap_count"] = nullptr;
+        checkTargets(false);
+        track["lap_count"] = 7;
+        track["target_times"].push_back(track["target_times"][0]);
+        checkTargets(false);
+        track["target_times"].erase(3);
+        track["target_times"][0]["time"] = 7000;
+        checkTargets(false);
+    }
     j["data"][0]["downloads"][1]["modes"]={"time_trial"};
     CHECK(parse(j,&c));CHECK(CustomSaphi_Count(c)==2);
     CHECK(CustomSaphi_Row(c,0)->disabledReason[0] && CustomSaphi_Row(c,1)->disabledReason[0]);CustomSaphi_Free(&c);
@@ -169,6 +209,56 @@ int main(int argc,char **argv)
     {auto big=sca;big["file_size"]=2*1024*1024;j=withSca({big});CHECK(parse(j,&c));CHECK(rowFor(c,"1.0.0")->sca.id==0);CustomSaphi_Free(&c);}
     {auto ref=sca;ref["download_url"]=nullptr;ref["file_size"]=0;j=withSca({ref});CHECK(parse(j,&c));CHECK(rowFor(c,"1.0.0")->sca.id==0);CustomSaphi_Free(&c);}
     {auto odd=sca;odd["is_current"]="yes";j=withSca({odd});CHECK(parse(j,&c));CHECK(rowFor(c,"1.0.0")->sca.id==0);CustomSaphi_Free(&c);}
+    /* A4-74: author_id is read for the permission check; a missing or odd
+       one leaves the author unknown and never fails the catalogue. A4-79:
+       the adapter reads the track's `permissions` object (public_non_profit
+       once specified); no object, or look-alike fields, stay unknown
+       (auto_download is Saphi's own client hint, not permission). */
+    j=fixture();CHECK(parse(j,&c));CHECK(CustomSaphi_Row(c,0)->authorID==0 &&
+        CustomSaphi_Row(c,0)->saphiPermission==CUSTOM_SAPHI_PERMISSION_UNKNOWN);CustomSaphi_Free(&c);
+    j=fixture();j["data"][0]["author_id"]=12;CHECK(parse(j,&c));CHECK(CustomSaphi_Row(c,0)->authorID==12);CustomSaphi_Free(&c);
+    for(const json &odd:{json("12"),json(0),json(-3),json(1e12),json(nullptr),json(3.5)})
+    {j=fixture();j["data"][0]["author_id"]=odd;CHECK(parse(j,&c));CHECK(CustomSaphi_Row(c,0)->authorID==0);CustomSaphi_Free(&c);}
+    {
+        j=fixture();auto &t=j["data"][0];
+        t["author_id"]=1;t["permissions"]={{"client_download",true},{"listing","allow"}};
+        t["allow_download"]=true;t["download_permission"]="granted";
+        for(auto &m:t["downloads"]){m["auto_download"]=true;m["permission"]="allow";m["allow_third_party"]=true;}
+        CHECK(parse(j,&c));CHECK(CustomSaphi_Row(c,0)->saphiPermission==CUSTOM_SAPHI_PERMISSION_UNKNOWN);CustomSaphi_Free(&c);
+        t["permissions"]={{"client_download",false}};t["allow_download"]=false;
+        CHECK(parse(j,&c));CHECK(CustomSaphi_Row(c,0)->saphiPermission==CUSTOM_SAPHI_PERMISSION_UNKNOWN);CustomSaphi_Free(&c);
+    }
+    /* A4-79: the track-level permissions object, for track and file rows
+       alike (there is no per-file field). */
+    {
+        auto perm=[](bool specified,json pnp){return json{{"specified",specified},{"reach","public"},{"monetization","non_profit"},
+            {"credit_required",true},{"saphi",true},{"public_non_profit",pnp}};};
+        auto with=[&](json p,bool present=true){auto j=fixture();if(present) j["data"][0]["permissions"]=p;return j;};
+        auto row=[&](const json &j,int *credit=nullptr){CustomSaphiCatalogue *cat=nullptr;int r=-1;
+            if(parse(j,&cat)&&CustomSaphi_Count(cat)==1){r=CustomSaphi_Row(cat,0)->saphiPermission;if(credit)*credit=CustomSaphi_Row(cat,0)->creditRequired;}
+            CustomSaphi_Free(&cat);return r;};
+        int credit=-1;
+        CHECK(row(with(perm(true,true)),&credit)==CUSTOM_SAPHI_PERMISSION_ALLOW && credit==CUSTOM_SAPHI_CREDIT_REQUIRED);
+        CHECK(row(with(perm(true,false)))==CUSTOM_SAPHI_PERMISSION_DENY);
+        CHECK(row(with(perm(false,true)),&credit)==CUSTOM_SAPHI_PERMISSION_UNKNOWN && credit==CUSTOM_SAPHI_CREDIT_UNKNOWN);
+        CHECK(row(with(nullptr,false))==CUSTOM_SAPHI_PERMISSION_UNKNOWN);
+        for(const json &odd:{json("allow"),json(nullptr),json(true),json(7),json::array(),json::object(),json{{"specified",true}},
+            json{{"specified","true"},{"public_non_profit",true}},json{{"specified",true},{"public_non_profit","true"}},
+            json{{"specified",true},{"public_non_profit",1}},json{{"specified",true},{"public_non_profit",nullptr}}})
+            CHECK(row(with(odd))==CUSTOM_SAPHI_PERMISSION_UNKNOWN);
+        /* The catalogue is never rejected for what is in permissions, and one bad track does not touch another. */
+        {auto j=fixture();auto second=j["data"][0];second["id"]=8;second["permissions"]="junk";
+         for(int i=0;i<2;i++){second["downloads"][i]["id"]=20+i;second["downloads"][i]["download_url"]="/api/v3/tracks/8/downloads/"+std::to_string(20+i);}
+         j["data"][0]["permissions"]=perm(true,true);j["data"].push_back(second);
+         CHECK(parse(j,&c));CHECK(CustomSaphi_Count(c)==2);
+         for(size_t i=0;i<2;i++) CHECK(CustomSaphi_Row(c,i)->saphiPermission==(CustomSaphi_Row(c,i)->trackID==7?CUSTOM_SAPHI_PERMISSION_ALLOW:CUSTOM_SAPHI_PERMISSION_UNKNOWN));
+         CustomSaphi_Free(&c);}
+        /* reach, monetization and saphi do not decide. */
+        {auto p=perm(true,true);p["reach"]="local";p["monetization"]="commercial";p["saphi"]=false;CHECK(row(with(p))==CUSTOM_SAPHI_PERMISSION_ALLOW);
+         p=perm(true,false);p["reach"]="public";p["saphi"]=true;CHECK(row(with(p))==CUSTOM_SAPHI_PERMISSION_DENY);}
+        /* File rows carry no field of their own: a per-file look-alike changes nothing. */
+        {auto j=with(perm(true,true));for(auto &m:j["data"][0]["downloads"]) m["permissions"]=perm(true,false);CHECK(row(j)==CUSTOM_SAPHI_PERMISSION_ALLOW);}
+    }
     /* Track picture: one current thumbnail goes to every row of the track,
        its listed size above the media cap or not; two, or a bad row, leave it off. */
     json picture={{"id",15},{"type","track_thumbnail"},{"version",nullptr},{"modes",json::array()},{"file_size",1960283},{"crc32_hash",194441523u},

@@ -16,31 +16,30 @@ static int AP_ItemsanityActive(void)
 	return ctr_cfg_active() && ap_net_location_exists(35016000L);
 }
 
-int AP_ItemsanityPadOpportunity(int destLevelID)
+int AP_ItemsanityPendingUseChecks(long *out)
 {
-	unsigned char useLeft[AP_ITEMSANITY_WEAPON_COUNT];
-	int i;
+	int i, count = 0;
 
-	// Retail race tracks only: each has item crates and a plain re-race route,
-	// and any of them can serve a pending use check. Cups, trials, arenas,
-	// boss garages and custom destinations keep their own lifecycle.
-	if (destLevelID < 0 || destLevelID > 15 || !AP_ItemsanityActive())
+	if (!AP_ItemsanityActive())
 		return 0;
 
 	for (i = 0; i < AP_ITEMSANITY_WEAPON_COUNT; i++)
 	{
 		int heldItemID = i <= 4 ? i : i + 1; // inverse of AP_ItemsanityWeaponIndex
-		int juiced;
+		if (!AP_ItemsanityUseIsOwned(heldItemID, ap_itemsanity_owned))
+			continue;
 
-		useLeft[i] = 0;
-		for (juiced = 0; juiced <= 1; juiced++)
+		for (int juiced = 0; juiced <= 1; juiced++)
 		{
 			long code = AP_ItemsanityLocationCode(heldItemID, juiced);
-			if (code > 0 && ap_net_location_exists(code) && !ap_net_location_checked(code))
-				useLeft[i] = 1;
+			if (!ap_net_location_exists(code) || ap_net_location_checked(code))
+				continue;
+			if (out)
+				out[count] = code;
+			++count;
 		}
 	}
-	return AP_ItemsanityUseLeftPure(ap_itemsanity_owned, useLeft);
+	return count;
 }
 
 int AP_ItemsanityWeaponAvailable(int heldItemID)
@@ -204,8 +203,17 @@ int AP_TrapRerollFilter(struct Driver *driver, int rolled, unsigned roll)
 	return AP_TrapRerollFilterPool(driver, rolled, roll, 0);
 }
 
+// A4-46: the arena variant. Item Reroll must not swap an arena draw back to
+// Warp Ball, which has no path to follow in an arena.
+int AP_TrapRerollFilterArena(struct Driver *driver, int rolled, unsigned roll)
+{
+	return AP_TrapRerollFilterPool(driver, rolled, roll,
+	                               AP_ITEMSANITY_ARENA_EXCLUDED_IDS);
+}
+
 // Arena grants bypass the ordinary roulette filter. Under Itemsanity, A4-12
-// draws from all received weapons instead of the arena's fixed Bomb/Turbo.
+// draws from received weapons instead of the arena's fixed Bomb/Turbo; A5-8
+// narrows that to the useful five families (see CRYSTAL_EXCLUDED_IDS).
 // No unlocks means an empty slot with no fruit, retaining the 2026-08-21 rule.
 int AP_ItemsanityFilterCrystalGrant(struct Driver *driver, int proposed, unsigned roll)
 {
@@ -219,7 +227,9 @@ int AP_ItemsanityFilterCrystalGrant(struct Driver *driver, int proposed, unsigne
 	// A4-12 supersedes the fixed Bomb/Turbo grant under Itemsanity. Reuse the
 	// existing crate roll, before the engine's Warpball and Missile x3 caps.
 	// No received weapon still means an empty slot without consolation fruit.
-	return AP_ItemsanitySelectOwned(roll, 0, AP_ITEMSANITY_FULL_POOL,
+	// A4-46: Warp Ball is excluded, an arena has no restart-point path for it.
+	return AP_ItemsanitySelectOwned(roll, AP_ITEMSANITY_ARENA_EXCLUDED_IDS,
+	                                AP_ITEMSANITY_FULL_POOL,
 	                                AP_ITEMSANITY_FULL_POOL_SIZE, ap_itemsanity_owned);
 }
 
@@ -233,22 +243,31 @@ int AP_ItemsanitySubstituteOwned(struct Driver *driver, int proposed,
 {
 	struct GameTracker *gGT = sdata->gGT;
 	int filtered;
+	int crystal;
+	unsigned crystalMask;
 	if (!gGT || !AP_ItemsanityShouldFilter(AP_ItemsanityActive(),
 	    driver == gGT->drivers[0], (gGT->gameMode1 & ADVENTURE_MODE) != 0,
 	    (gGT->gameMode1 & BATTLE_MODE) != 0,
 	    (gGT->gameMode1 & CRYSTAL_CHALLENGE) != 0))
 		return proposed;
 
-	filtered = AP_ItemsanitySubstituteDownstream(proposed, roll, table,
-	                                            tableCount, ap_itemsanity_owned);
+	// A5-8: a Crystal Challenge cap rewrite stays inside the useful pool too.
+	crystal = (gGT->gameMode1 & CRYSTAL_CHALLENGE) != 0;
+	crystalMask = crystal ? AP_ITEMSANITY_CRYSTAL_EXCLUDED_IDS : 0;
+	(void)table;
+	(void)tableCount;
+	filtered = AP_ItemsanitySubstituteDownstreamMasked(proposed, roll, crystalMask,
+	                                                  ap_itemsanity_owned);
 	if (AP_ItemsanityUnlockedPool(driver))
 	{
 		// A cap may rewrite a safe draw back into Item Reroll's discarded
 		// weapon. Reapply its guard without reissuing either capped weapon:
 		// their bookkeeping has already run by this point.
 		filtered = AP_TrapRerollFilterPool(driver, filtered, roll,
-		                                  AP_ITEMSANITY_CAPPED_IDS);
+		                                  AP_ITEMSANITY_CAPPED_IDS | crystalMask);
 	}
+	if (filtered == AP_ITEMSANITY_NO_ITEM && crystal)
+		return filtered; // arena keeps the A4-12 empty slot without fruit
 	if (filtered == AP_ITEMSANITY_NO_ITEM)
 	{
 		// Same ruled Empty Crates shape as the draw filter.

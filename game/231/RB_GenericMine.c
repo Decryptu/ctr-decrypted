@@ -72,6 +72,19 @@ void RB_GenericMine_ThTick(struct Thread *t)
 	inst = t->inst;
 	mw = inst->thread->object;
 
+#ifdef CTR_AP
+	// Boss mines that expired (RB_MinePool_BossProgress) or a thrown item whose
+	// slot was taken leave before any tick work.
+	if ((t->flags & THREAD_FLAG_DEAD) != 0)
+		return;
+	if (mw->boolDestroyed == MINE_DESTROYED_EXPIRED ||
+	    (mw->boolDestroyed && (mw->flags & MINE_WEAPON_FLAG_THROWN)))
+	{
+		RB_GenericMine_ThDestroy(t, inst, mw);
+		return;
+	}
+#endif
+
 	// if weapon is "thrown" like Komodo Joe
 	if ((mw->flags & MINE_WEAPON_FLAG_THROWN) != 0)
 	{
@@ -332,6 +345,9 @@ void RB_GenericMine_ThTick(struct Thread *t)
 					tnt->tntSpinY = 0;
 					tnt->crateInst = 0;
 					tnt->flags = 0;
+#ifdef CTR_AP
+					tnt->weaponSlot231 = NULL;
+#endif
 
 					// give driver to tnt object
 					// stopFallAtY (where it explodes)

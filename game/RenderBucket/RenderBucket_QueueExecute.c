@@ -1,8 +1,11 @@
 #include <common.h>
 #include <platform/native_draw_distance.h>
+#include <platform/native_draw_distance.h>
+#include <platform/native_sanity_recolour.h>
 #ifdef CTR_AP
 #include "../../ap/ap_title_ring_logic.h"
 #include "../../ap/ap_traps.h"
+#include "../../ap/ap_sanity_colour.h"
 #include <platform/native_gte_cull.h>
 #endif
 #ifdef CTR_NATIVE
@@ -366,6 +369,8 @@ struct RenderBucketProjectedRegs
 
 struct RenderBucketDrawContext
 {
+	struct TextureLayout sanityTexture;
+	unsigned sanityTag;
 	struct Instance *inst;
 	struct InstDrawPerPlayer *idpp;
 	struct PushBuffer *pb;
@@ -609,20 +614,24 @@ static struct RenderBucketExecuteScratch *RenderBucket_Scratch(void)
 	return CTR_SCRATCHPAD_PTR(struct RenderBucketExecuteScratch, 0);
 }
 
-static struct RenderBucketPackedVertex *RenderBucket_PackedVertexScratch(u16 stackIndex)
+static struct RenderBucketPackedVertex *RenderBucket_PackedVertexScratch(struct RenderBucketDrawContext *ctx, u16 stackIndex)
 {
+	u32 offset = RENDER_BUCKET_PAYLOAD_SCRATCH_OFFSET + (stackIndex * sizeof(struct RenderBucketPackedVertex));
+
 #if defined(CTR_NATIVE)
-	// The scratchpad holds 88 cached vertices past 0x140. Retail models
-	// stay under that; a custom racer's model can use all 256 stack slots, and
-	// on native the bytes after the scratchpad are the first draw buffer's
-	// primitives, so the slots that do not fit live here instead.
-	static struct RenderBucketPackedVertex s_overflow[256];
-	if (RENDER_BUCKET_PAYLOAD_SCRATCH_OFFSET + ((u32)stackIndex + 1) * sizeof(struct RenderBucketPackedVertex) > CTR_SCRATCHPAD_SIZE)
+	// The scratchpad holds 88 cached vertices past 0x140. Retail models stay
+	// under that; a custom racer's model can use all 256 stack slots, and on
+	// native the bytes after the scratchpad are the first draw buffer's
+	// primitives. Every write also goes to ctx->packedStack, so a slot that
+	// does not fit reads that copy instead.
+	if (offset + sizeof(struct RenderBucketPackedVertex) > CTR_SCRATCHPAD_SIZE)
 	{
-		return &s_overflow[stackIndex & 0xff];
+		return &ctx->packedStack[stackIndex];
 	}
+#else
+	(void)ctx;
 #endif
-	return CTR_SCRATCHPAD_PTR(struct RenderBucketPackedVertex, RENDER_BUCKET_PAYLOAD_SCRATCH_OFFSET + (stackIndex * sizeof(struct RenderBucketPackedVertex)));
+	return CTR_SCRATCHPAD_PTR(struct RenderBucketPackedVertex, offset);
 }
 
 static u32 *RenderBucket_ColorCacheScratch(void)
@@ -2486,7 +2495,7 @@ static u32 RenderBucket_InterpolatedModelVertexZ(struct RenderBucketDrawContext 
 
 static struct RenderBucketPackedVertex RenderBucket_CachePackedVertex(struct RenderBucketDrawContext *ctx, u16 stackIndex)
 {
-	struct RenderBucketPackedVertex *scratchVertex = RenderBucket_PackedVertexScratch(stackIndex);
+	struct RenderBucketPackedVertex *scratchVertex = RenderBucket_PackedVertexScratch(ctx, stackIndex);
 	struct RenderBucketPackedVertex packed;
 
 	packed.xy = RenderBucket_PackModelVertexXY(ctx, &ctx->stack[stackIndex]);
@@ -2499,7 +2508,7 @@ static struct RenderBucketPackedVertex RenderBucket_CachePackedVertex(struct Ren
 static struct RenderBucketPackedVertex RenderBucket_CacheInterpolatedPackedVertex(struct RenderBucketDrawContext *ctx, u16 stackIndex,
                                                                                   const RenderBucketVertex *curr, const RenderBucketVertex *next)
 {
-	struct RenderBucketPackedVertex *scratchVertex = RenderBucket_PackedVertexScratch(stackIndex);
+	struct RenderBucketPackedVertex *scratchVertex = RenderBucket_PackedVertexScratch(ctx, stackIndex);
 	struct RenderBucketPackedVertex packed;
 
 	packed.xy = RenderBucket_PackInterpolatedModelVertexXY(ctx, curr, next);
@@ -2603,7 +2612,7 @@ struct RenderBucketUncompressResult RenderBucket_UncompressAnimationFrame(struct
 
 	if ((flags & 4) != 0)
 	{
-		struct RenderBucketPackedVertex *scratchVertex = RenderBucket_PackedVertexScratch(stackIndex);
+		struct RenderBucketPackedVertex *scratchVertex = RenderBucket_PackedVertexScratch(ctx, stackIndex);
 
 		// Command bit 0x04000000 returns the cached packed vertex.
 		result.packed = *scratchVertex;
@@ -2661,7 +2670,7 @@ static struct RenderBucketUncompressResult RenderBucket_UncompressAnimationFrame
 
 	if ((flags & 4) != 0)
 	{
-		struct RenderBucketPackedVertex *scratchVertex = RenderBucket_PackedVertexScratch(stackIndex);
+		struct RenderBucketPackedVertex *scratchVertex = RenderBucket_PackedVertexScratch(ctx, stackIndex);
 
 		// NOTE(aalhendi): Retail next-frame entry shares the cached-vertex
 		// command bit path with 0x8006a8e0 before returning color.
@@ -2716,7 +2725,7 @@ static struct RenderBucketUncompressResult RenderBucket_TransformSplitDecodedVer
                                                                                     struct RenderBucketUncompressResult result)
 {
 	u8 flags = (command >> 24) & 0xff;
-	struct RenderBucketPackedVertex *scratchVertex = RenderBucket_PackedVertexScratch(stackIndex);
+	struct RenderBucketPackedVertex *scratchVertex = RenderBucket_PackedVertexScratch(ctx, stackIndex);
 
 	if ((flags & 4) != 0)
 	{
@@ -3051,7 +3060,15 @@ static struct TextureLayout *RenderBucket_GetCommandTexture(struct RenderBucketD
 	// NOTE(aalhendi): Retail only uses texture index zero as the explicit G3
 	// path, but a null texture-table entry also reaches DrawInstPrim_Normal as
 	// `a2 == 0` and emits G3. Do not reject that case here.
-	return PSX_GET(ctx->idpp->ptrTexLayout[texIndex - 1]);
+	struct TextureLayout *tex = PSX_GET(ctx->idpp->ptrTexLayout[texIndex - 1]);
+	// A sanity pickup's recolour rides in spare tpage bits on a copy.
+	if (tex && ctx->sanityTag)
+	{
+		ctx->sanityTexture = *tex;
+		ctx->sanityTexture.tpage = (tex->tpage & ~NATIVE_SANITY_TPAGE_MASK) | ctx->sanityTag;
+		return &ctx->sanityTexture;
+	}
+	return tex;
 }
 
 static int RenderBucket_OTEntryPassesDpctGate(const u32 *otEntry)
@@ -3094,6 +3111,16 @@ static u8 RenderBucket_SaturateU8(int value)
 	return (u8)value;
 }
 
+static u32 RenderBucket_SanityColour(struct RenderBucketDrawContext *ctx, u32 colour)
+{
+#ifdef CTR_AP
+	return AP_SanityRecolourRGB(colour, NativeSanityDecodeTag(ctx->sanityTag));
+#else
+	(void)ctx;
+	return colour;
+#endif
+}
+
 static int RenderBucket_DrawInstPrim_NormalAtOTEntry(struct RenderBucketDrawContext *ctx, u32 command, struct TextureLayout *tex, u32 *otEntry)
 {
 	(void)command;
@@ -3113,9 +3140,9 @@ static int RenderBucket_DrawInstPrim_NormalAtOTEntry(struct RenderBucketDrawCont
 	{
 		POLY_G3 *p = ctx->primMem->cursor;
 
-		CtrGpu_WriteColorCode(&p->r0, 0x30000000 | (u32)MFC2(20));
-		CtrGpu_WriteColorCode(&p->r1, (u32)MFC2(21));
-		CtrGpu_WriteColorCode(&p->r2, (u32)MFC2(22));
+		CtrGpu_WriteColorCode(&p->r0, 0x30000000 | RenderBucket_SanityColour(ctx, (u32)MFC2(20)));
+		CtrGpu_WriteColorCode(&p->r1, RenderBucket_SanityColour(ctx, (u32)MFC2(21)));
+		CtrGpu_WriteColorCode(&p->r2, RenderBucket_SanityColour(ctx, (u32)MFC2(22)));
 		CTR_GteStoreSXY3(&p->x0, &p->x1, &p->x2);
 		RenderBucket_LinkPrimRaw(otEntry, p, 0x06000000);
 		ctx->primMem->cursor = (char *)p + 0x1c;
@@ -3544,11 +3571,11 @@ static int RenderBucket_DrawInstPrim_GhostAtRange(struct RenderBucketDrawContext
 
 		packet->drawMode = 0xe1000a20;
 		packet->pad = 0;
-		packet->body.color0AndCode = 0x32000000 | (u32)MFC2(20);
+		packet->body.color0AndCode = 0x32000000 | RenderBucket_SanityColour(ctx, (u32)MFC2(20));
 		packet->body.xy0 = (u32)MFC2(12);
-		packet->body.color1 = (u32)MFC2(21);
+		packet->body.color1 = RenderBucket_SanityColour(ctx, (u32)MFC2(21));
 		packet->body.xy1 = (u32)MFC2(13);
-		packet->body.color2 = (u32)MFC2(22);
+		packet->body.color2 = RenderBucket_SanityColour(ctx, (u32)MFC2(22));
 		packet->body.xy2 = (u32)MFC2(14);
 
 		RenderBucket_LinkPrimRaw(otEntry, packet, 0x0e000000);
@@ -3712,9 +3739,9 @@ static int RenderBucket_DrawSplitPrimitiveNormalAtOTEntry(struct RenderBucketDra
 	{
 		POLY_G3 *p = ctx->primMem->cursor;
 
-		CtrGpu_WriteColorCode(&p->r0, 0x30000000 | (u32)MFC2(20));
-		CtrGpu_WriteColorCode(&p->r1, (u32)MFC2(21));
-		CtrGpu_WriteColorCode(&p->r2, (u32)MFC2(22));
+		CtrGpu_WriteColorCode(&p->r0, 0x30000000 | RenderBucket_SanityColour(ctx, (u32)MFC2(20)));
+		CtrGpu_WriteColorCode(&p->r1, RenderBucket_SanityColour(ctx, (u32)MFC2(21)));
+		CtrGpu_WriteColorCode(&p->r2, RenderBucket_SanityColour(ctx, (u32)MFC2(22)));
 		p->x0 = (s16)v0->sxy;
 		p->y0 = (s16)(v0->sxy >> 16);
 		p->x1 = (s16)v1->sxy;
@@ -3946,11 +3973,11 @@ static int RenderBucket_DrawSplitPrimitiveGhostAtRange(struct RenderBucketDrawCo
 
 		packet->drawMode = 0xe1000a20;
 		packet->pad = 0;
-		packet->body.color0AndCode = 0x32000000 | (u32)MFC2(20);
+		packet->body.color0AndCode = 0x32000000 | RenderBucket_SanityColour(ctx, (u32)MFC2(20));
 		packet->body.xy0 = v0->sxy;
-		packet->body.color1 = (u32)MFC2(21);
+		packet->body.color1 = RenderBucket_SanityColour(ctx, (u32)MFC2(21));
 		packet->body.xy1 = v1->sxy;
-		packet->body.color2 = (u32)MFC2(22);
+		packet->body.color2 = RenderBucket_SanityColour(ctx, (u32)MFC2(22));
 		packet->body.xy2 = v2->sxy;
 
 		RenderBucket_LinkPrimRaw(otEntry, packet, 0x0e000000);
@@ -5608,6 +5635,10 @@ static int RenderBucket_RunInstanceSetupCallback(struct RenderBucketDrawContext 
 
 static void RenderBucket_DispatchDrawFunc(struct RenderBucketDrawContext *ctx)
 {
+	ctx->sanityTag = 0;
+#ifdef CTR_AP
+	ctx->sanityTag = AP_SanityRecolourTag(ctx->inst);
+#endif
 	// NOTE(aalhendi): Retail RenderBucket_Execute copies the per-model color
 	// cache to scratchpad 0x140 before Instance+0x5c setup callback dispatch.
 	RenderBucket_CopyScratchColorCache(ctx);

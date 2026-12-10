@@ -583,6 +583,13 @@ void MM_TrackSelect_MenuProc(struct RectMenu *menu)
 					MM_Battle_Init();
 					return;
 				}
+#if defined(CTR_AP) && defined(CTR_CUSTOM_PACKAGES)
+				if (CustomOffline_RuntimeMode() == CTR_OFFLINE_MODE_RELIC)
+				{
+					GAME_TRACKER->gameMode1 &= ~ARCADE_MODE;
+					GAME_TRACKER->gameMode1 |= RELIC_RACE;
+				}
+#endif
 				if ((GAME_TRACKER->gameMode1 & TIME_TRIAL) != 0)
 				{
 #ifdef CTR_CUSTOM_PACKAGES
