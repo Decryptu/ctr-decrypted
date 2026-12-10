@@ -16,7 +16,10 @@
    Every tab has the same layout (MM_ModsPanel.c: list, panel, footer) and the
    same buttons. Cross downloads what is not installed or has an update; on an
    installed track or racer it opens its options (MM_Mods_ActionsInput): turn
-   it off or on, remove it, and for a track check its files. L2 refreshes,
+   it off or on, remove it, and for a track check its files, open its source
+   page, copy or save its custom_tracks YAML, and for the room's release-
+   profile package finish its setup and edit its relic times
+   (MM_ModsTrackTools.c). L2 refreshes,
    R2 searches, Select imports an xdelta patch (MM_CustomImport.c, also on a
    patch dropped on the window). Tracks and Installed show the selected
    track's picture (MM_CustomPicture.c).
@@ -43,10 +46,14 @@ static size_t s_saphiBrowseSelection;
 static struct CustomSaphiRevision s_saphiInstalling;
 static unsigned int s_modsLastFrame;
 
-/* Installed track actions: the list, then the Remove confirmation. */
-enum { MODS_ACTIONS_CLOSED, MODS_ACTIONS_OPEN, MODS_ACTIONS_CONFIRM_REMOVE };
-enum { MODS_ACTION_SWITCH, MODS_ACTION_REMOVE, MODS_ACTION_CHECK, MODS_ACTION_COUNT };
+/* Installed track actions: the list, the Remove confirmation, the Relic
+   times editor. */
+enum { MODS_ACTIONS_CLOSED, MODS_ACTIONS_OPEN, MODS_ACTIONS_CONFIRM_REMOVE, MODS_ACTIONS_RELIC };
+enum { MODS_ACTION_SWITCH, MODS_ACTION_REMOVE, MODS_ACTION_CHECK, MODS_ACTION_SOURCE, MODS_ACTION_COPY_YAML,
+       MODS_ACTION_SAVE_YAML, MODS_ACTION_SETUP, MODS_ACTION_RELIC, MODS_ACTION_COUNT };
 static int s_modsActions, s_modsActionRow;
+
+#include "MM_ModsTrackTools.c"
 
 /* A built-in track (CustomPackage_IsBuiltin) has no Remove: it would come back. */
 static int MM_Mods_Builtin(const struct CustomTrackLibraryEntry *entry)
@@ -54,13 +61,27 @@ static int MM_Mods_Builtin(const struct CustomTrackLibraryEntry *entry)
     return entry && CustomPackage_IsBuiltin(entry->local.uuid);
 }
 
-/* The options a mod lists, in order: a racer has no Check files. */
+/* The options a mod lists, in order. A racer has only Turn off and Remove;
+   a track lists only the options it can use. */
 static int MM_Mods_ActionRows(const struct CustomTrackLibraryEntry *track, const struct NativeRacerEntry *racer, int *actions)
 {
     int n = 0;
+    char url[160];
     actions[n++] = MODS_ACTION_SWITCH;
     if (racer || !MM_Mods_Builtin(track)) actions[n++] = MODS_ACTION_REMOVE;
-    if (!racer) actions[n++] = MODS_ACTION_CHECK;
+    if (racer || !track) return n;
+    actions[n++] = MODS_ACTION_CHECK;
+    MM_Mods_SourceUrl(track, url, sizeof url);
+    if (url[0]) actions[n++] = MODS_ACTION_SOURCE;
+#if MODS_TRACK_TOOLS
+    if (track->installed)
+    {
+        actions[n++] = MODS_ACTION_COPY_YAML;
+        actions[n++] = MODS_ACTION_SAVE_YAML;
+    }
+    if (MM_Mods_NeedsSetup(track)) actions[n++] = MODS_ACTION_SETUP;
+    if (MM_Mods_HasRelicTimes(track)) actions[n++] = MODS_ACTION_RELIC;
+#endif
     return n;
 }
 
@@ -109,6 +130,28 @@ static void MM_Mods_Remove(const struct CustomTrackLibraryEntry *entry, char *me
 }
 
 /* ---- Lists ---- */
+
+/* The selected row's name scrolls when it is too long (TEXT_MARQUEE). The
+   scroll restarts when the row stands for something else: another installed
+   revision, another catalogue revision (a refresh can replace the files under
+   the same title and version) or another racer. */
+static void MM_Mods_MarqueeOwner(const struct CustomTrackLibraryEntry *installed, const struct CustomSaphiRevision *source,
+                                 const char *racerID)
+{
+    static char previous[1024];
+    char owner[1024];
+    owner[0] = 0;
+    if (installed) snprintf(owner, sizeof owner, "installed:%s", installed->manifestSha256);
+    else if (source)
+        snprintf(owner, sizeof owner, "source:%d:%s:%d:%u:%u:%s:%d:%u:%u:%s:%d:%u:%u:%s",
+                 source->trackID, source->version, source->lev.id, source->lev.bytes, source->lev.crc32, source->lev.path,
+                 source->vrm.id, source->vrm.bytes, source->vrm.crc32, source->vrm.path,
+                 source->sca.id, source->sca.bytes, source->sca.crc32, source->sca.path);
+    else if (racerID) snprintf(owner, sizeof owner, "racer:%s", racerID);
+    if (!strcmp(previous, owner)) return;
+    snprintf(previous, sizeof previous, "%s", owner);
+    DecalFont_ResetLineBox(TEXT_SLOT_LIBRARY);
+}
 static int MM_CustomSearchMatch(const char *text, const char *query)
 {
     if (!*query) return 1;
@@ -295,6 +338,13 @@ static int MM_Mods_ActionsInput(int tapped, const struct CustomTrackLibraryEntry
     }
     if (s_modsActionRow >= rows) s_modsActionRow = 0;
     const int off = racer ? MM_ModsRacers_IsOff(racer) : MM_Mods_IsOff(track);
+#if MODS_TRACK_TOOLS
+    if (s_modsActions == MODS_ACTIONS_RELIC)
+    {
+        if (!track || MM_Relic_Input(tapped, message, size)) s_modsActions = MODS_ACTIONS_OPEN;
+        return 0;
+    }
+#endif
     if (tapped & (BTN_TRIANGLE | BTN_START))
     {
         s_modsActions = s_modsActions == MODS_ACTIONS_CONFIRM_REMOVE ? MODS_ACTIONS_OPEN : MODS_ACTIONS_CLOSED;
@@ -326,6 +376,31 @@ static int MM_Mods_ActionsInput(int tapped, const struct CustomTrackLibraryEntry
             s_modsActions = MODS_ACTIONS_CLOSED;
         }
         else if (actions[s_modsActionRow] == MODS_ACTION_REMOVE) s_modsActions = MODS_ACTIONS_CONFIRM_REMOVE;
+        else if (actions[s_modsActionRow] == MODS_ACTION_SOURCE)
+        {
+            char url[160];
+            MM_Mods_SourceUrl(track, url, sizeof url);
+            snprintf(message, size, "%s", Platform_OpenURL(url) ? "Opened the source page." : "Could not open the source page.");
+            s_modsActions = MODS_ACTIONS_CLOSED;
+        }
+#if MODS_TRACK_TOOLS
+        else if (actions[s_modsActionRow] == MODS_ACTION_COPY_YAML || actions[s_modsActionRow] == MODS_ACTION_SAVE_YAML)
+        {
+            MM_Mods_ExportYaml(track, actions[s_modsActionRow] == MODS_ACTION_SAVE_YAML, message, size);
+            s_modsActions = MODS_ACTIONS_CLOSED;
+        }
+        else if (actions[s_modsActionRow] == MODS_ACTION_SETUP)
+        {
+            MM_Mods_FinishSetup(message, size);
+            s_contentStoreWanted = 1;
+            s_modsActions = MODS_ACTIONS_CLOSED;
+        }
+        else if (actions[s_modsActionRow] == MODS_ACTION_RELIC)
+        {
+            MM_Relic_Open(message, size);
+            s_modsActions = MODS_ACTIONS_RELIC;
+        }
+#endif
         else
         {
             s_contentStoreWanted = 1;
@@ -338,6 +413,9 @@ static int MM_Mods_ActionsInput(int tapped, const struct CustomTrackLibraryEntry
 
 static void MM_Mods_DrawActions(const struct CustomTrackLibraryEntry *track, const struct NativeRacerEntry *racer, uint32_t *ot)
 {
+#if MODS_TRACK_TOOLS
+    if (s_modsActions == MODS_ACTIONS_RELIC) return; /* drawn over the whole panel (MM_Relic_Draw) */
+#endif
     if (s_modsActions == MODS_ACTIONS_CONFIRM_REMOVE)
     {
         MM_CustomText_Draw(racer ? "Remove this racer and its files?" : "Remove this track and its files?",
@@ -348,10 +426,13 @@ static void MM_Mods_DrawActions(const struct CustomTrackLibraryEntry *track, con
     const int off = racer ? MM_ModsRacers_IsOff(racer) : MM_Mods_IsOff(track);
     int actions[MODS_ACTION_COUNT];
     const int rows = MM_Mods_ActionRows(track, racer, actions);
+    /* Three options fit under the author; more take the panel from its top. */
+    const int top = rows <= 3 ? MODS_PANEL_INFO_Y : 70;
     for (int i = 0; i < rows; i++)
     {
-        static const char *const labels[MODS_ACTION_COUNT] = {NULL, "Remove", "Check files"};
-        RECT box = {MODS_PANEL_X - 4,MODS_PANEL_INFO_Y + i * 12,MODS_PANEL_W + 6,12};
+        static const char *const labels[MODS_ACTION_COUNT] = {NULL, "Remove", "Check files", "Open source page",
+                                                              "Copy YAML", "Save YAML", "Finish setup", "Relic times"};
+        RECT box = {MODS_PANEL_X - 4,top + i * 12,MODS_PANEL_W + 6,12};
         MM_CustomText_Draw(actions[i] == MODS_ACTION_SWITCH ? (off ? "Turn on" : "Turn off") : labels[actions[i]],
                            MODS_PANEL_X,box.y + 1,MODS_PANEL_W,1,i == s_modsActionRow ? ORANGE : WHITE,ot);
         if (i == s_modsActionRow) CTR_Box_DrawClearBox(&box,&sdata->menuRowHighlight_Normal, TRANS_50_DECAL, ot, &GAME_TRACKER->backBuffer->primMem);
@@ -646,6 +727,7 @@ static void MM_ConfigProc_CustomContent(struct RectMenu *menu, uint32_t *ot, str
         }
         OtherFX_Play(1,1);
     }
+    MM_Mods_MarqueeOwner(installed, source, racer ? racer->id : NULL);
     first = (*selected / 7) * 7;
     for (size_t row = first; row < first + 7 && row < total; row++)
     {
@@ -680,8 +762,10 @@ static void MM_ConfigProc_CustomContent(struct RectMenu *menu, uint32_t *ot, str
             }
             tag = off ? "OFF" : exact ? "OWNED" : older && !s_saphiVersionTrack ? "UPDATE" : NULL;
         }
-        MM_CustomText_Draw(title,32,box.y+2,tag ? MODS_LIST_TEXT_W - 64 : MODS_LIST_TEXT_W,1,
-                           row==*selected ? ORANGE : off ? GRAY : WHITE,ot);
+        if (row == *selected)
+            DecalFont_DrawLineBox(title, 32, box.y + 2, tag ? MODS_LIST_TEXT_W - 64 : MODS_LIST_TEXT_W, FONT_SMALL, ORANGE,
+                                  TEXT_MARQUEE, TEXT_SLOT_LIBRARY, ot);
+        else MM_CustomText_Draw(title,32,box.y+2,tag ? MODS_LIST_TEXT_W - 64 : MODS_LIST_TEXT_W,1,off ? GRAY : WHITE,ot);
         if (tag) MM_CustomText_Draw(tag,MODS_LIST_RIGHT,box.y+2,80,1,JUSTIFY_RIGHT | GRAY,ot);
         if (row==*selected) CTR_Box_DrawClearBox(&box,&sdata->menuRowHighlight_Normal, TRANS_50_DECAL, ot, &GAME_TRACKER->backBuffer->primMem);
     }
@@ -698,11 +782,22 @@ static void MM_ConfigProc_CustomContent(struct RectMenu *menu, uint32_t *ot, str
         const char *game = source ? source->game : installed->local.game;
         char from[64];
         const int off = owned && MM_Mods_IsOff(owned);
-        MM_ModsPicture_Draw(source ? source->trackID : installed->local.trackID, installed ? installed->manifestSha256 : source->decrypted ? source->pin : "", ot);
-        if (game[0]) snprintf(from, sizeof from, "from %s", game);
-        MM_Mods_DrawPanelHead(MODS_PANEL_SIDE_X, source ? source->title : installed->title,
-                              source ? source->version : installed->version, game[0] ? NULL : author, ot);
-        if (game[0]) MM_CustomText_Draw(from, MODS_PANEL_X, MODS_PANEL_BY_Y, MODS_PANEL_W, 1, WHITE, ot);
+        int optionRows[MODS_ACTION_COUNT];
+        /* Long option lists and the Relic times editor take the whole panel. */
+        const int fullPanel = owned && (s_modsActions == MODS_ACTIONS_RELIC ||
+                              (s_modsActions == MODS_ACTIONS_OPEN && MM_Mods_ActionRows(owned, NULL, optionRows) > 3));
+        if (!fullPanel)
+        {
+            MM_ModsPicture_Draw(source ? source->trackID : installed->local.trackID, installed ? installed->manifestSha256 : source->decrypted ? source->pin : "", ot);
+            if (game[0]) snprintf(from, sizeof from, "from %s", game);
+            MM_Mods_DrawPanelHead(MODS_PANEL_SIDE_X, source ? source->title : installed->title,
+                                  source ? source->version : installed->version, game[0] ? NULL : author, ot);
+            if (game[0]) MM_CustomText_Draw(from, MODS_PANEL_X, MODS_PANEL_BY_Y, MODS_PANEL_W, 1, WHITE, ot);
+        }
+#if MODS_TRACK_TOOLS
+        if (owned && s_modsActions == MODS_ACTIONS_RELIC) MM_Relic_Draw(s_saphiMessage, ot);
+        else
+#endif
         if (owned && s_modsActions != MODS_ACTIONS_CLOSED) MM_Mods_DrawActions(owned, NULL, ot);
         /* A failure takes the lines under the author, so its HTTP status shows;
            Up/Down clears it. */

@@ -21,7 +21,12 @@ Cases:
      small font's 13 pixels a letter, and nothing below y 196. The page draws
      through the real shared layout (game/230/MM_ModsPanel.c, MM_CustomText.c),
  10. an install that finishes asks for a rescan of the package library, so
-     the Installed tab lists what the Seed tab installed; an idle frame does not.
+     the Installed tab lists what the Seed tab installed; an idle frame does not,
+ 11. Square opens the selected track's options; Back is held for them and
+     goes back one level at a time; Required files, Installed copies and Seed
+     identity open a text view that fits the frame and pages with Up / Down;
+     Open source page opens the track's Project Saphi page, found by name in
+     the installed library when the room names no Saphi id.
 """
 from pathlib import Path
 import subprocess
@@ -33,6 +38,10 @@ page = (root / "game/230/MM_CurrentSeed.c").read_text(encoding="utf-8")
 page = page.replace('#include "../../ap/ap_net.h"', "", 1)
 layout = ((root / "game/230/MM_CustomText.c").read_text(encoding="utf-8") +
           (root / "game/230/MM_ModsPanel.c").read_text(encoding="utf-8"))
+# The name match the Seed tab shares with the Mods lists.
+manager = (root / "game/230/MM_CustomManager.c").read_text(encoding="utf-8")
+match_at = manager.index("static int MM_CustomSearchMatch(const char *text, const char *query)\n{")
+layout += manager[match_at:manager.index("\n}\n", match_at) + 3]
 
 prelude = r'''
 #include <stdio.h>
@@ -80,6 +89,19 @@ static char s_saphiQuery[81];
 /* ap/ap_net.h: the slot the footer names. */
 #define AP_NET_H
 int ap_net_slot_name(char *buf, int n) { snprintf(buf, (size_t)n, "%s", "Decrypt"); return 1; }
+int ap_net_seed_name(char *buf, int n) { snprintf(buf, (size_t)n, "%s", "Seed42"); return 1; }
+int AP_Solo_SessionActive(void) { return 0; }
+/* The installed library and the catalogue the options search by name. */
+#define CTR_CUSTOM_TRACKS
+#include <platform/native_custom_track_library.h>
+#include <platform/native_saphi_catalogue.h>
+static struct CustomTrackLibraryEntry library_entries[2];
+static struct CustomTrackLibrary s_contentLibrary = { .entries = library_entries };
+static struct CustomSaphiCatalogue *s_saphiCatalogue;
+size_t CustomSaphi_Count(const struct CustomSaphiCatalogue *c) { (void)c; return 0; }
+const struct CustomSaphiRevision *CustomSaphi_Row(const struct CustomSaphiCatalogue *c, size_t i) { (void)c; (void)i; return NULL; }
+static char opened_url[160];
+int Platform_OpenURL(const char *url) { snprintf(opened_url, sizeof opened_url, "%s", url); return 1; }
 static int s_customContentSection = 5;
 static int s_modsSeed = 1; /* the Mods screen shows the Seed tab */
 static int s_modsFromTitle = 1; /* opened from the title screen */
@@ -198,8 +220,6 @@ int main(void)
 	expect(frame(0) == 1 && !s_seedOverview && s_seedMessage[0] == 0, "a fresh visit starts clean");
 
 	/* 8. Rescan. */
-	frame(BTN_SQUARE);
-	expect(rescans == 0, "Square does nothing here");
 	frame(BTN_L2);
 	expect(rescans == 1 && strstr(s_seedMessage, "Rescanned") != NULL, "L2 rescans");
 	busy = 1;
@@ -242,6 +262,47 @@ int main(void)
 	frame(0);
 	expect(s_contentStoreWanted && !busy, "a finished install asks for a library rescan");
 	finish_on_tick = 0;
+	busy = 0;
+
+	/* 11. A track's options. */
+	gt.timer += 100;
+	s_seedSelected = 1;
+	room[1].lev_bytes = 1234567; room[1].vrm_bytes = 262144; /* pinned files: the long text */
+	frame(0);
+	expect(frame(BTN_SQUARE) == 1 && s_seedTrack == SEED_TRACK_OPTIONS && !back_leaves(), "Square opens the options; Back is held");
+	outside = 0;
+	frame(BTN_CROSS); /* Required files */
+	expect(s_seedTrack == SEED_TRACK_TEXT && strstr(s_seedText, "tracks/t1/original") != NULL, "Required files names the folder");
+	frame(0);
+	expect(outside == 0, "the text view fits the frame");
+	if (outside) printf("  first outside: %s\n", outside_text);
+	frame(BTN_DOWN);
+	frame(0);
+	expect(s_seedTextPage == 1, "Down turns the page of a long text");
+	frame(BTN_DOWN); frame(BTN_DOWN); frame(BTN_DOWN); frame(0);
+	expect(s_seedTextPage >= 1 && outside == 0, "paging stops at the last page");
+	expect(frame(BTN_TRIANGLE) == 1 && s_seedTrack == SEED_TRACK_OPTIONS && !back_leaves(), "Back from a text view returns to the options");
+	snprintf(library_entries[0].title, sizeof library_entries[0].title, "%s", room[1].title);
+	snprintf(library_entries[0].version, sizeof library_entries[0].version, "%s", "1.0");
+	library_entries[0].installed = 1;
+	library_entries[0].local.trackID = 77;
+	s_contentLibrary.count = 1;
+	frame(BTN_DOWN);
+	frame(BTN_CROSS); /* Installed copies */
+	expect(strstr(s_seedText, "v1.0 installed") != NULL, "Installed copies lists the installed track of that name");
+	frame(BTN_TRIANGLE);
+	frame(BTN_DOWN);
+	frame(BTN_CROSS); /* Open source page */
+	expect(!strcmp(opened_url, "https://www.projectsaphi.com/tracks/77") && s_seedTrack == SEED_TRACK_OPTIONS,
+	       "Open source page finds the Saphi id by name");
+	frame(BTN_DOWN);
+	frame(BTN_CROSS); /* Seed identity */
+	expect(strstr(s_seedText, "Seed Seed42. Slot Decrypt. Needs 3 custom tracks") != NULL, "Seed identity names seed and slot");
+	frame(BTN_TRIANGLE);
+	expect(frame(BTN_TRIANGLE) == 1 && s_seedTrack == SEED_TRACK_CLOSED && back_leaves(), "Back closes the options, then leaves");
+	frame(BTN_SQUARE);
+	gt.timer += 100;
+	expect(frame(0) == 1 && s_seedTrack == SEED_TRACK_CLOSED, "a fresh visit closes the options");
 
 	printf("%d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;
@@ -253,7 +314,7 @@ with tempfile.TemporaryDirectory() as tmp:
     src.write_text(prelude + layout + layout_end + page + tests, encoding="utf-8")
     subprocess.run(["cc", "-std=gnu99", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                     "-fsanitize=undefined,address", "-fno-sanitize-recover=all",
-                    "-I" + str(root), str(src), "-o", str(exe)], check=True, cwd=root)
+                    "-I" + str(root), "-I" + str(root / "include"), str(src), "-o", str(exe)], check=True, cwd=root)
     subprocess.run([str(exe)], check=True, cwd=root)
-print("PASS: Seed tab: off without a plan, Back held only by the open install question on its tab, one install per "
-      "confirm, self-closing question, selection bounds, fresh visits, L2 rescan, fits the frame")
+print("PASS: Seed tab: off without a plan, Back held only by the open install question or track options on its tab, one install per "
+      "confirm, self-closing question, selection bounds, fresh visits, L2 rescan, fits the frame, track options and text views")

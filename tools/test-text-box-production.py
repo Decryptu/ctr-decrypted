@@ -79,10 +79,9 @@ static void setPolyF4(POLY_F4 *p) {p->code=0x28;}
 static void addLineF2(u32 *ot,LINE_F2 *p) {AddPrim(ot,p);}
 '''
 fixture += function("game/230/MM_ConfigMenu.c", "static void Conn_DrawSlotCaseMarks(const char *slot, int valueX, int y, int shift, int visibleWidth, uint32_t *ot)")
-fixture += '\n#define CTR_CUSTOM_TRACKS\n#include <platform/native_custom_track_library.h>\n'
-# The Mods screen's library marquee checks (CT_Step, CT_LibraryMarqueeOwner)
-# come with upstream's Mods screen, which this client does not have yet.
+fixture += '\n#define CTR_CUSTOM_TRACKS\n#include <platform/native_custom_track_library.h>\n#include <platform/native_saphi_catalogue.h>\n'
 fixture += '\nstatic void OtherFX_Play(int a,int b) {(void)a;(void)b;}\n'
+fixture += function("game/230/MM_CustomManager.c", "static void MM_Mods_MarqueeOwner(const struct CustomTrackLibraryEntry *installed, const struct CustomSaphiRevision *source,\n                                 const char *racerID)")
 fixture += function("game/230/MM_CustomTrackSelect.c", "static void MM_CustomTrackSelect_MarqueePin(const char *pin)")
 fixture += """
 #define AP_FEED_LINE_H 12
@@ -161,6 +160,37 @@ int main(void) {
         reset();DecalFont_DrawLineBox("St Patricks Day Hub World",32,68,244,FONT_SMALL,0,TEXT_MARQUEE,TEXT_SLOT_LIBRARY,&ot);
     }
     assert(DecalFont_LineBoxOffset("St Patricks Day Hub World",244,FONT_SMALL,TEXT_SLOT_LIBRARY)>0);
+    /* The Mods list: a catalogue refresh replaces the files under the same
+       title and version, and the selected row's scroll restarts. */
+    {
+        struct CustomSaphiRevision revision={0};
+        revision.trackID=101;revision.lev.id=1;revision.vrm.id=2;
+        strcpy(revision.version,"1.0");
+        MM_Mods_MarqueeOwner(NULL,&revision,NULL);
+        for(unsigned i=0;i<=180;i++) {
+            state.frameCounter++;game.frameTimer_VsyncCallback++;
+            MM_Mods_MarqueeOwner(NULL,&revision,NULL);
+            reset();DecalFont_DrawLineBox("St Patricks Day Hub World",32,68,182,FONT_SMALL,0,TEXT_MARQUEE,TEXT_SLOT_LIBRARY,&ot);
+        }
+        assert(DecalFont_LineBoxOffset("St Patricks Day Hub World",182,FONT_SMALL,TEXT_SLOT_LIBRARY)>0);
+        revision.lev.crc32=42;
+        MM_Mods_MarqueeOwner(NULL,&revision,NULL);
+        state.frameCounter++;game.frameTimer_VsyncCallback++;
+        reset();DecalFont_DrawLineBox("St Patricks Day Hub World",32,68,182,FONT_SMALL,0,TEXT_MARQUEE,TEXT_SLOT_LIBRARY,&ot);
+        assert(DecalFont_LineBoxOffset("St Patricks Day Hub World",182,FONT_SMALL,TEXT_SLOT_LIBRARY)==0);
+        /* Another racer restarts it too; the same one keeps scrolling. */
+        MM_Mods_MarqueeOwner(NULL,NULL,"racer-a");
+        for(unsigned i=0;i<=180;i++) {
+            state.frameCounter++;game.frameTimer_VsyncCallback++;
+            MM_Mods_MarqueeOwner(NULL,NULL,"racer-a");
+            reset();DecalFont_DrawLineBox("St Patricks Day Hub World",32,68,182,FONT_SMALL,0,TEXT_MARQUEE,TEXT_SLOT_LIBRARY,&ot);
+        }
+        assert(DecalFont_LineBoxOffset("St Patricks Day Hub World",182,FONT_SMALL,TEXT_SLOT_LIBRARY)>0);
+        MM_Mods_MarqueeOwner(NULL,NULL,"racer-b");
+        state.frameCounter++;game.frameTimer_VsyncCallback++;
+        reset();DecalFont_DrawLineBox("St Patricks Day Hub World",32,68,182,FONT_SMALL,0,TEXT_MARQUEE,TEXT_SLOT_LIBRARY,&ot);
+        assert(DecalFont_LineBoxOffset("St Patricks Day Hub World",182,FONT_SMALL,TEXT_SLOT_LIBRARY)==0);
+    }
     MM_CustomTrackSelect_MarqueePin("old-revision");
     for(unsigned i=0;i<=180;i++) {
         state.frameCounter++;game.frameTimer_VsyncCallback++;

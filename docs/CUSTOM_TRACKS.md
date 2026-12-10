@@ -198,6 +198,11 @@ MM_ConfigProc_CustomContent`; the title row is `CTR_LNG_MODS`,
   and, when Project Saphi has them, Cross runs the same Install missing
   content (`ap/ap_seed_prompt.c`, wording in `ap_seed_prompt_text`,
   `ap/ap_seed_content_logic.h`). Triangle puts it off until the next room.
+  Square opens the selected track's options: Required files (the pinned
+  version and sizes, and where files added by hand go), Installed copies
+  (installed tracks of that name; the seed still checks the exact files),
+  Open source page, and Seed identity (room or Play Solo seed, slot, tracks
+  ready). A text view turns pages with Up / Down.
 - **Tracks**: the Saphi and Decrypted catalogues in one list (section 5),
   tagged `OWNED`, `UPDATE` or `OFF`. Square lists a track's versions.
 - **Racers**: the custom racer catalogue and the installed racers
@@ -220,7 +225,16 @@ of mod follows it; a player who learned one tab knows them all.
 - Cross does the one obvious thing: download what is not installed, update
   what has a newer version, and on anything installed open its options. The
   options are the same for every mod (`MM_Mods_ActionsInput`): Turn off or
-  on, Remove (asked first), and for a track Check files. An off mod stays
+  on, Remove (asked first), and for a track Check files and the track tools
+  it can use (`game/230/MM_ModsTrackTools.c`): Open source page (its Project
+  Saphi page or the source URL its package records), Copy YAML and Save YAML
+  (its `custom_tracks` entry, `AP_Solo_ExportTrackYaml`), and on the Baby T
+  Park release package the room uses, Finish setup while it is not Ready and
+  Relic times once it is (an MM:SS.CC editor per tier; the YAML then carries
+  a Relic Race). A list longer than three rows, and the editor, take the
+  whole panel. The selected row's name scrolls when it is too long
+  (`MM_Mods_MarqueeOwner` restarts the scroll for another row or new
+  catalogue files). An off mod stays
   installed but the game leaves it out: a track leaves the Arcade and Time
   Trial pages, a racer leaves the character select. The lists are
   `assets/tracks/mods-off.txt` and `assets/racers/mods-off.txt`
@@ -266,14 +280,12 @@ Select imports an xdelta patch, also when one is dropped on the window
 The Mods screen is the only custom content screen; dowlle's Options >
 Custom Tracks page (`MM_CustomTracks.c`) is not built. The Mods screen also
 installs racers, lists the Decrypted track catalogue beside Saphi, and opens
-from the title screen, none of which that page does. Its other parts are left
-out on purpose, to keep the screen light: an All / Installed / Browse filter
-(the tabs are those filters), a separate rescan of local files (L2 does it),
-opening a track's web page (it leaves the game for what the panel already
-shows), per-track Resolve, Required files and Installed copies on the seed
-page (Install missing and Check files cover them), and the Baby T Park
-package tools (author tools, not a player's). Fixes to dowlle's page are
-carried to the Mods screen by hand.
+from the title screen, none of which that page does. Its track tools are on
+the Mods screen's options and the Seed tab's Square options. Left out: an
+All / Installed / Browse filter (the tabs are those filters), a separate
+rescan of local files (L2 does it) and per-track Resolve (Install missing and
+Check files cover it). Fixes to dowlle's page are carried to the Mods screen
+by hand.
 
 **Import.** The folder list tags each patch file Done, Part or Fail from
 `assets/tracks/import-record.json` (found by the patch's SHA-256, so a renamed

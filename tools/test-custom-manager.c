@@ -164,6 +164,14 @@ int ap_track_permission(int track,int author,int saphi,const char *key)
 const char *ap_track_permission_text(void)
 { return permListed ? "The author has not allowed in-game download." : "Permission list not loaded, so download is off."; }
 int ap_track_consent_refresh_assets(const char *a) { (void)a; consentRefreshes++; return 1; }
+/* The selected row's marquee (text_box.c) draws here as the fitted line, so
+   the frame checks above still apply; Open source page records its URL. */
+static int marqueeResets;
+void DecalFont_ResetLineBox(int slot) { (void)slot; marqueeResets++; }
+void DecalFont_DrawLineBox(const char *text,int x,int y,int width,short font,int flags,int mode,int slot,unsigned int *ot)
+{ (void)font;(void)mode;(void)slot; MM_CustomText_Draw(text,x,y,width,1,flags,ot); }
+static char openedUrl[160];
+int Platform_OpenURL(const char *url) { snprintf(openedUrl,sizeof openedUrl,"%s",url); return 1; }
 #include "../platform/native_mods_off.c"
 #include "../game/230/MM_CustomManager.c"
 static void tick(int buttons) { struct GamepadBuffer pad={0};pad.buttonsTapped=buttons;drawn[0]=0;MM_CustomManager_Poll();MM_ConfigProc_CustomContent(NULL,NULL,&pad); }
@@ -255,7 +263,18 @@ int main(void)
  int older;CHECK(MM_CustomSourceInstalled(&rows[1],&older)==&installed);
  /* An installed revision: Cross opens its options instead of downloading it. */
  int before=starts;tick(BTN_CROSS);CHECK(starts==before&&s_modsActions==MODS_ACTIONS_OPEN);
+ /* A track with a Saphi id lists Open source page, which opens its page. */
+ tick(0);CHECK(strstr(drawn,"Open source page")!=NULL);
+ tick(BTN_DOWN);tick(BTN_DOWN);tick(BTN_DOWN);tick(BTN_CROSS);
+ CHECK(!strcmp(openedUrl,"https://www.projectsaphi.com/tracks/1")&&s_modsActions==MODS_ACTIONS_CLOSED&&strstr(s_saphiMessage,"Opened"));
+ /* Another row restarts the selected name's scroll; the same row does not. */
+ {int resets=marqueeResets;tick(0);CHECK(marqueeResets==resets);tick(BTN_DOWN);CHECK(marqueeResets==resets+1);tick(BTN_UP);}
+ tick(BTN_CROSS);
  tick(BTN_TRIANGLE);CHECK(s_modsActions==MODS_ACTIONS_CLOSED);
+ /* A long option list covers the picture; resting on the row with the
+    options closed asks for it. */
+ for(int i=0;i<=MODS_PICTURE_WAIT;i++) tick(0);
+ CHECK(pictureStarts>=1);
  /* Same track files, but Saphi now lists the track's music: an update, not installed. */
  rows[1].sca.id=77;CHECK(MM_CustomSourceInstalled(&rows[1],&older)==NULL && older==1);
  installed.local.scaID=77;CHECK(MM_CustomSourceInstalled(&rows[1],&older)==&installed && older==0);
