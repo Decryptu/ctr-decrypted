@@ -13,12 +13,22 @@ on:
     paths:
       - 'apworld/**'
       - '.github/workflows/apworld.yml'
+      # The native/generator parity step reads the native parser.
+      - 'ap/ap_content_*'
+      - 'ap/ap_seedcfg.*'
+      - 'tools/test-content-plan*'
+      - 'tools/fixtures/**'
   # main only ever moves to a commit dev already tested, so it runs nothing.
   push:
     branches: [dev, 'release/**']
     paths:
       - 'apworld/**'
       - '.github/workflows/apworld.yml'
+      # The native/generator parity step reads the native parser.
+      - 'ap/ap_content_*'
+      - 'ap/ap_seedcfg.*'
+      - 'tools/test-content-plan*'
+      - 'tools/fixtures/**'
   # The full fuzz, every arm at its full count, on dev every night.
   schedule:
     - cron: '0 3 * * *'
@@ -105,6 +115,14 @@ jobs:
       - name: Run the CTR suite
         working-directory: archipelago
         run: python -m pytest worlds/ctr -n auto -q
+      - name: Native parser and generator parity
+        run: |
+          set -euo pipefail
+          bash ap/vendor/fetch-deps.sh
+          g++ -std=c++17 -O2 -DCTR_AP -Iap -Iap/vendor/json/include \
+            tools/test-content-plan.cpp ap/ap_seedcfg.cpp -o "$RUNNER_TEMP/content-plan-parser"
+          cd archipelago
+          python ../tools/test-content-plan-parity.py --apworld . --parser "$RUNNER_TEMP/content-plan-parser"
 
   pack:
     name: pack ctr.apworld

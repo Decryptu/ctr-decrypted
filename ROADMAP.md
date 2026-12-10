@@ -13,7 +13,6 @@ Open work only: what is in progress, what is planned, what may come, and what is
 - Follow-ups from the 0.3.0-beta2 client merge:
   - OPTIONS > Mods has no entry for upstream's per-track actions on its Custom Tracks screen (`game/230/MM_CustomTracks.c` in dowlle's tree, not imported): Export YAML, Relic times, Finish setup, Seed identity, Required files, Installed copies and the track's source page. Add them to our Mods pages, reusing the merged platform code behind them. Bring back the library marquee checks `tools/test-text-box-production.py` dropped with that screen (`CT_Step`, `CT_LibraryMarqueeOwner`).
   - A seeded custom track with no music of its own falls back to a random level's music; offline it falls back to Polar Pass when the track has snow or ice (`CustomOffline_MusicFallbackLevel`). Give `CustomTrack_MusicFallbackLevel` the same snowy rule.
-  - `tools/test-podium-duplicate-production.py` (upstream) lifts `CS_Thread_Init` with upstream's names and is left out of `tools/ci/harnesses.txt`. Port its fixture to our cutscene names (`csPodiumNames`, `CS_PODIUM_CAMERA_FRAME`, `CS_SCRIPT`) and list it again.
 
 ## Planned
 - Track converters for more games ([docs/TRACK-SOURCES.md](docs/TRACK-SOURCES.md)): Diddy Kong Racing's car courses, then one tile-map converter for Super Mario Kart and Super Circuit.

@@ -5,6 +5,7 @@ import argparse
 import asyncio
 import json
 import time
+from pathlib import Path
 
 import websockets
 
@@ -13,7 +14,7 @@ def packet(cmd):
     return json.dumps([cmd], separators=(",", ":"))
 
 
-async def serve_once(port, item_count, packet_count):
+async def serve_once(port, item_count, packet_count, slot_data):
     delivered = asyncio.Event()
 
     async def handler(ws):
@@ -39,9 +40,10 @@ async def serve_once(port, item_count, packet_count):
             "slot": 1,
             "players": [{"team": 0, "slot": 1, "alias": "Harness", "name": "Harness"}],
             "slot_info": {"1": {"name": "Harness", "game": "Crash Team Racing", "type": 0, "group_members": []}},
-            "slot_data": {},
+            "slot_data": slot_data,
             "checked_locations": [],
-            "missing_locations": [],
+            # The room locations must be exactly the content plan's checks.
+            "missing_locations": [c["location"] for c in slot_data.get("content_plan", {}).get("checks", [])],
         }))
         per_packet = item_count // packet_count
         index = 0
@@ -68,10 +70,12 @@ def main():
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--items", type=int, required=True)
     parser.add_argument("--packets", type=int, required=True)
+    # A room the client admits: an empty slot_data reads as a v0.2 room and is refused.
+    parser.add_argument("--slot-data", default=str(Path(__file__).resolve().parent / "fixtures/content-plan/baseline.json"))
     args = parser.parse_args()
     if args.items <= 0 or args.packets <= 0 or args.packets > args.items:
         parser.error("items and packets must be positive, packets <= items")
-    asyncio.run(serve_once(args.port, args.items, args.packets))
+    asyncio.run(serve_once(args.port, args.items, args.packets, json.loads(Path(args.slot_data).read_text())))
 
 
 if __name__ == "__main__":

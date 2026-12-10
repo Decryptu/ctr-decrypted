@@ -103,7 +103,7 @@ expected["cortex_vortex"]["lap"] = L[CV + ": Complete One Lap"]
 expected["custom_lap_locations"] = [L[f"Custom Track {i}: Complete One Lap"] for i in range(1, 133)]
 expected["named_blocks"] = expected.pop("named_blocks")  # registry key order
 assert registry == expected, "native frozen registry differs from paired apworld; run tools/sync-content-registry.py"
-assert (root/'tools/fixtures/arcade-arenas-v1.json').read_bytes()==(args.apworld/'worlds/ctr/data/arcade_arenas_v1.json').read_bytes(), "arcade manifests differ across the pair"
+assert (root/'tools/fixtures/arcade-arenas-v1.json').read_bytes().replace(b'\r\n', b'\n')==(args.apworld/'worlds/ctr/data/arcade_arenas_v1.json').read_bytes().replace(b'\r\n', b'\n'), "arcade manifests differ across the pair"
 cases = []
 for fixture in ("baseline", "starts-extras"):
     cases.append((fixture, json.loads((root / f"tools/fixtures/content-plan/{fixture}.json").read_text()), True))
@@ -2505,25 +2505,31 @@ with fifty_spots(custom=True):
             forged = copy.deepcopy(wire)
             forged["content_plan"]["required_features"].remove("box_count_v1")
             cases.append((f"box-count-{count}-feature", forged, False))
+from unittest import mock
+from worlds.ctr import box_spots
 from worlds.ctr.test.test_object_rulings import options as object_ruling_options
 
-for count, picked in ((4, []), (6, [2, 3]), (15, [4, 6, 14])):
-    seat_options = dict(object_ruling_options(), item_box_count=count)
-    wire = make_world(seat_options, seed=52, stop_before="pre_fill").fill_slot_data()
-    plan = wire["content_plan"]
-    tv_boxes = [c for c in plan["checks"] if c["owner"] == "custom/tv-world/1.1.0" and c["kind"] == "box"]
-    assert [c["spot"]["number"] for c in tv_boxes if "spot" in c] == picked
-    assert cp.validate(plan)
-    cases.append((f"tv-seat-spots-count-{count}", wire, True))
-    if picked:
-        forged = copy.deepcopy(wire)
-        spot = next(c["spot"] for c in forged["content_plan"]["checks"]
-                    if c["owner"] == tv_boxes[0]["owner"] and "spot" in c)
-        spot["pos"][0] += 1
-        cases.append((f"tv-seat-spots-shifted-{count}", forged, False))
-        forged = copy.deepcopy(wire)
-        forged["content_plan"]["required_features"].remove("seat_spots_v2")
-        cases.append((f"tv-seat-spots-missing-feature-{count}", forged, False))
+# TV World's fallback seats: what rooms keep when no spot file names its boxes
+# (the world's own test hides the spot file the same way).
+with mock.patch.dict(box_spots.CUSTOM_FILES, {k: v for k, v in box_spots.CUSTOM_FILES.items() if k != "tv-world"},
+                     clear=True):
+  for count, picked in ((4, []), (6, [2, 3]), (15, [4, 6, 14])):
+      seat_options = dict(object_ruling_options(), item_box_count=count)
+      wire = make_world(seat_options, seed=52, stop_before="pre_fill").fill_slot_data()
+      plan = wire["content_plan"]
+      tv_boxes = [c for c in plan["checks"] if c["owner"] == "custom/tv-world/1.1.0" and c["kind"] == "box"]
+      assert [c["spot"]["number"] for c in tv_boxes if "spot" in c] == picked
+      assert cp.validate(plan)
+      cases.append((f"tv-seat-spots-count-{count}", wire, True))
+      if picked:
+          forged = copy.deepcopy(wire)
+          spot = next(c["spot"] for c in forged["content_plan"]["checks"]
+                      if c["owner"] == tv_boxes[0]["owner"] and "spot" in c)
+          spot["pos"][0] += 1
+          cases.append((f"tv-seat-spots-shifted-{count}", forged, False))
+          forged = copy.deepcopy(wire)
+          forged["content_plan"]["required_features"].remove("seat_spots_v2")
+          cases.append((f"tv-seat-spots-missing-feature-{count}", forged, False))
 
 for reviewed in (True, False):
     options = object_ruling_options()

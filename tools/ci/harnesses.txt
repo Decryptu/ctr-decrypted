@@ -1,4 +1,5 @@
-# Harnesses CI runs (tools/ci/run-harnesses.py). One per line; `skip <reason>` opts out.
+# Harnesses CI runs (tools/ci/run-harnesses.py). One per line; `skip <reason>` opts out;
+# `elsewhere <workflow>: <why>` names the workflow that runs it.
 tools/test-calmer-feed.c
 tools/test-calmer-feed-production.py
 tools/test-builtin-manifest.py
@@ -324,7 +325,6 @@ tools/test-win-logic-seedcfg.cpp
 tools/test-win-logic-stakes.cpp
 tools/test-window-geometry.c
 tools/test-wumpa-dispatch.c
-tools/test-adventure-checks-production.py skip Runs once per sender family below
 cmd adventure-wumpa :: python3 tools/test-adventure-checks-production.py wumpa
 cmd adventure-custom-wumpa :: python3 tools/test-adventure-checks-production.py custom_wumpa
 cmd adventure-letters :: python3 tools/test-adventure-checks-production.py letters
@@ -349,7 +349,7 @@ tools/test-wumpa-shop-seedcfg.cpp
 tools/test-wumpa-shop-ledger.cpp
 tools/test-wumpa-shop-production.py
 tools/test-wumpa-shop-menu.c
-tools/test-reconnect-catchup.cpp skip needs the fake AP server (tools/fake-ap-server.py) on a socket; run by hand, see its header
+cmd reconnect-catchup :: bash tools/ci/run-reconnect-catchup.sh tools/test-reconnect-catchup.cpp
 tools/test-proc-hitbox-distance.c
 tools/test-spawn-null-guards.py
 tools/test-spoiler-items-production.py
@@ -371,8 +371,7 @@ cmd Release assembly boundary checks :: python3 -m unittest discover -s tools/re
 tools/test-standalone-hub-return.py
 tools/test-credits-roll.py
 tools/test-standalone-race-result.py
-tools/test-content-pad-entry.py skip full parser/network probe needs the installed Baby T Park package and a built libap_net.a; synthetic pad entry runs in test-content-hooks-admission.py
-tools/test-content-plan-parity.py skip needs a paired apworld checkout and the AP virtualenv; run by hand
+tools/test-content-plan-parity.py elsewhere apworld.yml: needs Archipelago, which the CTR world tests job sets up
 tools/test-arcade-crystals-production.py
 tools/test-arcade-room-hold.py
 tools/test-reverse-camera-production.py
@@ -403,4 +402,4 @@ tools/test-widescreen-ui.c
 tools/test-mask-song.py
 tools/test-native-str.c
 tools/test-interleaved-xa.py
-tools/test-podium-duplicate-production.py skip Anchors on upstream cutscene code; port is on the roadmap
+tools/test-podium-duplicate-production.py

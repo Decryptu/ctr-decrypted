@@ -52,7 +52,7 @@ jobs:
             done
             return 1
           }
-          apt_retry gcc-multilib g++-multilib glslang-tools
+          apt_retry gcc-multilib g++-multilib glslang-tools python3-websockets
           sudo dpkg --add-architecture i386
           apt_retry libssl-dev:i386 zlib1g-dev:i386 openssl
       - name: Vendor headers (pinned by ap/vendor/versions.lock)

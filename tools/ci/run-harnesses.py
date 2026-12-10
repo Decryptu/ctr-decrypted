@@ -12,9 +12,11 @@ a unittest discover) from the repo root. CI's ci.yml runs this script for all of
 them, so the local run and CI use one list and cannot drift.
 
 Which harnesses CI enforces is decided by tools/ci/harnesses.txt: one harness
-path per line, optionally followed by `skip <reason>`. A harness file that is
-neither listed nor skipped fails the run, so adding a harness means deciding
-whether CI runs it.
+path per line, optionally followed by `skip <reason>`. A harness file a `cmd`
+line names counts as run (it runs through that command, for example once per
+argument). `elsewhere <workflow>: <why>` marks a harness another workflow runs
+(it needs a setup this job lacks). A harness file that is none of these
+fails the run, so adding a harness means deciding whether CI runs it.
 
 Harnesses run in parallel, one per CPU (HARNESS_JOBS overrides it; 1 runs them
 one at a time). Each builds to its own output file, and those that write files
@@ -205,6 +207,9 @@ def run_one(src):
     return "pass", cmd, f"build {built:.1f}s run {time.time() - t0 - built:.1f}s"
 
 
+ELSEWHERE = {}  # harness -> the workflow that runs it, from `elsewhere` lines
+
+
 def read_list():
     listed, skipped, cmds = {}, {}, {}
     if not os.path.exists(LIST):
@@ -218,11 +223,18 @@ def read_list():
             cmds[name.strip()] = command.strip()
             continue
         parts = ln.split(None, 2)
-        if len(parts) >= 2 and parts[1] == "skip":
+        if len(parts) >= 2 and parts[1] == "elsewhere":
+            ELSEWHERE[parts[0]] = parts[2] if len(parts) > 2 else ""
+        elif len(parts) >= 2 and parts[1] == "skip":
             skipped[parts[0]] = parts[2] if len(parts) > 2 else ""
         else:
             listed[parts[0]] = True
     return listed, skipped, cmds
+
+
+def covered(all_rel, cmds):
+    """Harness files a `cmd` line runs (it names the file in its command)."""
+    return {r for r in all_rel if any(r in command for command in cmds.values())}
 
 
 def install_nosan_shim():
@@ -314,7 +326,7 @@ def summarize(results_dir):
         problems.append(f"listed but missing from tools/: {name}")
     for name in sorted(({p for p in all_rel if p in listed} | set(cmds)) - seen):
         problems.append(f"not run by any shard: {name}")
-    unlisted = [r for r in all_rel if r not in listed and r not in skipped]
+    unlisted = [r for r in all_rel if r not in listed and r not in skipped and r not in ELSEWHERE and r not in covered(all_rel, cmds)]
     for r in unlisted:
         print(f"unlisted    {r}  (add it to tools/ci/harnesses.txt, or `skip <reason>`)")
     for r in failed:
@@ -427,7 +439,7 @@ def run(mode):
     if only:
         print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed (filtered by --only)")
         return 1 if failed else 0
-    unlisted = [r for r in all_rel if r not in listed and r not in skipped]
+    unlisted = [r for r in all_rel if r not in listed and r not in skipped and r not in ELSEWHERE and r not in covered(all_rel, cmds)]
     for r in unlisted:
         print(f"unlisted    {r}  (add it to tools/ci/harnesses.txt, or `skip <reason>`)")
     print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed, {len(skipped)} skipped, {len(unlisted)} unlisted")

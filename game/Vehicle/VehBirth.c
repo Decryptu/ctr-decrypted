@@ -765,10 +765,13 @@ struct Model *VehBirth_GetModelByName(char *searchName)
 	return AP_LooksModelFor(searchName, VehBirth_FindModelByName(searchName));
 }
 
-static struct Model *VehBirth_FindModelByName(char *searchName)
+// The retail lookup keeps its retail name outside AP; one textual definition
+// keeps the resident-namespace match tool's one-definition rule.
+#define VEH_BIRTH_MODEL_LOOKUP static struct Model *VehBirth_FindModelByName
 #else
-struct Model *VehBirth_GetModelByName(char *searchName)
+#define VEH_BIRTH_MODEL_LOOKUP struct Model *VehBirth_GetModelByName
 #endif
+VEH_BIRTH_MODEL_LOOKUP(char *searchName)
 {
 	int i;
 	register struct Model *m CTR_PSX_REGISTER("$6");
