@@ -21,4 +21,6 @@ python3 tools/fake-ap-server.py --port "$port" --items "$items" --packets "$pack
 server=$!
 for _ in $(seq 50); do grep -q READY "$work/server.log" && break; sleep 0.1; done
 grep -q READY "$work/server.log" || { cat "$work/server.log"; exit 1; }
-"$work/catchup" "ws://127.0.0.1:$port" "$items"
+# The client keeps held checks under memcards/ in its working folder: run it
+# in the scratch folder so nothing lands in the checkout.
+(cd "$work" && ./catchup "ws://127.0.0.1:$port" "$items")
