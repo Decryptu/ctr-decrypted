@@ -2158,7 +2158,13 @@ static void TestPrereleaseUpgrade()
 		CHECK_EQ(Stage(fs, in.exe, files, staged), OK);
 		CHECK_EQ(Apply(fs, in.exe, staged, offer.tag), OK);
 		// The player restores the old executable before reaching the menu.
-		CHECK(fs.replaceFile(nullptr, OldPath(in.exe), in.exe));
+		if (fs.replaceFile)
+			CHECK(fs.replaceFile(fs.ctx, OldPath(in.exe), in.exe));
+		else
+		{
+			CHECK(fs.removeFile(fs.ctx, in.exe));
+			CHECK(fs.renameFile(fs.ctx, OldPath(in.exe), in.exe));
+		}
 		const int restored = viaWorker
 		                         ? ap_update_startup(alpha.c_str())
 		                         : StartupCheck(fs, in.exe, alpha);
