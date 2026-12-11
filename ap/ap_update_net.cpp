@@ -186,6 +186,7 @@ std::wstring WideAscii(const std::string &s)
 		return false;
 	}
 	WinHttpSetTimeouts(session, 15000, 15000, 15000, 30000);
+	const bool releaseCheck = host == "api.github.com";
 	HINTERNET connection = WinHttpConnect(session, WideAscii(host).c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
 	HINTERNET request = connection ? WinHttpOpenRequest(connection, L"GET", WideAscii(path).c_str(), nullptr,
 	                                                    WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
@@ -198,6 +199,9 @@ std::wstring WideAscii(const std::string &s)
 		DWORD feature = WINHTTP_DISABLE_REDIRECTS;
 		ok = WinHttpSetOption(request, WINHTTP_OPTION_DISABLE_FEATURE, &feature, sizeof feature) != FALSE;
 	}
+	if (ok && releaseCheck)
+		ok = WinHttpAddRequestHeaders(request, L"Cache-Control: no-cache\r\n", (DWORD)-1L,
+		                              WINHTTP_ADDREQ_FLAG_ADD) != FALSE;
 	ok = ok && WinHttpSendRequest(request,
 	                              L"Accept: application/vnd.github+json, application/octet-stream\r\n"
 	                              L"Accept-Encoding: identity\r\n",
@@ -436,7 +440,9 @@ bool RunOp(asio::io_context &io, unsigned gen, std::chrono::seconds limit, Start
 		const std::string request = "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: " +
 		                            kUserAgent +
 		                            "\r\nAccept: application/vnd.github+json, application/octet-stream\r\n"
-		                            "Accept-Encoding: identity\r\nConnection: close\r\n\r\n";
+		                            "Accept-Encoding: identity\r\n" +
+		                            (host == "api.github.com" ? "Cache-Control: no-cache\r\n" : "") +
+		                            "Connection: close\r\n\r\n";
 		if (!RunOp(io, gen, std::chrono::seconds(15),
 		           [&](std::function<void(const asio::error_code &, size_t)> h) {
 			           asio::async_write(stream, asio::buffer(request), h);
@@ -570,7 +576,10 @@ void CheckWorkerImpl(unsigned gen, std::string running, std::string declined)
 	Bytes json;
 	std::string error;
 	ReleaseInfo info;
-	if (!Fetch(LatestReleaseUrl(), kMaxReleaseJson, gen, nullptr, json, error))
+	// Give each minute its own cache key even when an intermediary ignores revalidation.
+	const auto cacheMinute = std::chrono::duration_cast<std::chrono::minutes>(
+	                             std::chrono::system_clock::now().time_since_epoch()).count();
+	if (!Fetch(LatestReleaseUrl(static_cast<std::uint64_t>(cacheMinute)), kMaxReleaseJson, gen, nullptr, json, error))
 	{
 		SetStatus(gen, AP_UPD_NONE, "check failed: " + error);
 		return;
@@ -582,7 +591,8 @@ void CheckWorkerImpl(unsigned gen, std::string running, std::string declined)
 	}
 	if (!ShouldOffer(info.tag, running, declined))
 	{
-		SetStatus(gen, AP_UPD_NONE, "no newer release to offer");
+		SetStatus(gen, AP_UPD_NONE, "no newer release to offer (latest " + info.tag + ", running " + running +
+		                            (IsStableTag(declined) ? ", declined " + declined : "") + ")");
 		return;
 	}
 	{

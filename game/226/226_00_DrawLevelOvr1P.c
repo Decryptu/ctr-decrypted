@@ -1311,9 +1311,69 @@ static void DrawLevelOvr1P_SetGridSlotMode(const struct DrawLevelOvr1PScratchVer
 	}
 }
 
+#ifdef CTR_NATIVE
+struct DrawLevelCorrectedGrid
+{
+	struct QuadBlock block;
+	struct LevVertex vertices[9];
+};
+
+static int DrawLevelOvr1P_CorrectTigerTempleGrid(const struct LevVertex *vertices, const struct QuadBlock *block,
+                                               struct DrawLevelCorrectedGrid *grid)
+{
+	// Two high-detail floor blocks share a raised edge with the pillars.
+	// Use the retail 3P/4P floor topology with the high-detail seam vertices.
+	static const struct
+	{
+		u16 indices[9];
+		SVec3 raisedEdge;
+		SVec3 midpoints[5];
+	} repairs[] = {
+	    {{8705, 8696, 8714, 8694, 8738, 8739, 8740, 8700, 8741},
+	     {-8909, 351, 1423},
+	     {{-8752, -130, 1260}, {-8577, -155, 1081}, {-8577, -130, 1264}, {-8577, -104, 1447}, {-8402, -129, 1267}}},
+	    {{5330, 5321, 5332, 5312, 5356, 5336, 5357, 5358, 5359},
+	     {-13826, 101, 1037},
+	     {{-13845, -449, 984}, {-13645, -496, 786}, {-13636, -449, 996}, {-13632, -434, 1200}, {-13453, -478, 996}}},
+	};
+
+	if (sdata->gGT->levelID != TIGER_TEMPLE || (block->index[4] != 8738 && block->index[4] != 5356))
+		return 0;
+
+	for (size_t i = 0; i < sizeof(repairs) / sizeof(repairs[0]); i++)
+	{
+		if (memcmp(block->index, repairs[i].indices, sizeof(block->index)) != 0)
+			continue;
+		const SVec3 edge = vertices[block->index[4]].pos;
+		const SVec3 expected = repairs[i].raisedEdge;
+		if (edge.x != expected.x || edge.y != expected.y || edge.z != expected.z)
+			return 0;
+
+		grid->block = *block;
+		for (int j = 0; j < 9; j++)
+		{
+			grid->vertices[j] = vertices[block->index[j]];
+			grid->block.index[j] = (u16)j;
+		}
+		for (int j = 4; j < 9; j++)
+			grid->vertices[j].pos = repairs[i].midpoints[j - 4];
+		return 1;
+	}
+	return 0;
+}
+#endif
+
 static int DrawLevelOvr1P_ProjectListGrid(struct LevVertex *vertices, const struct QuadBlock *block, struct DrawLevelOvr1PScratchVertex *projected,
                                           enum DrawLevelOvr1PProjectedSource source, enum DrawLevelOvr1PGridSlotMode slotMode)
 {
+#ifdef CTR_NATIVE
+	struct DrawLevelCorrectedGrid grid;
+	if (DrawLevelOvr1P_CorrectTigerTempleGrid(vertices, block, &grid))
+	{
+		vertices = grid.vertices;
+		block = &grid.block;
+	}
+#endif
 	DrawLevelOvr1P_SetGridSlotMode(projected, slotMode);
 
 	if (DrawLevelOvr1P_ProjectListVertexTriple(vertices, block, projected, 0, 1, 2, source))
@@ -1357,6 +1417,14 @@ static void DrawLevelOvr1P_ProjectRenderedVertexTriple(struct LevVertex *vertice
 static void DrawLevelOvr1P_ProjectRenderedGrid(struct LevVertex *vertices, const struct QuadBlock *block, struct DrawLevelOvr1PScratchVertex *projected,
                                                enum DrawLevelOvr1PProjectedSource source, enum DrawLevelOvr1PGridSlotMode slotMode)
 {
+#ifdef CTR_NATIVE
+	struct DrawLevelCorrectedGrid grid;
+	if (DrawLevelOvr1P_CorrectTigerTempleGrid(vertices, block, &grid))
+	{
+		vertices = grid.vertices;
+		block = &grid.block;
+	}
+#endif
 	DrawLevelOvr1P_SetGridSlotMode(projected, slotMode);
 	DrawLevelOvr1P_ProjectRenderedVertexTriple(vertices, block, projected, 0, 1, 2, source);
 	DrawLevelOvr1P_ProjectRenderedVertexTriple(vertices, block, projected, 3, 4, 5, source);

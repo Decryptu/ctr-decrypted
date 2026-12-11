@@ -66,6 +66,9 @@ void NativeGpu_AddLevelWaterRange(const void *start, const void *end);
 void NativeGpu_AddLevelClippedRange(const void *start, const void *end);
 void NativeGpu_AddCharacterPreviewRange(const void *start, const void *end);
 
+// Split-line and reflected models composite in ordering-table order.
+void NativeGpu_AddSplitInstanceRange(const void *start, const void *end);
+
 // RenderBucket_Execute reports the runs of primitives a 3D world instance drew
 // (excluding UI/screenspace, split-line, reflective and character-preview models).
 // On PGXP TEXTURES/FULL they join the level depth pass using their world-scaled

@@ -1,5 +1,6 @@
 // g++ -m32 -std=c++17 -Wall -Wextra -pthread -DASIO_STANDALONE -I ap -I ap/vendor/json/include -I ap/vendor/asio/include -o /tmp/test-update-core tools/test-update-core.cpp ap/ap_update_core.cpp -lssl -lcrypto -lz
 // /tmp/test-update-core
+// windows: -lwinhttp
 //
 // Host assertions for the signed in-game updater trust core (issue #301,
 // ap/ap_update_core.cpp). Exit 0 = every assertion held.
@@ -63,6 +64,7 @@
 namespace
 {
 std::map<std::string, ap_update::Bytes> fixtureResponses;
+ap_update::Bytes fixtureFreshRelease;
 std::string fixturePublicKey;
 
 bool FixtureHttpsGet(const std::string &host, const std::string &path, size_t maxBody,
@@ -70,13 +72,17 @@ bool FixtureHttpsGet(const std::string &host, const std::string &path, size_t ma
                      std::string &, ap_update::Bytes &body, std::string &error)
 {
 	const auto response = fixtureResponses.find("https://" + host + path);
-	if (response == fixtureResponses.end() || response->second.size() > maxBody)
+	const ap_update::Bytes *bytes = response == fixtureResponses.end() ? nullptr : &response->second;
+	if (host == "api.github.com" &&
+	    path.find("/repos/Decryptu/ctr-decrypted/releases/latest?ctr_check=") == 0)
+		bytes = &fixtureFreshRelease;
+	if (!bytes || bytes->size() > maxBody)
 	{
 		error = "unexpected fixture request";
 		return false;
 	}
 	status = 200;
-	body = response->second;
+	body = *bytes;
 	return true;
 }
 }
@@ -1757,7 +1763,13 @@ static void TestWorkGate()
 static void TestAllowlist()
 {
 	std::string host, path;
-	CHECK(AllowedUrl(LatestReleaseUrl(), false, host, path) && host == "api.github.com");
+	CHECK(AllowedUrl(LatestReleaseUrl(42), false, host, path) && host == "api.github.com" &&
+	      path == "/repos/Decryptu/ctr-decrypted/releases/latest?ctr_check=42");
+	CHECK(LatestReleaseUrl(42) != LatestReleaseUrl(43));
+	CHECK(!AllowedUrl(LatestReleaseUrl(42), true, host, path));
+	CHECK(!AllowedUrl(LatestReleaseUrl(42) + "&other=1", false, host, path));
+	CHECK(!AllowedUrl(LatestReleaseUrl(42) + "%30", false, host, path));
+	CHECK(!AllowedUrl("https://api.github.com/repos/Decryptu/ctr-decrypted/releases/latest?ctr_check=", false, host, path));
 	CHECK(AllowedUrl(AssetUrl(kTag, "manifest.json"), false, host, path) && host == "github.com" &&
 	      path == "/Decryptu/ctr-decrypted/releases/download/v0.3.1/manifest.json");
 	CHECK(AllowedUrl("https://objects.githubusercontent.com/github-production-release-asset/1?x=y", true, host, path));
@@ -2070,10 +2082,11 @@ static void TestPrereleaseUpgrade()
 	const std::string signature = Sign(key, manifest);
 	EVP_PKEY_free(key.pkey);
 	fixturePublicKey = key.pubB64;
+	fixtureFreshRelease = B(ReleaseJson(stable, false, false, assets));
 	fixtureResponses = {
-		{LatestReleaseUrl(), B(ReleaseJson(stable, false, false, assets))},
 		{AssetUrl(stable, "manifest.json"), manifest},
 		{AssetUrl(stable, "manifest.json.minisig"), B(signature)},
+		{AssetUrl(stable, ArchiveName(stable, TARGET_WINDOWS_X86)), zip},
 		{AssetUrl(stable, ArchiveName(stable, TARGET_LINUX_X86_64)), tar},
 	};
 
@@ -2157,6 +2170,33 @@ static void TestPrereleaseUpgrade()
 		CHECK(Untouched(in) && SoloUntouched(in));
 		RemoveAll(dir);
 	}
+}
+
+static void TestFreshReleaseCheck()
+{
+	const auto metadata = [](const std::string &tag) {
+		return B(ReleaseJson(tag, false, false, {"manifest.json", "manifest.json.minisig",
+		                                         ArchiveName(tag, TARGET_WINDOWS_X86),
+		                                         ArchiveName(tag, TARGET_LINUX_X86_64),
+		                                         ArchiveName(tag, TARGET_LINUX_ARM64),
+		                                         ArchiveName(tag, TARGET_MACOS_ARM64)}));
+	};
+	const std::string installed = "v1.20.3";
+	const std::string latest = "v1.21.0";
+	fixtureResponses = {
+		{"https://api.github.com/repos/Decryptu/ctr-decrypted/releases/latest", metadata(installed)},
+	};
+	fixtureFreshRelease = metadata(latest);
+	const unsigned gen = ++S().generation;
+	CheckWorkerImpl(gen, installed, "");
+	CHECK_EQ(S().status, AP_UPD_OFFER);
+	CHECK(S().tag == latest);
+
+	CheckWorkerImpl(gen, installed, latest);
+	CHECK_EQ(S().status, AP_UPD_NONE);
+	CHECK(S().detail == "no newer release to offer (latest v1.21.0, running v1.20.3, declined v1.21.0)");
+	fixtureResponses.clear();
+	fixtureFreshRelease.clear();
 }
 
 static void TestSoloRuntime()
@@ -2503,6 +2543,7 @@ int main()
 	TestChunkOverflow();
 	TestWorkGate();
 	TestAllowlist();
+	TestFreshReleaseCheck();
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures ? 1 : 0;
 }

@@ -93,9 +93,10 @@ typedef struct
 	NativeDepthMode depthMode;
 	bool level;                 // the level's own polygons
 	bool levelBlended;          // a depth-tested level's translucent ones, drawn after its last level split
-	bool levelAdditiveDeferred; // retail level additive pass, drawn after the last level split with depth test
+	bool levelAdditiveDeferred; // retail additive texels drawn in a later depth-tested pass
 	bool levelDepthPrepass;
 	bool worldInstance;
+	bool splitInstance;
 
 	int startVertex;
 	int numVerts;
@@ -154,10 +155,12 @@ typedef struct
 	bool levelDepthTested; // NativeGpu_SetLevelDepthTested
 	bool characterPreviewPrim;
 	bool worldInstancePrim;
+	bool splitInstancePrim;
 	int levelRunDb;
 	NativeGpuLevelRuns water;
 	NativeGpuLevelRuns clipped;
 	NativeGpuLevelRuns characterPreviews;
+	NativeGpuLevelRuns splitInstances;
 	// NativeGpu_AddMoverRange, by the instance's depth shift: 0, 2 (near), -2 (DRAW_HUGE)
 	NativeGpuLevelRuns movers[3];
 	// NativeGpu_AddWorldInstanceRange, by the instance's depth shift: 0, 2 (near), -2 (DRAW_HUGE)
@@ -232,6 +235,7 @@ void ClearSplits(void)
 	s_gpu.splits[0].psxDrawMaskSet = false;
 	s_gpu.splits[0].depthMode = NATIVE_DEPTH_OFF;
 	s_gpu.splits[0].levelAdditiveDeferred = false;
+	s_gpu.splits[0].splitInstance = false;
 	s_gpu.framebufferFeedbackRunActive = false;
 }
 
@@ -252,6 +256,7 @@ void NativeGpu_SetLevelPrimRange(int db, const void *start, const void *end)
 		s_gpu.water.count[db] = 0;
 		s_gpu.clipped.count[db] = 0;
 		s_gpu.characterPreviews.count[db] = 0;
+		s_gpu.splitInstances.count[db] = 0;
 		for (int i = 0; i < 3; i++)
 		{
 			s_gpu.movers[i].count[db] = 0;
@@ -322,6 +327,11 @@ void NativeGpu_AddLevelClippedRange(const void *start, const void *end)
 void NativeGpu_AddCharacterPreviewRange(const void *start, const void *end)
 {
 	NativeGpu_AddLevelRun(&s_gpu.characterPreviews, start, end);
+}
+
+void NativeGpu_AddSplitInstanceRange(const void *start, const void *end)
+{
+	NativeGpu_AddLevelRun(&s_gpu.splitInstances, start, end);
 }
 
 internal int NativeGpu_MoverRunsOfShift(int depthShift)
@@ -1549,6 +1559,7 @@ internal void AddSplit(bool semiTrans, bool textured, bool framebufferFeedback)
 	if (!psxTexturedSemiTrans && curSplit->blendMode == blendMode && curSplit->texFormat == texFormat && curSplit->textureId == textureId &&
 	    curSplit->drawPrimMode == s_gpu.drawPrimMode && curSplit->psxTexturedSemiTrans == psxTexturedSemiTrans &&
 	    curSplit->psxTextureOutputSTP == psxTextureOutputSTP && curSplit->psxDrawMaskSet == s_gpu.psxDrawMaskSet && curSplit->depthMode == depthMode && curSplit->levelBlended == levelBlended && curSplit->levelAdditiveDeferred == levelAdditiveDeferred && curSplit->level == s_gpu.levelPrim && curSplit->levelDepthPrepass == levelDepthPrepass && curSplit->worldInstance == s_gpu.worldInstancePrim &&
+	    curSplit->splitInstance == s_gpu.splitInstancePrim &&
 	    curSplit->drawenv.clip.x == activeDrawEnv.clip.x && curSplit->drawenv.clip.y == activeDrawEnv.clip.y &&
 	    curSplit->drawenv.clip.w == activeDrawEnv.clip.w && curSplit->drawenv.clip.h == activeDrawEnv.clip.h && curSplit->drawenv.dfe == activeDrawEnv.dfe &&
 	    curSplit->debugText == s_gpu.currentSplitDebugText)
@@ -1577,6 +1588,7 @@ internal void AddSplit(bool semiTrans, bool textured, bool framebufferFeedback)
 	split->levelAdditiveDeferred = levelAdditiveDeferred;
 	split->levelDepthPrepass = levelDepthPrepass;
 	split->worldInstance = s_gpu.worldInstancePrim;
+	split->splitInstance = s_gpu.splitInstancePrim;
 	split->drawenv = activeDrawEnv;
 	split->dispenv = activeDispEnv;
 	split->debugText = s_gpu.currentSplitDebugText;
@@ -1701,10 +1713,19 @@ internal void SetPSXMaskState(u32 code)
 	s_gpu.psxDrawMaskSet = (code & 1) != 0;
 }
 
-//
-// Draws all polygons after AggregatePTAG. An early flush is one forced by a
-// full split table in the middle of a batch (see FlushFullSplitTable).
-//
+static void DrawDeferredLevelSplits(int start, int end)
+{
+	for (int i = start; i < end; i++)
+	{
+		const GPUDrawSplit *split = &s_gpu.splits[i];
+		if (split->levelBlended)
+			DrawSplit(split, DRAW_SPLIT_NORMAL);
+		else if (split->levelAdditiveDeferred)
+			DrawSplit(split, DRAW_SPLIT_DEFERRED_BLEND);
+	}
+}
+
+// An early flush draws a full split table in the middle of a batch.
 internal void DrawPendingSplits(bool earlyFlush)
 {
 	NativePerf_BeginScope(NATIVE_PERF_BUCKET_DRAW_ALL_SPLITS);
@@ -1769,26 +1790,22 @@ internal void DrawPendingSplits(bool earlyFlush)
 			DrawSplit(&s_gpu.splits[i], DRAW_SPLIT_DEPTH_ONLY);
 	}
 	NativeRenderer_SetDepthMode(NATIVE_DEPTH_OFF);
+	int firstDeferred = 1;
 	for (int i = 1; i <= s_gpu.splitIndex; i++)
 	{
-		if (!s_gpu.splits[i].levelBlended)
+		// Split and reflected models use the ordering table to composite with
+		// the surface. Moving the ice's additive pass past an upright crate
+		// would paint the ice across the crate's front.
+		const GPUDrawSplit *split = &s_gpu.splits[i];
+		if (split->splitInstance && i < lastLevel)
 		{
-			DrawSplit(&s_gpu.splits[i], DRAW_SPLIT_NORMAL);
+			DrawDeferredLevelSplits(firstDeferred, i);
+			firstDeferred = i + 1;
 		}
+		if (!split->levelBlended)
+			DrawSplit(split, DRAW_SPLIT_NORMAL);
 		if (i == lastLevel)
-		{
-			for (int j = 1; j <= lastLevel; j++)
-			{
-				if (s_gpu.splits[j].levelBlended)
-				{
-					DrawSplit(&s_gpu.splits[j], DRAW_SPLIT_NORMAL);
-				}
-				else if (s_gpu.splits[j].levelAdditiveDeferred)
-				{
-					DrawSplit(&s_gpu.splits[j], DRAW_SPLIT_DEFERRED_BLEND);
-				}
-			}
-		}
+			DrawDeferredLevelSplits(firstDeferred, i + 1);
 	}
 	// Draws outside the split table (VRAM copies, presentation) never test depth.
 	NativeRenderer_SetDepthMode(NATIVE_DEPTH_OFF);
@@ -1916,6 +1933,7 @@ void ParsePrimitivesLinkedList(u32 *p, int singlePrimitive)
 	s_gpu.drawPrimMode = singlePrimitive;
 	s_gpu.levelPrim = false;
 	s_gpu.levelWater = false;
+	s_gpu.splitInstancePrim = false;
 	s_gpu.levelClipped = false;
 	s_gpu.characterPreviewPrim = false;
 	s_gpu.worldInstancePrim = false;
@@ -1952,6 +1970,7 @@ void ParsePrimitivesLinkedList(u32 *p, int singlePrimitive)
 				u8 *endPacket = basePacket + (tagLength + P_LEN) * sizeof(u32);
 				int primLength = 0;
 				s_gpu.levelPrim = NativeGpu_IsLevelPrim(basePacket);
+				s_gpu.splitInstancePrim = !s_gpu.levelPrim && !s_gpu.levelDepthTested && NativeGpu_InLevelRun(&s_gpu.splitInstances, basePacket);
 				s_gpu.characterPreviewPrim = NativeGpu_InLevelRun(&s_gpu.characterPreviews, basePacket);
 				const float worldInstanceDepthScale = (!s_gpu.levelPrim && !s_gpu.characterPreviewPrim) ? NativeGpu_WorldInstanceDepthScale(basePacket) : 0.0f;
 				s_gpu.worldInstancePrim = (worldInstanceDepthScale != 0.0f);

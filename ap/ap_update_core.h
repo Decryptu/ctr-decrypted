@@ -217,7 +217,7 @@ Result ExtractExecutable(const Bytes &archive, Platform platform, const std::str
 // to github.com release paths of this repository or the two GitHub asset hosts.
 // Integrity never rests on this list: the signature and hashes do that. It
 // keeps the client from talking to anything outside the release topology.
-std::string LatestReleaseUrl();
+std::string LatestReleaseUrl(std::uint64_t cacheMinute);
 std::string AssetUrl(const std::string &tag, const std::string &name);
 const int kMaxRedirects = 4;
 // Split an https URL into host and path when it is allowed. `redirect` is

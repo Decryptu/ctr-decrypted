@@ -5845,7 +5845,11 @@ void RenderBucket_Execute(void *param_1, struct PrimMem *param_2)
 		{
 			NativeGpu_AddMoverRange(namedStart, param_2->cursor, RenderBucket_KeptDepthShift(ctx.idpp));
 		}
-		else if (!isCharacterPreview && ((ctx.idpp->instFlags & (SCREENSPACE_INSTANCE | PUSHBUFFER_EXISTS | SPLIT_LINE | REFLECTIVE)) == 0))
+		else if ((ctx.idpp->instFlags & (SPLIT_LINE | REFLECTIVE)) != 0)
+		{
+			NativeGpu_AddSplitInstanceRange(namedStart, param_2->cursor);
+		}
+		else if (!isCharacterPreview && ((ctx.idpp->instFlags & (SCREENSPACE_INSTANCE | PUSHBUFFER_EXISTS)) == 0))
 		{
 			NativeGpu_AddWorldInstanceRange(namedStart, param_2->cursor, RenderBucket_KeptDepthShift(ctx.idpp));
 		}

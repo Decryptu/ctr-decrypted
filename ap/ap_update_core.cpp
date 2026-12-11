@@ -941,12 +941,12 @@ Result ExtractExecutable(const Bytes &archive, Platform platform, const std::str
 
 // ── network topology ──
 
-static const char kRepoPath[] = "/repos/Decryptu/ctr-decrypted/releases/latest";
+static const char kReleaseCheckPath[] = "/repos/Decryptu/ctr-decrypted/releases/latest?ctr_check=";
 static const char kDownloadPrefix[] = "/Decryptu/ctr-decrypted/releases/download/";
 
-std::string LatestReleaseUrl()
+std::string LatestReleaseUrl(std::uint64_t cacheMinute)
 {
-	return std::string("https://api.github.com") + kRepoPath;
+	return std::string("https://api.github.com") + kReleaseCheckPath + std::to_string(cacheMinute);
 }
 
 std::string AssetUrl(const std::string &tag, const std::string &name)
@@ -972,7 +972,12 @@ bool AllowedUrl(const std::string &url, bool redirect, std::string &host, std::s
 	if (host.empty() || host.find_first_of("@:") != std::string::npos || path.find('#') != std::string::npos)
 		return false;
 	if (host == "api.github.com")
-		return !redirect && path == kRepoPath;
+	{
+		const size_t prefixSize = sizeof kReleaseCheckPath - 1;
+		return !redirect && path.compare(0, prefixSize, kReleaseCheckPath) == 0 &&
+		       path.size() > prefixSize && path.size() <= prefixSize + 20 &&
+		       path.find_first_not_of("0123456789", prefixSize) == std::string::npos;
+	}
 	if (host == "github.com")
 		return path.compare(0, sizeof kDownloadPrefix - 1, kDownloadPrefix) == 0 &&
 		       path.find("/../") == std::string::npos && path.find("/./") == std::string::npos;
