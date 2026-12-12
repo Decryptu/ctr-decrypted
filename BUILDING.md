@@ -192,4 +192,4 @@ Internal builds can record a small bug report folder. See [docs/REPLAYS.md](docs
 
 ## Engine changes
 
-For disc layouts and native pointer boundaries, see the [memory model](docs/MEMORY_MODEL.md) and [64-bit checks](docs/64BIT.md#checking). For upstream imports and gameplay testing, see the [development guide](docs/DEVELOPMENT.md).
+For disc layouts and native pointer boundaries, see `include/regionsEXE.h`, the [pinned retail metadata](metadata/retail/ntsc-u-926/matching.json) and the [64-bit checks](docs/64BIT.md#checking). For upstream imports and gameplay testing, see the [development guide](docs/DEVELOPMENT.md).

@@ -25,6 +25,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Commit messages on a pull request carry no contributor tooling attribution.
+  commit-messages:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check commit messages
+        run: python3 tools/ci/check-doc-claims.py --commits "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
   # The list is split into four shards by a hash of each harness name (see the
   # header of tools/ci/run-harnesses.py). Each shard writes a result file; the
   # `host harnesses` job below collects them, repeats the unlisted check over the

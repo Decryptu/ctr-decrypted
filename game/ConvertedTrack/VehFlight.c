@@ -3,7 +3,7 @@
 
 // Flights: what a converted track carries a kart over and CTR's physics cannot,
 // such as a cannon's shot, a jump longer than a kart flies, or a loop, which needs
-// a gravity that follows the road (docs/TRACK-CONVERTER.md#flights).
+// a gravity that follows the road.
 //
 // The level's ptrSpawnType2_PosRot holds one list per flight, written by
 // tools/tracks/lev_patch.py. Record 0 is the gate: pos.x and pos.y are how far

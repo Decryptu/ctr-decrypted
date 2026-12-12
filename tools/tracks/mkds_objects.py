@@ -1,4 +1,4 @@
-"""What each object id of a Mario Kart DS course is, as the game's own tables say (docs/TRACK-CONVERTER.md#objects).
+"""What each object id of a Mario Kart DS course is, as the game's own tables say.
 
 Models come from the object table in the game's code, each id's definition naming its loaders; shapes from
 MapObj/grpconf.tbl in data/MainRace.carc, the game's list of hit shapes. An id's model is never inferred

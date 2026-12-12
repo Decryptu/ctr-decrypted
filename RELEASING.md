@@ -36,7 +36,7 @@ Keep a Windows-only or incomplete release marked as a prerelease. A Windows-only
 
 ## Release notes
 
-Use the [notes template](tools/extract-assets/RELEASE-NOTES-DRAFT.md). Put verification limits next to the affected feature, give known issues and workarounds, and review for private names and local paths. Make each planned or shipped claim consistent with the roadmap and open commitments.
+Put verification limits next to the affected feature, give known issues and workarounds, and review for private names and local paths. Make each planned or shipped claim consistent with the roadmap and open commitments.
 
 ## Key rotation and loss
 

@@ -1,4 +1,4 @@
-"""Models a converted track needs from the player's CTR disc (docs/TRACK-CONVERTER.md#item-boxes).
+"""Models a converted track needs from the player's CTR disc.
 
 The weapon crate and the Wumpa fruit are not in the shared packs: every retail track carries its own
 copies in its LEV, the crate's textures in that track's VRM (the fruit has none). A converted LEV has

@@ -5,6 +5,7 @@ tools/test-calmer-feed-production.py
 tools/test-builtin-manifest.py
 tools/test-fs-link.cpp
 cmd native-filesystem :: python3 tools/ci/check-native-filesystem.py
+cmd doc-claims :: python3 tools/ci/check-doc-claims.py
 tools/test-instance-pool.c
 tools/test-ai-difficulty-menu.py
 tools/test-ai-racers.c

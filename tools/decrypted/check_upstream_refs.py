@@ -27,8 +27,6 @@ ALLOWED_FILES = {
 }
 # (file, text on the line) pairs that name something only dowlle's repository has.
 EXCEPTIONS = [
-    ("tools/extract-assets/RELEASE-NOTES-DRAFT.md", "releases/tag/v0.1.0"),  # his first release, the template's example
-    ("docs/BOX_AUTHORING.md", "/issues/"),  # the issues the box tools were built for
     ("ap/ap_seedcfg.cpp", "ctr-native-ap#71"),  # a log line naming the upstream issue a seed field waits on
     ("ap/ap_track_registry.h", "ctr-track-registry"),  # the Saphi track registry seeds resolve tracks from; only his repository has it
     ("ap/ap_track_consent.h", "ctr-track-registry"),  # the consent list lives in the same registry repository

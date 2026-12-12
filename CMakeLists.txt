@@ -245,9 +245,13 @@ set_property(SOURCE platform/native_build_id.c APPEND PROPERTY COMPILE_DEFINITIO
 # CTR_NATIVE_MEMPACK_RETAIL_PRESSURE=0 selects the 8 MiB arena in
 # platform/native_memory.c. Audited for this spike: the allocator, the sector
 # arithmetic in LOAD_ReadFile_ex and the pointer-map fixup in LOAD_RunPtrMap are
-# all 32-bit-clean with orders of magnitude of headroom. See
-# tools/CUSTOM-TRACK-SPIKE.md for the two known deviations the expanded arena
-# brings with it.
+# all 32-bit-clean with orders of magnitude of headroom. Two known deviations
+# come with it: DrawLevelOvr1P_TryConvertNativeMempackPointerToPsxWord assumes a
+# 2 MiB window, so a >2 MiB LEV falls back to host bytes for the quad otIndex
+# (mid-detail z-sort artifacts, visual only); and
+# NativeCheckpoint_RegisterPointerSlot's 65,536-entry list is reset only in
+# MEMPACK_Init, so a much larger LEV loads slowly and past the cap drops slots
+# that savestates and replays need.
 if(CTR_CUSTOM_TRACKS)
     target_compile_definitions(ctr_native PRIVATE
         CTR_CUSTOM_TRACKS
@@ -507,7 +511,7 @@ if(CTR_NATIVE_MSVC_FRONTEND)
         /wd5287
     )
 else()
-    # Every build rounds floats the same way (docs/64BIT.md#floats): 32-bit x86
+    # Every build rounds floats the same way: 32-bit x86
     # does its float math in SSE registers like x86_64 (the x87 FPU keeps
     # wider intermediates), and no compiler fuses a multiply and an add.
     target_compile_options(ctr_native PRIVATE -ffp-contract=off)

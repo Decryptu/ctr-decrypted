@@ -105,7 +105,7 @@ FRUIT_ROW_GAP = 13000  # along the route, from one row to the next
 FRUIT_CLEAR_OF_START = 800  # no row this close to the finish line, either side
 FRUIT_CLEAR_OF_CRATES = 500
 FRUIT_ROAD = {'col_road', 'col_ice', 'col_boost', 'col_ramp'}
-# Flights (docs/TRACK-CONVERTER.md#flights). MKDS units, but speeds in LEV units a second.
+# Flights. MKDS units, but speeds in LEV units a second.
 KCL_CANNON, KCL_LOOP = 0x0f, 0x13
 LOOP_ROAD = 0.7  # a loop's triangle facing up this much a kart drives on; steeper, it rides a flight
 LOOP_LEVEL = 0.9  # a loop's flight runs on until its road faces up this much

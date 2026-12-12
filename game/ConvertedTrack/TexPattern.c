@@ -1,7 +1,7 @@
 #include <common.h>
 
 // Texture patterns: a converted track's surfaces whose texture changes as they
-// play, such as MKDS's sea, lava and dash panels (docs/TRACK-CONVERTER.md#texture-patterns).
+// play, such as MKDS's sea, lava and dash panels.
 //
 // The level's texPatterns (written by tools/tracks/lev_patch.py, add_patterns)
 // lists them. The VRM holds each pattern's material image and an image of each
