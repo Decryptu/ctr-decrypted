@@ -38,6 +38,25 @@ static inline int CTR_MenuOptionRowY(int count, int row)
 	return (count <= CTR_MENU_PAGE_STANDARD_ROWS ? 60 : 52) +
 	       row * CTR_MenuOptionRowSpacing(count);
 }
+// The first row a scrolling list of `rows` shows in a `window`-row view so that
+// `selected` is in view, starting from the previous `top`.
+static inline int CTR_MenuScrollTop(int top, int selected, int rows, int window)
+{
+	if (selected < top)
+		top = selected;
+	if (selected >= top + window)
+		top = selected - window + 1;
+	if (top > rows - window)
+		top = rows - window;
+	return top < 0 ? 0 : top;
+}
+
+// The Options page list (the section selector) uses the page row layout, so
+// when there are more pages than CTR_MENU_PAGE_VISIBLE_ROWS it scrolls instead
+// of drawing past the panel and over the version line.
+#define CTR_MENU_SELECTOR_LABEL_X 0x38
+#define CTR_MENU_FOOTER_Y 0xB8
+
 // Storage bound per page, above the visible limit so an overfull page still
 // builds (the harness is what rejects it).
 #define CTR_MENU_PAGE_ROW_CAP 24

@@ -19,6 +19,8 @@
 //     row onto a fallback page
 //   * pages do not change where a row is saved: the config.ini sections of the
 //     moved rows are the ones v0.2.0 wrote
+//   * the section selector (pages plus Mods) scrolls inside the panel and
+//     keeps the selected row in view
 //   * Connection's bespoke text editor receives only strings with real buffers
 
 #include <stdio.h>
@@ -214,6 +216,28 @@ int main(void)
 			snprintf(label, sizeof label, "page key %s exists", *k);
 			EXPECT_TRUE(label, CTR_MenuFindEntry(g_configEntries, g_numConfigEntries, *k) >= 0);
 		}
+
+	// The section selector: every page plus Mods. It scrolls once the rows
+	// pass the window, and the window must clear the help footer and the
+	// version line, so a new page can never overflow it.
+	for (int sel = numPages; sel <= numPages + 1; sel++)
+	{
+		const int shown = sel < CTR_MENU_PAGE_VISIBLE_ROWS ? sel : CTR_MENU_PAGE_VISIBLE_ROWS;
+		EXPECT_TRUE("selector window clears the help footer",
+		            CTR_MenuOptionRowY(sel, shown - 1) + 10 <= CTR_MENU_FOOTER_Y);
+		int top = 0, ok = 1;
+		for (int r = 0; r < sel; r++)
+		{
+			top = CTR_MenuScrollTop(top, r, sel, CTR_MENU_PAGE_VISIBLE_ROWS);
+			ok &= r >= top && r < top + shown && top + shown <= sel;
+		}
+		for (int r = sel - 1; r >= 0; r--)
+		{
+			top = CTR_MenuScrollTop(top, r, sel, CTR_MENU_PAGE_VISIBLE_ROWS);
+			ok &= r >= top && r < top + shown;
+		}
+		EXPECT_TRUE("selector keeps the selected row in view", ok);
+	}
 
 	EXPECT_TRUE("twelve pages in the AP build", numPages == 12);
 	if (numPages == 12)

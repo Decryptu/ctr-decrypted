@@ -135,7 +135,8 @@ int NativeDev_CharacterSelect(void);
 int NativeDev_ModsTab(void);
 
 // CTR_DEV_OPTIONS=<page>: the title opens OPTIONS on the page with that name
-// (Video, Extras, Cheats...). Returns the name the first time, then NULL.
+// (Video, Extras, Cheats...), or with a row number selects that row of the
+// page list. Returns the value the first time, then NULL.
 const char *NativeDev_OptionsPage(void);
 
 // CTR_DEV_ENDING=1: boot into Oxide's true ending, which runs into the

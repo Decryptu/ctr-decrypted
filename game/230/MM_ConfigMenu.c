@@ -163,15 +163,11 @@ static int s_currentSection = -1; // -1 = section selector, 0+ = submenu
 static int s_configTop;
 static void Config_KeepInView(int selected, int pageRows)
 {
-	if (selected < s_configTop)
-		s_configTop = selected;
-	if (selected >= s_configTop + CONFIG_PAGE_WINDOW)
-		s_configTop = selected - CONFIG_PAGE_WINDOW + 1;
-	if (s_configTop > pageRows - CONFIG_PAGE_WINDOW)
-		s_configTop = pageRows - CONFIG_PAGE_WINDOW;
-	if (s_configTop < 0)
-		s_configTop = 0;
+	s_configTop = CTR_MenuScrollTop(s_configTop, selected, pageRows, CONFIG_PAGE_WINDOW);
 }
+
+// First row shown on the section selector.
+static int s_selectorTop;
 
 // Row geometry and option-row helpers shared with the Controls page
 // (MM_ControlsConfig.c, ported from CTR Native Expanded by thecodingbob, PR 54
@@ -1909,6 +1905,10 @@ static void MM_MenuProc_Config(struct RectMenu *menu)
 		for (int sec = 0; sec < s_numSections; sec++)
 			if (strcmp(s_sectionName[sec], s_devOpenPage) == 0)
 				s_currentSection = sec;
+		// A number instead of a page name selects that row of the page list.
+		if (s_currentSection < 0 && s_devOpenPage[0] >= '0' && s_devOpenPage[0] <= '9' &&
+		    atoi(s_devOpenPage) < s_numSections)
+			menu->rowSelected = atoi(s_devOpenPage);
 		s_devOpenPage = NULL;
 	}
 
@@ -2339,13 +2339,20 @@ static void MM_MenuProc_Config(struct RectMenu *menu)
 		DecalFont_DrawLineOT(sdata->lngStrings[LNG_OPTIONS],
 			0x100, 0x18, FONT_BIG, JUSTIFY_CENTER | ORANGE, ot);
 
-		int labelX = 0x38;
-		int startY = 0x3C;
-		int spacing = 0x0E;
+		// The selector lays out and scrolls like a page. Before this it drew every
+		// row 14 px apart, so with 13 rows Backups and below overlapped the version
+		// line and Authoring and Mods fell off the panel.
+		s_selectorTop = CTR_MenuScrollTop(s_selectorTop, menu->rowSelected, s_numSections, CONFIG_PAGE_WINDOW);
+		const int labelX = CTR_MENU_SELECTOR_LABEL_X;
+		const int startY = CTR_MenuOptionRowY(s_numSections, 0);
+		const int spacing = CTR_MenuOptionRowSpacing(s_numSections);
 
-		for (int i = 0; i < s_numSections; i++)
+		CTR_MenuDrawScrollBar(0x1EA, startY - 2, CONFIG_PAGE_WINDOW * spacing, s_numSections,
+		                      CONFIG_PAGE_WINDOW, s_selectorTop, ot);
+
+		for (int i = s_selectorTop; i < s_numSections && i < s_selectorTop + CONFIG_PAGE_WINDOW; i++)
 		{
-			int y = startY + i * spacing;
+			int y = startY + (i - s_selectorTop) * spacing;
 			int color = Config_HubSectionLocked(i) ? GRAY : ORANGE;
 #if defined(CTR_AP) && defined(CTR_CUSTOM_TRACKS)
 			if (color != GRAY && i == s_customContentSection && AP_CustomContentRequired())
