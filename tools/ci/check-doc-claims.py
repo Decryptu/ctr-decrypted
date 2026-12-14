@@ -69,6 +69,8 @@ def check_code_doc_refs(errors):
         for n, line in enumerate(read(path).splitlines(), 1):
             for m in ref.finditer(line):
                 target, frag = m.group(1), m.group(2)
+                if target in NOT_OURS:
+                    continue
                 hit = next((p for p in (target, str(Path(path).parent / target)) if (ROOT / p).is_file()), None)
                 if hit is None:
                     errors.append(f"{path}:{n}: names missing doc {target}")
