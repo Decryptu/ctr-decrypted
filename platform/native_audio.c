@@ -67,6 +67,7 @@
 #define XA_SIZE_ENTRY_BYTES                  4
 #define XA_FORM2_SECTOR_SIZE                 2336
 #define XA_FULL_SECTOR_SIZE                  2352
+#define XA_READ_BLOCK_SECTORS                64
 #define XA_FRAMES_PER_SECTOR                 18
 #define XA_FRAME_SIZE                        128
 #define XA_SUBHEADER_SIZE                    8
@@ -2226,19 +2227,29 @@ internal int NativeAudio_XaSourceOpen(const char *path, struct NativeAudioXaSour
 	return 0;
 }
 
-// Preparation always walks forward. Read short runs of adjacent sectors,
-// keeping the same channel filter and on-disc order as the scalar decoder.
-#define NATIVE_XA_BATCH 8
-internal int NativeAudio_XaSourceRead(struct NativeAudioXaSource *src, int sector, int count, u8 *dst)
+// Consecutive raw sectors into dst, each the exact unit the CD drive delivers.
+// Block reads follow CTR Native Expanded by thecodingbob (commit d009365863,
+// GPL-3.0, https://github.com/thecodingbob/ctr-native).
+internal int NativeAudio_XaSourceReadSectors(struct NativeAudioXaSource *src, int sector, int count, u8 *dst)
 {
-	if (sector < 0 || count <= 0 || count > src->totalSectors - sector) return 0;
+	if ((sector < 0) || (count <= 0) || (count > src->totalSectors - sector))
+	{
+		return 0;
+	}
+
 	if (src->kind == NATIVE_AUDIO_XA_SOURCE_HOST_FILE)
 	{
-		if (!sector && fseek(src->file, 0, SEEK_SET) != 0) return 0;
+		if (fseek(src->file, (long)sector * (long)src->sectorSize, SEEK_SET) != 0)
+		{
+			return 0;
+		}
 		return fread(dst, (size_t)src->sectorSize, (size_t)count, src->file) == (size_t)count;
 	}
 	if (src->kind == NATIVE_AUDIO_XA_SOURCE_DISC)
+	{
 		return NativeDiscImage_ReadRawSectors(&src->discFile, (u32)sector, (u32)count, dst);
+	}
+
 	return 0;
 }
 
@@ -2252,7 +2263,7 @@ internal void NativeAudio_XaPreparedStreamClose(struct NativeAudioXaPreparedStre
 // then decode incrementally without touching the filesystem or disc image.
 internal int NativeAudio_PrepareXAStream(struct NativeAudioXaSource *src, int channelFilter, int maxSectors, struct NativeAudioXaPreparedStream *prepared)
 {
-	u8 batch[XA_FULL_SECTOR_SIZE * NATIVE_XA_BATCH];
+	u8 *block;
 	int audioSectors = 0;
 	int sampleRate = XA_SAMPLE_RATE_37800;
 	int numChannels = 1;
@@ -2267,18 +2278,31 @@ internal int NativeAudio_PrepareXAStream(struct NativeAudioXaSource *src, int ch
 
 	int sectorsToScan = maxSectors < src->totalSectors ? maxSectors : src->totalSectors;
 
+	block = (u8 *)malloc((size_t)XA_READ_BLOCK_SECTORS * XA_FULL_SECTOR_SIZE);
+	if (block == NULL)
+	{
+		return 0;
+	}
+
 	for (int sector = 0; sector < sectorsToScan; sector++)
 	{
+		const u8 *sectorBuf;
 		u8 *newSectors;
+		const int blockIndex = sector % XA_READ_BLOCK_SECTORS;
 
-		int offset = sector % NATIVE_XA_BATCH;
-		int remaining = sectorsToScan - sector;
-		const u8 *sectorBuf = batch + offset * src->sectorSize;
-		if (!offset && !NativeAudio_XaSourceRead(src, sector, remaining < NATIVE_XA_BATCH ? remaining : NATIVE_XA_BATCH, batch))
+		if (blockIndex == 0)
 		{
-			NativeAudio_XaPreparedStreamClose(prepared);
-			return 0;
+			const int remaining = sectorsToScan - sector;
+			const int count = remaining < XA_READ_BLOCK_SECTORS ? remaining : XA_READ_BLOCK_SECTORS;
+
+			if (!NativeAudio_XaSourceReadSectors(src, sector, count, block))
+			{
+				free(block);
+				NativeAudio_XaPreparedStreamClose(prepared);
+				return 0;
+			}
 		}
+		sectorBuf = &block[(size_t)blockIndex * (size_t)src->sectorSize];
 		if (!NativeAudio_IsXAAudioSector(sectorBuf, src->sectorBase, channelFilter))
 		{
 			continue;
@@ -2307,6 +2331,7 @@ internal int NativeAudio_PrepareXAStream(struct NativeAudioXaSource *src, int ch
 
 			if ((newCapacity <= sectorCapacity) || ((size_t)newCapacity > SIZE_MAX / (size_t)src->sectorSize))
 			{
+				free(block);
 				NativeAudio_XaPreparedStreamClose(prepared);
 				return 0;
 			}
@@ -2314,6 +2339,7 @@ internal int NativeAudio_PrepareXAStream(struct NativeAudioXaSource *src, int ch
 			newSectors = (u8 *)realloc(prepared->sectors, (size_t)newCapacity * (size_t)src->sectorSize);
 			if (newSectors == NULL)
 			{
+				free(block);
 				NativeAudio_XaPreparedStreamClose(prepared);
 				return 0;
 			}
@@ -2325,6 +2351,8 @@ internal int NativeAudio_PrepareXAStream(struct NativeAudioXaSource *src, int ch
 		memcpy(&prepared->sectors[(size_t)audioSectors * (size_t)src->sectorSize], sectorBuf, (size_t)src->sectorSize);
 		audioSectors++;
 	}
+
+	free(block);
 
 	if (audioSectors <= 0)
 	{
