@@ -2,7 +2,7 @@
 #
 # Columns: name, generations in the full run, generations on a push or pull
 # request (0: the full run only), meta, hook. The full run is every arm at its
-# full count: nightly on dev, and by hand (Run workflow) for a release. A push
+# full count: nightly, and by hand (Run workflow) for a release. A push
 # runs about twenty arms that cover each family at a few hundred seeds, so it
 # fits in one wave of runners.
 #

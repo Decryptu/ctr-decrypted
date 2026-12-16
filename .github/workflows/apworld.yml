@@ -4,7 +4,7 @@ name: CTR world
 # ctr.apworld a release ships (packed from this commit), and the fuzz arms in
 # apworld/fuzz/arms.txt: the generic generation checks plus arms for the content
 # plan, pads, goals and laps. A push or pull request runs the quick set (about
-# twenty arms, one wave of runners); the nightly run on dev and a run by hand
+# twenty arms, one wave of runners); the nightly run and a run by hand
 # (Run workflow, tier full) run every arm at its full count. release-prepare.yml
 # takes ctr.apworld from a full run on the release commit.
 
@@ -29,7 +29,8 @@ on:
       - 'ap/ap_seedcfg.*'
       - 'tools/test-content-plan*'
       - 'tools/fixtures/**'
-  # The full fuzz, every arm at its full count, on dev every night.
+  # The full fuzz, every arm at its full count, every night: on dev, or on main
+  # while there is no dev branch.
   schedule:
     - cron: '0 3 * * *'
   workflow_dispatch:
@@ -58,20 +59,48 @@ env:
   # worlds.tracker.fuzzer_hook from it.
   TRACKER_VERSION: 'v0.2.26'
   TRACKER_SHA256: 'ce5674e899d0303f156d43f2c8ebe026498031bf7cd3382524c1d02ee359d463'
-  # The nightly run tests dev, not the default branch; other runs test their own commit.
-  SOURCE_REF: ${{ github.event_name == 'schedule' && 'dev' || '' }}
   # push: the quick set of arms in apworld/fuzz/arms.txt; full: every arm.
   FUZZ_TIER: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.tier == 'full')) && 'full' || 'push' }}
 
 jobs:
+  # The commit every job checks out. A nightly run takes the head of dev, or its
+  # own commit on main when dev does not exist (it is deleted after some merges).
+  # Resolved once, so a push during the run cannot mix two commits. Other runs
+  # leave it empty: their own commit.
+  source:
+    name: pick the commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      ref: ${{ steps.pick.outputs.ref }}
+    steps:
+      - id: pick
+        shell: bash
+        run: |
+          set -euo pipefail
+          ref=""
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            for n in 1 2 3 4; do
+              # A missing branch is an empty answer, not an error.
+              if heads="$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/dev)"; then break; fi
+              if [ "$n" = 4 ]; then exit 1; fi
+              sleep $((n * 15))
+            done
+            ref="${heads%%[[:space:]]*}"
+            ref="${ref:-$GITHUB_SHA}"
+          fi
+          echo "testing ${ref:-$GITHUB_SHA}"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
   tests:
     name: pytest apworld/ctr
+    needs: source
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.SOURCE_REF }}
+          ref: ${{ needs.source.outputs.ref }}
           persist-credentials: false
       - name: Fetch the published named-track lock (freeze baseline)
         shell: bash
@@ -104,8 +133,8 @@ jobs:
         working-directory: archipelago
         run: |
           set -euo pipefail
-          python -m pip install --disable-pip-version-check -r ci-requirements.txt
-          python ModuleUpdate.py --yes --force --append "WebHostLib/requirements.txt"
+          bash ../tools/ci/retry.sh python -m pip install --disable-pip-version-check -r ci-requirements.txt
+          bash ../tools/ci/retry.sh python ModuleUpdate.py --yes --force --append "WebHostLib/requirements.txt"
           cp -r ../apworld/ctr worlds/ctr
           # The world repository's root tools/, which some of its tests import.
           cp -r ../apworld/tools tools
@@ -126,6 +155,7 @@ jobs:
 
   pack:
     name: pack ctr.apworld
+    needs: source
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -133,7 +163,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.SOURCE_REF }}
+          ref: ${{ needs.source.outputs.ref }}
           persist-credentials: false
       - name: Pack
         id: pack
@@ -152,6 +182,7 @@ jobs:
 
   plan:
     name: pick the fuzz arms
+    needs: source
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -159,7 +190,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.SOURCE_REF }}
+          ref: ${{ needs.source.outputs.ref }}
           sparse-checkout: apworld/fuzz
           persist-credentials: false
       - id: pick
@@ -167,7 +198,7 @@ jobs:
 
   fuzz:
     name: fuzz / ${{ matrix.name }}
-    needs: [pack, plan]
+    needs: [source, pack, plan]
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -176,11 +207,24 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.SOURCE_REF }}
+          ref: ${{ needs.source.outputs.ref }}
           path: world-src
           sparse-checkout: apworld/fuzz
           persist-credentials: false
+      # The action installs one package straight from GitHub, which sometimes
+      # refuses a request when about ninety runners ask at once. Try it twice.
       - name: Set up Archipelago
+        id: setup
+        continue-on-error: true
+        uses: Eijebong/ap-actions/setup-ap@b20e0a29832ad8296953488b8ae41a6e0795c726 # main, 2026-10-25
+        with:
+          version: ${{ env.AP_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Wait before setting up Archipelago again
+        if: steps.setup.outcome == 'failure'
+        run: sleep $((60 + RANDOM % 60))
+      - name: Set up Archipelago (second attempt)
+        if: steps.setup.outcome == 'failure'
         uses: Eijebong/ap-actions/setup-ap@b20e0a29832ad8296953488b8ae41a6e0795c726 # main, 2026-10-25
         with:
           version: ${{ env.AP_VERSION }}
@@ -200,7 +244,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl -SsL --fail -o archipelago/custom_worlds/tracker.apworld \
+          curl -SsL --fail --retry 5 --retry-all-errors -o archipelago/custom_worlds/tracker.apworld \
             "https://github.com/FarisTheAncient/Archipelago/releases/download/Tracker_${TRACKER_VERSION}/tracker.apworld"
           echo "${TRACKER_SHA256}  archipelago/custom_worlds/tracker.apworld" | sha256sum -c -
           # The tracker reads settings.universal_tracker.player_files_path
