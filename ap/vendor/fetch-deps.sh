@@ -130,7 +130,8 @@ apply_local_patch() {
   [ "$got" = "$(lock_get "$dep" upstream_tree_sha256)" ] || {
     echo "!! $dep: refusing to patch an unexpected tree" >&2; return 1;
   }
-  git apply --no-index --directory="$dir" "$patch"
+  # Windows Git with autocrlf on would write the patched files with CRLF.
+  git -c core.autocrlf=false -c core.eol=lf apply --no-index --directory="$dir" "$patch"
 }
 
 # --- verify one dep against the manifest ------------------------------------
