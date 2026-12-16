@@ -87,10 +87,15 @@ fetch_one() { # $1 = dep
   git -C "$work" remote add origin "$url"
   # Fetch the exact commit. GitHub serves reachable shas; fall back to a full
   # fetch + checkout if the server refuses a by-sha want.
-  if ! git -C "$work" -c protocol.version=2 fetch -q --depth 1 origin "$sha" 2>/dev/null; then
+  # Both can fail on a refused request, so try the pair a few times.
+  local n
+  for n in 1 2 3 4; do
+    git -C "$work" -c protocol.version=2 fetch -q --depth 1 origin "$sha" 2>/dev/null && break
     echo "   (by-sha fetch refused, falling back to full fetch)" >&2
-    git -C "$work" fetch -q origin
-  fi
+    git -C "$work" fetch -q origin && break
+    [ "$n" -lt 4 ] || { echo "!! $dep: fetch failed $n times" >&2; exit 1; }
+    sleep $((n * 10))
+  done
   git -C "$work" -c advice.detachedHead=false checkout -q "$sha"
 
   local head; head=$(git -C "$work" rev-parse HEAD)

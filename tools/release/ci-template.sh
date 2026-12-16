@@ -13,7 +13,7 @@ apworld="$(realpath "$1")"
 archipelago="$2"
 output="$3"
 
-python -m pip install --disable-pip-version-check -r "$archipelago/requirements.txt"
+bash "$(dirname "$0")/../ci/retry.sh" python -m pip install --disable-pip-version-check -r "$archipelago/requirements.txt"
 mkdir -p "$archipelago/custom_worlds"
 cp "$apworld" "$archipelago/custom_worlds/ctr.apworld"
 

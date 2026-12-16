@@ -115,8 +115,8 @@ jobs:
           persist-credentials: false
       - name: Install minisign
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q minisign
+          bash tools/ci/retry.sh sudo apt-get update -q
+          bash tools/ci/retry.sh sudo apt-get install -y -q minisign
       - name: Signed release manifest trust tests
         env:
           CTR_REQUIRE_MINISIGN: "1"

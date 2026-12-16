@@ -21,7 +21,7 @@ fi
 mkdir -p "$cache"
 tarball=$cache/openssl-$version.tar.gz
 if [ ! -f "$tarball" ] || [ "$(shasum -a 256 "$tarball" | cut -d' ' -f1)" != "$sha256" ]; then
-  curl -fsSL -o "$tarball.part" "https://github.com/openssl/openssl/releases/download/openssl-$version/openssl-$version.tar.gz"
+  curl -fsSL --retry 5 --retry-all-errors -o "$tarball.part" "https://github.com/openssl/openssl/releases/download/openssl-$version/openssl-$version.tar.gz"
   actual=$(shasum -a 256 "$tarball.part" | cut -d' ' -f1)
   if [ "$actual" != "$sha256" ]; then
     echo "openssl-$version.tar.gz: SHA-256 $actual, expected $sha256" >&2

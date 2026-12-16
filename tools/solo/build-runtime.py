@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import py_compile
 import shutil
@@ -33,6 +34,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -76,8 +78,16 @@ def fetch(url: str, expected: str, cache: Path) -> Path:
     target = cache / f"{expected[:16]}-{url.rsplit('/', 1)[-1].replace('%2B', '+')}"
     if not target.is_file() or sha256(target) != expected:
         tmp = target.with_suffix(target.suffix + ".part")
-        with urllib.request.urlopen(url, timeout=120) as response, open(tmp, "wb") as out:
-            shutil.copyfileobj(response, out)
+        for attempt in range(1, 5):
+            try:
+                with urllib.request.urlopen(url, timeout=120) as response, open(tmp, "wb") as out:
+                    shutil.copyfileobj(response, out)
+                break
+            except (OSError, http.client.HTTPException) as error:
+                if attempt == 4:
+                    raise
+                print(f"{url}: {error}; trying again", file=sys.stderr)
+                time.sleep(10 * attempt)
         actual = sha256(tmp)
         if actual != expected:
             tmp.unlink()
