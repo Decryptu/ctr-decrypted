@@ -2,19 +2,17 @@
 
 Open work and standing scope decisions.
 
-- How to work on the project: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
-
 ## In progress
 - Not imported until they merge upstream: dowlle's open PRs (recorded AI lap uploads, 2P Adventure co-op, Wumpa World in Arcade, copied box spot files).
 - Converted-track frame budget ([TRACK-CONVERTER.md](docs/TRACK-CONVERTER.md#checks)): reduce CPU terrain-rendering time in dense and open scenes. The target is 60 FPS at 1080p with eight karts, far camera and increased draw distance. Mario Raceway, Rainbow Road, Kalimari Desert and Royal Raceway are the priority cases.
 - macOS ([docs/MACOS.md](docs/MACOS.md)): check the in-game update on a Mac on the first update after the first release that carries macOS.
 
 ## Planned
-- Track converters for more games ([docs/TRACK-SOURCES.md](docs/TRACK-SOURCES.md)): Diddy Kong Racing's car courses, then one tile-map converter for Super Mario Kart and Super Circuit.
+- Track converters for more games: Diddy Kong Racing's 20 car courses ([decompilation](https://github.com/DavidSM64/Diddy-Kong-Racing), US build; hovercraft and plane courses need other movement), then one tile-map converter for Super Mario Kart ([Data Crystal notes](https://datacrystal.tcrf.net/wiki/Super_Mario_Kart)) and Super Circuit ([AdvancedEdit6](https://github.com/aplerdal/AdvancedEdit6)), which share Mode 7 tile maps.
 - Custom battle arenas ([CUSTOM_TRACKS.md](docs/CUSTOM_TRACKS.md)): a package marked as an arena, listed and played from Battle (spawn points for four, weapon crates, no laps), which packages cannot be today. Then the converted arenas: Mario Kart 64's four battle courses and Mario Kart DS's six battle stages ([TRACK-CONVERTER.md](docs/TRACK-CONVERTER.md)).
 
 ## Maybe
-- Track converters for Star Wars Episode I: Racer (needs its tracks scaled to kart size), Wacky Races PS1 and the four Diddy Kong Racing DS courses (both formats undocumented) ([docs/TRACK-SOURCES.md](docs/TRACK-SOURCES.md)).
+- Track converters for Star Wars Episode I: Racer (needs its tracks scaled to kart size), Wacky Races PS1 and the four Diddy Kong Racing DS courses (both formats undocumented: DKR DS is one id-addressed bank in `game/assets.bin`, Wacky Races one unnamed chunk table per track). Episode I has community tools for the PC files ([OpenSWE1R](https://github.com/OpenSWE1R), [swe1r-assets](https://github.com/akopetsch/swe1r-assets)).
 - CTR Native Expanded's two-player co-op Adventure. The Archipelago client would need to know about a second player.
 - More multiplayer from CTR Native Expanded: 3P/4P Arcade, eight racers in split screen, full-detail split screen, Oxide Station in multiplayer, race tracks in Battle, ending a race when one racer is left.
 - Mirror mode, reverse tracks, Super/Ultra Hard, extra arcade modes, boss fights on any track (High Octane; CTR Native Expanded also has Super/Ultra Hard in Adventure, with matching relic and crystal times). Less useful for Archipelago play.

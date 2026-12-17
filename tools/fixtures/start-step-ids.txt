@@ -1,0 +1,25 @@
+# Start Here step ids (site/start.html data-id). Browsers keep checklist progress by these ids,
+# so a step may be reworded but its id stays. Add new ids here; remove one only on purpose.
+download
+disc-bin
+disc-chd
+disc-dump
+first-launch
+join-yaml
+join-wait
+join-details
+host-ap
+host-apworld
+host-yamls
+host-generate
+host-web
+host-own
+host-share
+join-connect
+join-play
+solo-open
+solo-seed
+solo-play
+race-play
+race-mods
+race-tune

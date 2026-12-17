@@ -2,7 +2,7 @@
 
   python tools/tracks/mk64_convert.py <rom.z64> mario_raceway --title "Mario Raceway" --disc <ctr-u.bin>
 
-mk64.py reads the ROM; this file turns a course into what trackconv.build takes (docs/TRACK-SOURCES.md):
+mk64.py reads the ROM; this file turns a course into what trackconv.build takes:
 what the game draws, its collision with each surface as the KCL type that means the same, the CPU path as
 the route, and the item boxes. Per-course facts (which display lists are drawn and how, which collide, the
 height under which Lakitu comes) are the game's own, from src/racing/render_courses.c in the decompilation.

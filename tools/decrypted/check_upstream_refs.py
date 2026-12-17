@@ -17,7 +17,7 @@ import sys
 
 # Docs about upstream itself, and this script.
 ALLOWED_FILES = {
-    "docs/DEVELOPMENT.md",
+    "BUILDING.md",  # names the upstream tools
     "ROADMAP.md",
     "RELEASING.md",  # dowlle's release process, kept as he wrote it
     "tools/authoring-branch/AUTHORING-CLIENT.md",  # dowlle's authoring branch, which we don't build

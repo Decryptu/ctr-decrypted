@@ -192,4 +192,11 @@ Internal builds can record a small bug report folder. See [docs/REPLAYS.md](docs
 
 ## Engine changes
 
-For disc layouts and native pointer boundaries, see `include/regionsEXE.h`, the [pinned retail metadata](metadata/retail/ntsc-u-926/matching.json) and the [64-bit checks](docs/64BIT.md#checking). For upstream imports and gameplay testing, see the [development guide](docs/DEVELOPMENT.md).
+For disc layouts and native pointer boundaries, see `include/regionsEXE.h`, the [pinned retail metadata](metadata/retail/ntsc-u-926/matching.json) and the [64-bit checks](docs/64BIT.md#checking).
+
+## Development
+
+- `python tools/ci/run-harnesses.py --only <substring>` runs matching host checks (on Windows, system Python with MinGW on `PATH`). `python tools/ci/check-doc-claims.py` checks that the docs still match the tree.
+- `pwsh tools/decrypted/apworld-test.ps1` runs the world tests. Reproduce a fuzz failure with its uploaded YAML and the log's `PYTHONHASHSEED` at the same Archipelago revision.
+- `python tools/decrypted/upstream_status.py` shows what is missing from upstream; `tools/decrypted/sync-upstream.ps1` imports it (see its header).
+- Before moving `dev` to `main`, play a race, enter the Adventure hub and connect to a local room in a test build.

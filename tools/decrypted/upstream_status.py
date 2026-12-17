@@ -30,7 +30,7 @@ from collections import Counter
 HERE = os.path.dirname(os.path.abspath(__file__))
 HO_FILE = os.path.join(HERE, "highoctane.txt")
 
-# (remote, branch, path filter or None). DEVELOPMENT.md, Syncing upstream, says why these.
+# (remote, branch, path filter or None): the upstreams this project imports.
 FOLLOWED = [
     ("ctr-native", "master", None),
     ("dowlle", "main", None),

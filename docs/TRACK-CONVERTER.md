@@ -1,6 +1,6 @@
 # Track converters
 
-The tools convert courses from your own Mario Kart DS or Mario Kart 64 ROM and your own NTSC-U CTR disc into a [custom track package](CUSTOM_TRACKS.md#3-the-package-format). Game-specific readers pass a course to `trackconv.build`. See [candidate formats](TRACK-SOURCES.md) for future readers.
+The tools convert courses from your own Mario Kart DS or Mario Kart 64 ROM and your own NTSC-U CTR disc into a [custom track package](CUSTOM_TRACKS.md#3-the-package-format). Game-specific readers pass a course to `trackconv.build`. Candidate future sources are in the [roadmap](../ROADMAP.md).
 
 ## Use
 1. Build CrashTeamEditor's headless converter once, from an MSYS2 shell:

@@ -9,7 +9,13 @@ site/build.py already checks Markdown-to-Markdown links; this covers the rest:
   2. A repository path in backticks in a tracked Markdown file exists.
   3. Every CTR_DEV_* switch a doc names is read somewhere in the program.
   4. Every CHEAT_* bit a doc names is defined in include/namespace_Main.h.
-  5. With --commits RANGE: no commit message carries contributor tooling
+  5. The Screen Filter and Colour Filter tables in docs/SCREEN-FILTERS.md list
+     the menu names and config values game/230/MM_ConfigMenu.c uses.
+  6. Every docs/*.md is a site page (site/build.py PAGES) or linked from
+     somewhere, so no doc sits unread.
+  7. Every Start Here step id pinned in tools/fixtures/start-step-ids.txt is
+     still in site/start.html (saved checklist progress is keyed by it).
+  8. With --commits RANGE: no commit message carries contributor tooling
      attribution (Co-Authored-By an assistant, "Generated with ...").
 
 Run from anywhere: python3 tools/ci/check-doc-claims.py [--commits BASE..HEAD]
@@ -110,6 +116,45 @@ def check_symbols(errors):
                 errors.append(f"{path}: {name} is not defined in include/namespace_Main.h")
 
 
+def check_filter_tables(errors):
+    doc, menu = "docs/SCREEN-FILTERS.md", read("game/230/MM_ConfigMenu.c")
+    for key, array in (("screen_filter", "s_screenFilterNames"), ("colour_filter", "s_colourFilterNames")):
+        m = re.search(array + r"\[\]\s*=\s*\{(.*?)\}", menu, re.S)
+        names = re.findall(r'"([^"]*)"', m.group(1)) if m else []
+        rows, table = [], False
+        for line in read(doc).splitlines():
+            if line.startswith("|") and f"`{key}=`" in line:
+                table = True
+            elif table and line.startswith("|"):
+                cells = [c.strip() for c in line.strip("|").split("|")]
+                if cells[1].isdigit():
+                    rows.append((cells[0], int(cells[1])))
+            elif table:
+                break
+        want = list(zip(names, range(len(names))))
+        if not names or rows != want:
+            errors.append(f"{doc}: {key} table {rows} does not match {array} {want}")
+
+
+def check_orphan_docs(errors):
+    pages = set(re.findall(r'"(docs/[^"]+\.md)"\s*:', read("site/build.py")))
+    others = [p for p in tracked() if Path(p).suffix in TEXT | {".md"} or Path(p).name == "CMakeLists.txt"]
+    texts = {p: read(p) for p in others}
+    for doc in tracked("docs/*.md"):
+        if doc in pages:
+            continue
+        name = Path(doc).name
+        if not any(name in t for p, t in texts.items() if p != doc):
+            errors.append(f"{doc}: not a site page and nothing links to it; delete it or link it")
+
+
+def check_start_ids(errors):
+    have = set(re.findall(r'data-id="([^"]+)"', read("site/start.html")))
+    for line in read("tools/fixtures/start-step-ids.txt").splitlines():
+        if line.strip() and not line.startswith("#") and line.strip() not in have:
+            errors.append(f"site/start.html: Start Here step id {line.strip()!r} is gone; saved progress for it is lost")
+
+
 ATTRIBUTION = re.compile(r"(?im)^(co-authored-by:.*\b(claude|copilot|cursor|chatgpt|openai|anthropic|gemini|codex)\b"
                          r"|.*generated (with|by) .*\b(claude|copilot|cursor|chatgpt|codex|ai)\b)")
 
@@ -130,6 +175,9 @@ def main():
     check_code_doc_refs(errors)
     check_md_paths(errors)
     check_symbols(errors)
+    check_filter_tables(errors)
+    check_orphan_docs(errors)
+    check_start_ids(errors)
     if args.commits:
         check_commits(errors, args.commits)
     if errors:

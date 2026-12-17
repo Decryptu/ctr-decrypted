@@ -1,7 +1,7 @@
 """The game-neutral half of the track converters: a course in, a custom track package out.
 
 A reader for one game (mkds_convert.py, mk64_convert.py) builds a course and hands it to `build`.
-docs/TRACK-CONVERTER.md describes the steps; docs/TRACK-SOURCES.md what a course holds. A course
+docs/TRACK-CONVERTER.md describes the steps. A course
 speaks this converter's terms, whatever game it comes from: positions in MKDS world units, materials
 as nitro3d describes them, collision as (corner, corner, corner, normal, KCL attribute) with the
 KCL type naming the surface (COLLISION).
