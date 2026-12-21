@@ -287,7 +287,14 @@ void PlayLevel_UpdateLapStats(void)
 			// if player did not JUST cross finish backwards
 			else
 			{
+#ifdef CTR_NATIVE
+				// Levels without a restart table make retail read this from low memory.
+				u32 trackLen = (PSX_GET(gGT->level1->ptr_restart_points) != NULL)
+				                   ? PSX_GET(gGT->level1->ptr_restart_points)[0].distToFinish
+				                   : CTR_LOW_MEMORY_DIST_TO_FINISH;
+#else
 				u32 trackLen = PSX_GET(gGT->level1->ptr_restart_points)[0].distToFinish;
+#endif
 
 				if (
 				    // if player did not EVER cross finish backwards

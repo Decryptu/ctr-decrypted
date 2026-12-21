@@ -16,6 +16,11 @@
 
 // NOTE(aalhendi): Native and unbound PSX units use the canonical runtime
 // aggregates. Matching supplies direct resident bindings before this header.
+#ifdef CTR_NATIVE
+// distToFinish as retail reads it through a null restart table: the halfword at 0x80000006.
+#define CTR_LOW_MEMORY_DIST_TO_FINISH 0x275a
+#endif
+
 #ifndef GAME_TRACKER
 #define GAME_TRACKER                 (sdata->gGT)
 #define GAME_LOADING_STAGE           (sdata->Loading.stage)
