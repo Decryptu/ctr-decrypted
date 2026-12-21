@@ -181,24 +181,24 @@ class SoloRuntimeReleaseTests(unittest.TestCase):
         VERIFIER.verify_solo_runtime(release, "v0.3.0")
 
     def test_preview_requires_helper_even_with_matching_tree_hash(self) -> None:
-        windows = self.runtime("windows", preview=True)
-        linux = self.runtime("linux", preview=False)
+        windows = self.runtime("windows-x86", preview=True)
+        linux = self.runtime("linux-x86_64", preview=False)
         with self.assertRaisesRegex(ASSEMBLER.AssemblyError, "pad_preview.py"):
-            ASSEMBLER.solo_runtime_entries(linux, "linux", self.apworld)
-        release = self.write_release("v0.3.0", windows, linux)
-        with self.assertRaisesRegex(VERIFIER.PolicyError, "linux.*pad_preview.py"):
+            ASSEMBLER.solo_runtime_entries(linux, "linux-x86_64", self.apworld)
+        release = self.write_release("v0.3.0", windows_x86=windows, linux_x86_64=linux)
+        with self.assertRaisesRegex(VERIFIER.PolicyError, "linux-x86_64.*pad_preview.py"):
             VERIFIER.verify_solo_runtime(release, "v0.3.0")
 
     def test_preview_helper_matches_paired_source_on_both_platforms(self) -> None:
         checkout = self.source_checkout()
-        solo = checkout / "worlds/ctr/tools/solo"
+        solo = checkout / "apworld/ctr/tools/solo"
         (solo / "ctr_solo.py").write_bytes(b"preview-pads")
         with self.assertRaisesRegex(FileNotFoundError, "pad_preview.py"):
             BUILDER.solo_source_files(checkout)
         (solo / "pad_preview.py").write_bytes(b"preview helper")
         _, sources = BUILDER.solo_source_files(checkout)
         hashes = {name: sha(path.read_bytes()) for name, path in sources.items()}
-        release = self.write_release("v0.3.0", self.runtime("windows", preview=True), self.runtime("linux", preview=True))
+        release = self.write_release("v0.3.0", {t: self.runtime(t, preview=True) for t in TARGETS})
         VERIFIER.verify_solo_runtime(release, "v0.3.0", hashes)
         hashes["pad_preview.py"] = sha(b"different helper")
         with self.assertRaisesRegex(VERIFIER.PolicyError, "pad_preview.py differs"):

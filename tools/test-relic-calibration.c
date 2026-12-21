@@ -37,6 +37,7 @@ static int boost = 1, warnings;
 #define AP_LogLine(msg) (++warnings)
 #define ctr_cfg_active() 1
 #define OtherFX_Play_LowLevel(x,y,z) ((void)0)
+#define FPS_DOUBLE(x) (x)
 const ctr_content_package *ap_content_plan_package(int index) { (void)index; return &pkg; }
 #include "../ap/ap_relic_calibration.h"
 #define CTR_AP_RELIC_CALIBRATION

@@ -1286,8 +1286,13 @@ static CustomPackageIndex::Stamp preflight_stamp(Directory &dir, const std::stri
     auto file = dir.open_input(path);
     struct stat s;
     if (fstat(file.value, &s) || !S_ISREG(s.st_mode)) throw std::runtime_error("Package changed");
+#ifdef __APPLE__
+    return {(uint64_t)s.st_dev, (uint64_t)s.st_ino, (uint64_t)s.st_size, (uint64_t)s.st_mtimespec.tv_sec,
+            (uint64_t)s.st_mtimespec.tv_nsec, (uint64_t)s.st_ctimespec.tv_sec, (uint64_t)s.st_ctimespec.tv_nsec};
+#else
     return {(uint64_t)s.st_dev, (uint64_t)s.st_ino, (uint64_t)s.st_size, (uint64_t)s.st_mtim.tv_sec,
             (uint64_t)s.st_mtim.tv_nsec, (uint64_t)s.st_ctim.tv_sec, (uint64_t)s.st_ctim.tv_nsec};
+#endif
 #endif
 }
 

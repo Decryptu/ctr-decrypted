@@ -202,9 +202,10 @@ int main(void) {
     /* Two objects in one probe chain. Rebuild without the first, then
        invalidate the seed before the next tick. */
     {
-        struct Instance pool[1025] = {{0}};
-        defs[1].ptrInstance = &pool[0];
-        defs[2].ptrInstance = &pool[1024];
+        struct Instance *pool = PsxSpace_Alloc(1025 * sizeof *pool);
+        memset(pool, 0, 1025 * sizeof *pool);
+        PSX_SET(defs[1].ptrInstance, &pool[0]);
+        PSX_SET(defs[2].ptrInstance, &pool[1024]);
         gt.gameMode1 = ADVENTURE_MODE;
         context.seedEpoch = ++epoch;
         AP_SanityLevelInstances(defs, 4);

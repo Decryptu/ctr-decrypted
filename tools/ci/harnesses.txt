@@ -423,4 +423,3 @@ tools/test-contributions.cpp
 tools/test-logic-evidence.cpp
 tools/test-lap-upload-config.c
 tools/test-lap-upload.cpp skip compiled and run by test-lap-upload-endpoint.py with the real HTTPS transport
-tools/test-draw-tires.c

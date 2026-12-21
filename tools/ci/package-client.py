@@ -104,7 +104,7 @@ CONTRIBUTION_MARKERS = (
 
 def require_contribution_variant(binary, variant):
     for marker in CONTRIBUTION_MARKERS:
-        if (marker in binary) != (variant == 'ap'):
+        if marker in binary:
             raise ValueError(f'Unexpected contribution build for {variant}: {marker!r}')
 
 

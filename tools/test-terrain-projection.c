@@ -8,11 +8,20 @@
 #include "../platform/native_gte_core.c"
 
 int AP_TrapMirrorCullFlip(void) { return 0; }
+int gNativePgxpMode = 0;
 int NativePgxp_IsActive(void) { return 0; }
 int NativePgxp_IsFull(void) { return 0; }
-int NativePgxp_GteGetInput(int slot, s16 vx, s16 vy, s16 vz, double *out) { (void)slot; (void)vx; (void)vy; (void)vz; (void)out; return 0; }
 void NativePgxp_GteProject(float x, float y, float w, u32 value) { (void)x; (void)y; (void)w; (void)value; }
 void NativePgxp_GteProjectTexture(u32 value, float w) { (void)value; (void)w; }
+void NativePgxp_GteWriteSXY(int reg, u32 value) { (void)reg; (void)value; }
+void NativePgxp_GteReadSXY(int reg, u32 value) { (void)reg; (void)value; }
+int NativePgxp_GteNclip(u32 sxy0, u32 sxy1, u32 sxy2, s64 *out) { (void)sxy0; (void)sxy1; (void)sxy2; (void)out; return 0; }
+void NativePgxp_GteInvalidateInput(int reg) { (void)reg; }
+int NativePgxp_GteGetInput(int slot, s16 vx, s16 vy, s16 vz, double *out) { (void)slot; (void)vx; (void)vy; (void)vz; (void)out; return 0; }
+void NativePgxp_GteSetMvmvaResult(const double *precise, s16 ir1, s16 ir2, s16 ir3) { (void)precise; (void)ir1; (void)ir2; (void)ir3; }
+int NativePgxp_GteGetTranslation(const s32 t[3], double out[3]) { (void)t; (void)out; return 0; }
+void NativePgxp_Transform(const double *r, const double *t, const double *in, double *out) { (void)r; (void)t; (void)in; (void)out; }
+int NativePgxp_GteGetView(double *r, double *t, double *h) { (void)r; (void)t; (void)h; return 0; }
 
 static unsigned seed = 0x85811540u;
 static unsigned sample(void)

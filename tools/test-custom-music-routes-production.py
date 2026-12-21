@@ -598,15 +598,15 @@ int main()
 			    sha(lev).c_str(), lev.size(), sha(vrm).c_str(), vrm.size(),
 			    levPath, sizeof levPath, vrmPath, sizeof vrmPath, pickedUuid, &measured);
 		};
-		expect(index && indexed(UUID.c_str(), "1.0.0") && UUID == pickedUuid && measured.loadable &&
+		expect(index && indexed(kUuid.c_str(), "1.0.0") && kUuid == pickedUuid && measured.loadable &&
 		       measured.levSha256 == sha(lev) && measured.vrmSha256 == sha(vrm) &&
 		       levPath == levFile && vrmPath == directory + "/original/track.vrm",
 		       "preflight index resolves the same verified pair");
-		expect(indexed("b1629aa9-efab-4665-8c63-d58a4dbe6073", "1.0.0") && UUID == pickedUuid &&
-		       !indexed(UUID.c_str(), "1.0.1"), "indexed fallback preserves the revision requirement");
+		expect(indexed("b1629aa9-efab-4665-8c63-d58a4dbe6073", "1.0.0") && kUuid == pickedUuid &&
+		       !indexed(kUuid.c_str(), "1.0.1"), "indexed fallback preserves the revision requirement");
 		if (std::rename(levFile.c_str(), (levFile + ".moved").c_str()) == 0)
 		{
-			expect(!indexed(UUID.c_str(), "1.0.0") && !measured.loadable, "a stale index cannot admit a missing file");
+			expect(!indexed(kUuid.c_str(), "1.0.0") && !measured.loadable, "a stale index cannot admit a missing file");
 			auto missingLev = find_music_for(assets);
 			expect(!missingLev.ok && !missingLev.refusal.empty(),
 			       "the production lookup rejects a music package whose LEV went missing");
@@ -620,7 +620,7 @@ int main()
 		{
 			index = CustomPackage_IndexStore(assets.c_str());
 			expect(index && !CustomPackage_StartQueued(index), "empty batch cannot run");
-			expect(CustomPackage_QueuePair(index, "1.0.0", UUID.c_str(), sha(lev).c_str(), lev.size(),
+			expect(CustomPackage_QueuePair(index, "1.0.0", kUuid.c_str(), sha(lev).c_str(), lev.size(),
 			       sha(vrm).c_str(), vrm.size()), "one exact package queued");
 			CustomPackage_TestThreadFailure(scenario == 1);
 			const int started = CustomPackage_StartQueued(index);
@@ -641,11 +641,11 @@ int main()
 				if (scenario == 4) expect(mkdir(revision.c_str(), 0700) == 0, "change revision set");
 				const int result = CustomPackage_PollQueued(index, scenario == 5 ? "/different" : assets.c_str());
 				expect(result == (scenario ? -1 : 1), "discard cancelled, replaced, new-store and changed-root results");
-				if (scenario == 3) expect(!std::rename((levFile + ".old").c_str(), levFile.c_str()), "restore LEV");
+				if (scenario == 3) { std::remove(levFile.c_str()); expect(!std::rename((levFile + ".old").c_str(), levFile.c_str()), "restore LEV"); }
 				if (scenario == 4) expect(!rmdir(revision.c_str()), "restore store");
 			}
 			if (scenario <= 1)
-				expect(indexed(UUID.c_str(), "1.0.0") && measured.loadable && measured.levSha256 == sha(lev),
+				expect(indexed(kUuid.c_str(), "1.0.0") && measured.loadable && measured.levSha256 == sha(lev),
 				       "worker and startup fallback resolve exact bytes");
 			CustomPackage_FreeIndex(index);
 		}

@@ -234,15 +234,15 @@ class AssemblerFixtureTests(unittest.TestCase):
             ASSEMBLER.unpack_artifact(archive, "windows-x86", self.root / "out-root")
 
     def test_build_archives_reject_player_settings(self) -> None:
-        for platform in ("windows", "linux"):
+        for target_name in ("windows-x86", "linux-x86_64"):
             for name in ("config.ini", "controls.ini", "ap-config.txt"):
-                with self.subTest(platform=platform, name=name):
-                    artifact, _ = self.write_build_archive(platform, extra={name: b"player"})
-                    target = self.root / f"{platform}-{name}"
+                with self.subTest(target=target_name, name=name):
+                    artifact, _ = self.write_build_archive(target_name, extra={name: b"player"})
+                    target = self.root / f"{target_name}-{name}"
                     artifact.rename(target)
-                    archive = next(target.glob(f"ctr-ap-{platform}-x86-*.zip"))
+                    archive = next(target.glob(f"ctr-decrypted-{target_name}-*.zip"))
                     with self.assertRaises(ASSEMBLER.AssemblyError):
-                        ASSEMBLER.unpack_artifact(archive, platform, target / "unpacked")
+                        ASSEMBLER.unpack_artifact(archive, target_name, target / "unpacked")
 
     def test_bundles_carry_assets_with_relative_paths_and_modes(self) -> None:
         artifact, _ = self.write_build_archive("linux-x86_64", assets=True)
