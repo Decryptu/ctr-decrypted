@@ -1763,11 +1763,6 @@ static void DrawSplit(const GPUDrawSplit *split, enum DrawSplitPass pass, int nu
 	}
 }
 
-internal void SetPSXMaskState(u32 code)
-{
-	s_gpu.psxDrawMaskSet = (code & 1) != 0;
-}
-
 static void DrawDeferredLevelSplits(int start, int end)
 {
 	for (int i = start; i < end; i++)
@@ -1778,6 +1773,69 @@ static void DrawDeferredLevelSplits(int start, int end)
 		else if (split->levelAdditiveDeferred)
 			DrawSplit(split, DRAW_SPLIT_DEFERRED_BLEND, split->numVerts, false);
 	}
+}
+
+internal void NativeGpu_DrawSplitTable(void)
+{
+	// A depth-tested level's translucent splits wait for its last level split
+	// (AddSplit): the solid surfaces behind them are then in the depth buffer.
+	int lastLevel = 0;
+	for (int i = 1; i <= s_gpu.splitIndex; i++)
+	{
+		if (s_gpu.splits[i].level)
+		{
+			lastLevel = i;
+		}
+		// Compare retail colour against the nearest opaque depth, rather than
+		// replacing it as the OT is painted. Near ties retain the authored
+		// order of overlapping wall trim and pads, even across quads.
+		if (s_gpu.splits[i].levelDepthPrepass)
+			DrawSplit(&s_gpu.splits[i], DRAW_SPLIT_DEPTH_ONLY, s_gpu.splits[i].numVerts, false);
+	}
+	NativeRenderer_SetDepthMode(NATIVE_DEPTH_OFF);
+	int firstDeferred = 1;
+	for (int i = 1; i <= s_gpu.splitIndex; i++)
+	{
+		// Split and reflected models use the ordering table to composite with
+		// the surface. Moving the ice's additive pass past an upright crate
+		// would paint the ice across the crate's front.
+		const GPUDrawSplit *split = &s_gpu.splits[i];
+		if (split->splitInstance && i < lastLevel)
+		{
+			DrawDeferredLevelSplits(firstDeferred, i);
+			firstDeferred = i + 1;
+		}
+		if (!split->levelBlended)
+		{
+			int count = split->numVerts;
+			const bool onlyOpaquePass = NativeGpu_OnlyOpaquePass(split);
+			if (onlyOpaquePass && i != lastLevel)
+			{
+				// Submit consecutive opaque-only splits in one draw call, stopping
+				// before any split-instance or end-of-level deferred flush boundary.
+				while (i < s_gpu.splitIndex && (lastLevel == 0 || i < lastLevel))
+				{
+					const GPUDrawSplit *next = &s_gpu.splits[i + 1];
+					if (next->startVertex != split->startVertex + count ||
+					    next->splitInstance || next->levelBlended ||
+					    !NativeGpu_SameOpaqueState(split, next) || !NativeGpu_OnlyOpaquePass(next))
+						break;
+					count += next->numVerts;
+					++i;
+				}
+			}
+			DrawSplit(split, DRAW_SPLIT_NORMAL, count, onlyOpaquePass);
+		}
+		if (i == lastLevel)
+			DrawDeferredLevelSplits(firstDeferred, i + 1);
+	}
+	// Draws outside the split table (VRAM copies, presentation) never test depth.
+	NativeRenderer_SetDepthMode(NATIVE_DEPTH_OFF);
+}
+
+internal void SetPSXMaskState(u32 code)
+{
+	s_gpu.psxDrawMaskSet = (code & 1) != 0;
 }
 
 // An early flush draws a full split table in the middle of a batch.
@@ -1829,60 +1887,7 @@ internal void DrawPendingSplits(bool earlyFlush)
 	// next code ideally should be called before EndScene
 	NativeRenderer_UpdateVertexBuffer(s_gpu.vertexBuffer, s_gpu.vertexIndex);
 
-	// A depth-tested level's translucent splits wait for its last level split
-	// (AddSplit): the solid surfaces behind them are then in the depth buffer.
-	int lastLevel = 0;
-	for (int i = 1; i <= s_gpu.splitIndex; i++)
-	{
-		if (s_gpu.splits[i].level)
-		{
-			lastLevel = i;
-		}
-		// Compare retail colour against the nearest opaque depth, rather than
-		// replacing it as the OT is painted. Near ties retain the authored
-		// order of overlapping wall trim and pads, even across quads.
-		if (s_gpu.splits[i].levelDepthPrepass)
-			DrawSplit(&s_gpu.splits[i], DRAW_SPLIT_DEPTH_ONLY, s_gpu.splits[i].numVerts, false);
-	}
-	NativeRenderer_SetDepthMode(NATIVE_DEPTH_OFF);
-	int firstDeferred = 1;
-	for (int i = 1; i <= s_gpu.splitIndex; i++)
-	{
-		// Split and reflected models use the ordering table to composite with
-		// the surface. Moving the ice's additive pass past an upright crate
-		// would paint the ice across the crate's front.
-		const GPUDrawSplit *split = &s_gpu.splits[i];
-		if (split->splitInstance && i < lastLevel)
-		{
-			DrawDeferredLevelSplits(firstDeferred, i);
-			firstDeferred = i + 1;
-		}
-		if (!split->levelBlended)
-		{
-			int count = split->numVerts;
-			const bool onlyOpaquePass = NativeGpu_OnlyOpaquePass(split);
-			if (onlyOpaquePass && i != lastLevel)
-			{
-				// Submit consecutive opaque-only splits in one draw call, stopping
-				// before any split-instance or end-of-level deferred flush boundary.
-				while (i < s_gpu.splitIndex && i < lastLevel)
-				{
-					const GPUDrawSplit *next = &s_gpu.splits[i + 1];
-					if (next->startVertex != split->startVertex + count ||
-					    next->splitInstance || next->levelBlended ||
-					    !NativeGpu_SameOpaqueState(split, next) || !NativeGpu_OnlyOpaquePass(next))
-						break;
-					count += next->numVerts;
-					++i;
-				}
-			}
-			DrawSplit(split, DRAW_SPLIT_NORMAL, count, onlyOpaquePass);
-		}
-		if (i == lastLevel)
-			DrawDeferredLevelSplits(firstDeferred, i + 1);
-	}
-	// Draws outside the split table (VRAM copies, presentation) never test depth.
-	NativeRenderer_SetDepthMode(NATIVE_DEPTH_OFF);
+	NativeGpu_DrawSplitTable();
 
 	ClearSplits();
 	NativePerf_EndScope(NATIVE_PERF_BUCKET_DRAW_ALL_SPLITS);

@@ -15,10 +15,6 @@
 
 #define IMPORT_WHERE CTR_XDELTA_INSTALL_PACKAGES
 #define IMPORT_HINT "Pick or drop an xdelta patch. Its race tracks are installed."
-#else
-#define IMPORT_WHERE CTR_XDELTA_INSTALL_PACKAGES
-#define IMPORT_HINT "Pick or drop a patch."
-#endif
 
 #if defined(CTR_AP) && !defined(CTR_AP_AUTHORING)
 /* The importer's Play Solo descriptors (ruling of 2026-11-02): each installed
@@ -622,6 +618,7 @@ static void MM_CustomImport_Proc(uint32_t *ot, struct GamepadBuffer *pad)
 #else
             snprintf(line, sizeof line, "%s %s", r->offered ? (s_importSelected[row] ? "[x]" : "[ ]") : " - ", r->title);
             MM_CustomText_Draw(line, 32, box.y + 2, MODS_LIST_TEXT_W, 1, row == s_importRow ? ORANGE : r->offered ? WHITE : GRAY, ot);
+#endif
             if (row == s_importRow) CTR_Box_DrawClearBox(&box, &sdata->menuRowHighlight_Normal, TRANS_50_DECAL, ot, &GAME_TRACKER->backBuffer->primMem);
         }
         if (!count) MM_CustomText_Draw("The patch changes no track files.", 32, 84, MODS_LIST_TEXT_W, 2, WHITE, ot);

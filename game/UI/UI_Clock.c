@@ -192,7 +192,7 @@ void UI_DrawRaceClock(s16 labelPosX, s16 labelPosY, u32 flags, struct Driver *dr
 #endif
 #if defined(CTR_AP) && defined(CTR_CUSTOM_TRACKS)
 	// Penalties alone can push a three-lap relic race past ten minutes.
-	if (msElapsed >= 10 * MINUTE && AP_RelicRuntimeActive())
+	if (timeElapsed >= 10 * MINUTE && AP_RelicRuntimeActive())
 		longClock = 1;
 #endif
 	if (longClock)

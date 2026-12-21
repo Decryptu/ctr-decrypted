@@ -52,4 +52,4 @@ Generate a scratch save with `tools/decrypted/ctr_save.py`. Pass it via `-Save` 
 
 ## Frame timing
 
-Use `tools/decrypted/vsync-check.ps1` to compare presentation modes. Keep display refresh, window size and render scale fixed.
+Use `tools/decrypted/vsync-check.ps1` to compare presentation modes. Keep display refresh, window size and render scale fixed. For whole-loop AP frame-time captures (`--perf` and `tools/frame-report.py`), see [FRAME_TIMING.md](FRAME_TIMING.md).

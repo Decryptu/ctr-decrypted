@@ -27,7 +27,7 @@ static uint32_t AP_TrackerRGBA(unsigned char r, unsigned char g, unsigned char b
     return r | (g << 8) | (b << 16) | ((uint32_t)a << 24);
 }
 """
-fixture += section(tracker, "static void AP_TrackerPaintRect(", "static AP_TrackerSprite *AP_TrackerGlyph(")
+fixture += section(tracker, "static void AP_TrackerPaintRect(", "/* The font's face buttons")
 fixture += r"""
 static int extra, glyph;
 static uint32_t sprites[] = {0xffff0000u, 0xff00ff00u};
@@ -78,7 +78,7 @@ typedef struct { RECT16 disp; } DISPENV;
 static struct { int dithering; } g_config;
 static unsigned writes, s_drawSplits;
 static int s_previousShader=-1, s_lastBoundTexture=-1;
-static int g_cfg_bilinearFiltering, g_dbg_texturelessMode, s_whiteTexture;
+static int g_cfg_bilinearFiltering;
 #define Widescreen_DitherUniform(x) (x)
 #define COUNT_PSX_UNIFORM() ((void)0)
 #define glUseProgram(...) ((void)0)

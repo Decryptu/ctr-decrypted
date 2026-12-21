@@ -435,7 +435,7 @@ int NativeCheckpoint_Restore(const void *src, int srcSize, int allowFillCheckpoi
 	}
 #if defined(CTR_AP) && defined(CTR_CUSTOM_TRACKS)
 	if ((header->activeMempackIndex & NATIVE_CHECKPOINT_FILL_INDEX_FLAG) &&
-	    (!allowFillCheckpoint || header->codeAnchor != liveHeader.codeAnchor ||
+	    (!allowFillCheckpoint ||
 	     !(AP_TrackFillRaceActive(sdata->gGT) || AP_TrackFillWeaponRaceActive(sdata->gGT) || AP_RelicRuntimeActive())))
 	{
 		Platform_Log("[CTR State] restore refused: a fill race requires its original client session\n");

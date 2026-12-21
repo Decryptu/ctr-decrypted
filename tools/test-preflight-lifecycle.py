@@ -18,13 +18,14 @@ platform = (root / "platform/native_platform.c").read_text()
 menu = (root / "game/230/MM_MenuFlow.c").read_text()
 update = (root / "ap/ap_update.c").read_text()
 close_window = platform[platform.index("internal void Platform_ExitClean(void)"):platform.index("internal void Platform_UpdateHostAltKeyState")]
-quit_menu = "static void quit_menu(void) { int choose = LNG_QUIT;\n" + menu[menu.index("if (choose == LNG_QUIT)"):menu.index("\n}", menu.index("if (choose == LNG_QUIT)"))+2]
+quit_menu = "static void quit_menu(void) {\n" + menu[menu.index("case LNG_QUIT:")+len("case LNG_QUIT:"):menu.index("\tdefault:", menu.index("case LNG_QUIT:"))] + "\n}"
 quit_update = update[update.index("static void AP_UpdateQuit(void)"):update.index("static void AP_UpdateRestart(void)")]
 source = r"""
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <assert.h>
+static void Platform_Shutdown(void) {}
 #define CTR_CUSTOM_PACKAGES
 #define CTR_CUSTOM_TRACKS
 #define CTR_AP

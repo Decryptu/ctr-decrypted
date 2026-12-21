@@ -1200,29 +1200,6 @@ internal int Native_CatchUpDueVBlanks(void)
 
 			if (dueApprox > NATIVE_VSYNC_CATCHUP_MAX)
 			{
-				s_nextVBlankCounter = now;
-				s_vblankRemainder = 0;
-				Native_AdvanceVBlankTarget();
-				return 0;
-			}
-		}
-	}
-
-	// NOTE(aalhendi): Native host stalls can be much longer than retail frame
-	// stalls, for example during window dragging or a debugger break. Replay a few
-	// late VBlanks normally, but rebase pathological stalls instead of bursting
-	// many callbacks into one host frame.
-	{
-		const u64 now = SDL_GetPerformanceCounter();
-
-		if (now >= s_nextVBlankCounter)
-		{
-			const u64 freq = SDL_GetPerformanceFrequency();
-			const u64 step = (freq * NATIVE_VBLANK_GPU_CYCLES) / NATIVE_GPU_CLOCK_HZ;
-			const u64 dueApprox = ((now - s_nextVBlankCounter) / step) + 1;
-
-			if (dueApprox > NATIVE_VSYNC_CATCHUP_MAX)
-			{
 #ifdef CTR_AP
 				AP_PerfVBlank(0, 1);
 #endif

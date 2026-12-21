@@ -1873,7 +1873,6 @@ void NativeRenderer_SetTexture(TextureID texture, TexFormat texFormat)
 	NativeRenderer_SetInt(sh->disableDitherLoc, &sh->cache.dither, Widescreen_DitherUniform(g_config.dithering));
 	NativeRenderer_SetPSXTextureSemiTransPass(0);
 
-	if (g_dbg_texturelessMode) texture = s_whiteTexture;
 	if (s_lastBoundTexture != texture)
 	{
 		glActiveTexture(GL_TEXTURE0);
@@ -2079,7 +2078,7 @@ int NativeRenderer_PaletteHasNoSTP(TexFormat format, int clut)
 	// A pending target switch can write VRAM inside SetOffscreenState. In
 	// that case draw normally. Never infer palette state from track data,
 	// or synchronize a GPU-authored tile just for this optimization.
-	if (s_previousOffscreenState || g_dbg_texturelessMode || s_vram.cpuDirtyRectCount ||
+	if (s_previousOffscreenState || s_vram.cpuDirtyRectCount ||
 	    clut < 0 || clut >= VRAM_HEIGHT * 64 || (format != TF_4_BIT && format != TF_8_BIT))
 		return 0;
 

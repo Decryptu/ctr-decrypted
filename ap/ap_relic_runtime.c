@@ -157,21 +157,23 @@ void AP_RelicRuntimeStart(struct GameTracker *g)
 	{
 		for (unsigned i = 0; i < g->level1->numInstances; ++i)
 		{
-			const struct InstDef *def = &g->level1->ptrInstDefs[i];
-			int n = AP_RelicOriginalValue(def->model->id);
+			const struct InstDef *def = &PSX_GET(g->level1->ptrInstDefs)[i];
+			struct Model *model = PSX_GET(def->model);
+			struct Instance *inst = PSX_GET(def->ptrInstance);
+			int n = model ? AP_RelicOriginalValue(model->id) : 0;
 			if (!n) continue;
-			if (total >= AP_CONTENT_MAX_FILL_CRATES || !def->ptrInstance ||
-			    def->ptrInstance->instDef != def) goto fail;
-			if (def->model->id >= PU_TIME_CRATE_1 && def->model->id <= PU_TIME_CRATE_3)
+			if (total >= AP_CONTENT_MAX_FILL_CRATES || !inst ||
+			    inst->instDef != def) goto fail;
+			if (model->id >= PU_TIME_CRATE_1 && model->id <= PU_TIME_CRATE_3)
 			{
 				// Match the retail time-crate draw/collision flag set by
 				// INSTANCE_LevInitAll only for STATIC_TIME_CRATE models.
-				def->ptrInstance->flags |= 1;
+				inst->flags |= 1;
 				aliases++;
 			}
 			counts[n - 1]++;
 			apRelicRun.boxes[total].original = n;
-			apRelicRun.boxes[total++].inst = def->ptrInstance;
+			apRelicRun.boxes[total++].inst = inst;
 		}
 	}
 

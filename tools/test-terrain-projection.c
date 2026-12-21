@@ -8,6 +8,11 @@
 #include "../platform/native_gte_core.c"
 
 int AP_TrapMirrorCullFlip(void) { return 0; }
+int NativePgxp_IsActive(void) { return 0; }
+int NativePgxp_IsFull(void) { return 0; }
+int NativePgxp_GteGetInput(int slot, s16 vx, s16 vy, s16 vz, double *out) { (void)slot; (void)vx; (void)vy; (void)vz; (void)out; return 0; }
+void NativePgxp_GteProject(float x, float y, float w, u32 value) { (void)x; (void)y; (void)w; (void)value; }
+void NativePgxp_GteProjectTexture(u32 value, float w) { (void)value; (void)w; }
 
 static unsigned seed = 0x85811540u;
 static unsigned sample(void)

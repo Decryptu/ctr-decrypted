@@ -38,7 +38,7 @@ static void NativeRenderer_ResolveVRAMRead(int x,int y,int w,int h) { assert(fal
 """
 fixture += section(renderer, "void NativeRenderer_CopyVRAM(", "void NativeRenderer_ReadVRAM(")
 fixture += section(gpu, "typedef struct\n{\n\tDRAWENV drawenv;", "struct NativeGpuSnapshot")
-fixture += section(gpu, "internal bool NativeGpu_OnlyOpaquePass(", "internal void SetPSXMaskState(")
+fixture += section(gpu, "enum DrawSplitPass", "internal void SetPSXMaskState(")
 fixture += r"""
 static int calls, pass, start[8192], size[8192], passes[8192];
 static BlendMode blend;
@@ -52,6 +52,7 @@ void NativeRenderer_SetupClipMode(const RECT16 *r,const DISPENV *e,int a) {}
 void NativeRenderer_SetOffscreenState(const RECT16 *r,int a) { s_previousOffscreenState=a; }
 void NativeRenderer_SetProjection(const RECT16 *r,const DISPENV *e,int a) {}
 void NativeRenderer_SetBlendMode(BlendMode b) { blend=b; }
+void NativeRenderer_SetDepthMode(NativeDepthMode m) { (void)m; }
 void NativeRenderer_SetPSXTextureSemiTransPass(int p) { pass=p; }
 void NativeRenderer_PushDebugLabel(const char *text) {}
 void NativeRenderer_PopDebugLabel(void) {}
@@ -160,11 +161,6 @@ static void test_runs(void) {
     s_gpu.splits[2].drawenv.dfe=0;
     NativeGpu_DrawSplitTable();
     assert(calls==5 && passes[2]==2 && passes[4]==2);
-    setup(3);
-    g_dbg_texturelessMode=1;
-    NativeGpu_DrawSplitTable();
-    assert(calls==6);
-    g_dbg_texturelessMode=0;
     setup(3);
     s_gpu.splits[2].drawenv.clip.x=1;
     NativeGpu_DrawSplitTable();

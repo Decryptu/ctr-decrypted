@@ -2351,7 +2351,6 @@ static void MM_MenuProc_Config(struct RectMenu *menu)
 				Config_DrawOptionHighlight(ot, y);
 		}
 #endif
-#ifdef CTR_AP
 		if (strcmp(s_sectionName[sec], "DeathLink and Traps") == 0)
 		{
 			const CtrOptionsHelp *help = CTR_OptionsHelpFor("deathlink_page");

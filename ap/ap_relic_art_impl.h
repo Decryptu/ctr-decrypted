@@ -188,7 +188,7 @@ struct AP_RelicVariant {
 	struct Model model;
 	struct ModelHeader lod[2];
 	struct TextureLayout tiles[22];
-	struct TextureLayout *refs[22];
+	PsxTextureLayoutPtr refs[22];
 };
 static struct AP_RelicVariant apRelicVariants[21][2];
 static unsigned apRelicPages[AP_RELIC_TEXTURE_PAGES];
@@ -199,16 +199,16 @@ static void AP_RelicBuildModel(int value, int warning, int page, int index)
 	struct AP_RelicVariant *variant = &apRelicVariants[value + 10][warning];
 	struct Model *src = apFillCrateModels[value == 3 ? 2 : value == 2 ? 1 : 0];
 	variant->model = *src;
-	memcpy(variant->lod, src->headers, sizeof variant->lod);
-	variant->model.headers = variant->lod;
-	variant->lod[0].ptrTexLayout = variant->refs;
-	variant->lod[1].ptrTexLayout = variant->refs + 20;
+	memcpy(variant->lod, PSX_GET(src->headers), sizeof variant->lod);
+	PSX_SET(variant->model.headers, variant->lod);
+	PSX_SET(variant->lod[0].ptrTexLayout, variant->refs);
+	PSX_SET(variant->lod[1].ptrTexLayout, variant->refs + 20);
 	for (int i = 0; i < 22; ++i)
 	{
 		int farLod = i >= 20;
 		struct TextureLayout *t = &variant->tiles[i];
-		variant->refs[i] = t;
-		*t = *src->headers[farLod].ptrTexLayout[farLod ? i-20 : i];
+		PSX_SET(variant->refs[i], t);
+		*t = *PSX_GET(PSX_GET(PSX_GET(src->headers)[farLod].ptrTexLayout)[farLod ? i-20 : i]);
 		const int edge = t->clut == apFillTiles[6].clut;
 		int u = 64 * (index % 4), v = 64 * (index / 4), mask = 63;
 		if (edge)

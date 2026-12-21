@@ -35,7 +35,6 @@ extern int doCOP2(int op);
 /* RTPS of a full-width position (native only); precise is its PGXP input or NULL */
 extern void NativeGte_ProjectWide(s32 x, s32 y, s32 z, const double *precise);
 
-#ifdef CTR_NATIVE
 // Terrain source vertices only. Reset after loading the viewport and
 // before any projection with changed RT, TR, OFX, OFY or H controls.
 extern void NativeGte_BeginTerrainView(void);

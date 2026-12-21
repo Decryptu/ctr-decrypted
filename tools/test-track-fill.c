@@ -213,7 +213,7 @@ static void check_relic_pages(void)
 			if (!warn && v >= 1 && v <= 3) continue;
 			for (int i = 0; i < 22; ++i) {
 				int far = i >= 20;
-				struct TextureLayout *t = m->headers[far].ptrTexLayout[far ? i-20 : i];
+				struct TextureLayout *t = PSX_GET(PSX_GET(PSX_GET(m->headers)[far].ptrTexLayout)[far ? i-20 : i]);
 				assert((t->tpage & (AP_TPAGE_TIME_CRATE_BITS | 31)) == (AP_TPAGE_TIME_CRATE_BITS | (p + 1)));
 				if (t->clut == apFillTiles[6].clut) {
 					assert(t->u0 / 16 == 12 + 2 * (v == 0) + warn && t->v0 / 16 == 15);

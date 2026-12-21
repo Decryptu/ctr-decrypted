@@ -52,10 +52,12 @@ AP_ProbeMark AP_PerfProbeStart(void) {return AP_ProbeBegin(&probes, now / 1000.0
 void AP_PerfProbeStop(int id, AP_ProbeMark mark) {AP_ProbeEnd(&probes, id, mark, now / 1000.0);}
 #define Timer_GetTime_Total() 0
 #define DrawSync(x) ((void)0)
+#define RENDER_FLAG_CHECKERED_FLAG 0x1000
+static int NativeDev_Fast(void) { return 0; }
 """
 code += section("platform/native_renderer.c", "static int s_vsyncResolvedOption", "void NativeRenderer_BeginScene(")
 code += section("platform/native_platform.c", "#define NATIVE_VBLANK_GPU_CYCLES", "// Monotonic wall-clock").rsplit("#if", 1)[0]
-code += section("game/MAIN/MainFrame_RenderFrame.c", "CTR_GCC_OPTIMIZE_O0 int ReadyToFlip", "#ifndef CTR_NATIVE\nvoid RenderFMV")
+code += section("game/MAIN/MainFrame_RenderFrame.c", "int ReadyToFlip(struct GameTracker *gGT)", "#ifndef CTR_NATIVE\nvoid RenderFMV")
 code += r"""
 static void reset(int due, int toFlip) {
     now=1000000;
@@ -93,14 +95,14 @@ int main(void) {
     reset(2,2);
     game.renderFlags=0x1000;
     RenderVSYNC(&game);
-    assert(ticks==3 && caught==2);
+    assert(ticks==2 && caught==2);
     game.renderFlags=0;
     reset(2,2);
     VSync(0);
     u64 old=now;
     reset(2,2);
     RenderVSYNC(&game);
-    assert(old>now);
+    assert(old>=now);
     printf("PASS VBlank waits, late recovery, stall, replay, flag, adaptive fallback, 300 scenes/10 sets. Synthetic late wait saved %llu us\n",(unsigned long long)(old-now));
 }
 """

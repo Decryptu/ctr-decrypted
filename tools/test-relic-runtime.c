@@ -12,15 +12,17 @@ static int exits, notices;
 void AP_FeedNoticeLine(const char *text) { assert(text && *text); notices++; }
 void UI_RaceEnd_ExitToMap(void) { exits++; }
 
-static struct InstDef defs[3];
+static struct InstDef *defs;
 static void attempt(int filled)
 {
 	static const ctr_content_fill_crate crates[] = {
 		{{1000, 0, 0}, 1, {0}}, {{2000, 0, 0}, 2, {0}}, {{3000, 0, 0}, 3, {0}},
 	};
+	if (!defs) defs = PsxSpace_Alloc(3 * sizeof *defs);
+	memset(defs, 0, 3 * sizeof *defs);
 	AP_RelicRuntimeReset();
 	memset(&driver, 0, sizeof driver);
-	memset(instances, 0, sizeof instances);
+	memset(instances, 0, AP_CONTENT_MAX_FILL_CRATES * sizeof *instances);
 	memset(crate_objects, 0, sizeof crate_objects);
 	memset(&tracker, 0, sizeof tracker);
 	thread_count = born = 0;
@@ -34,7 +36,7 @@ static void attempt(int filled)
 	tracker.level1 = &level;
 	tracker.elapsedTimeMS = 32;
 	level.numInstances = filled ? 0 : 3;
-	level.ptrInstDefs = defs;
+	PSX_SET(level.ptrInstDefs, defs);
 	context.mode = AP_CONTENT_MODE_RELIC;
 	context.physicalPad = 3;
 	context.seedEpoch = 1;
@@ -56,8 +58,9 @@ static void attempt(int filled)
 		for (int i = 0; i < 3; ++i)
 		{
 			instances[i].instDef = &defs[i];
-			defs[i].ptrInstance = &instances[i];
-			instances[i].model = defs[i].model = apFillCrateModels[i];
+			PSX_SET(defs[i].ptrInstance, &instances[i]);
+			instances[i].model = apFillCrateModels[i];
+			PSX_SET(defs[i].model, apFillCrateModels[i]);
 			instances[i].scale.x = 0x1000;
 		}
 		tracker.timeCratesInLEV = 3;
@@ -82,6 +85,12 @@ static void pickup(int i, int filled)
 
 int main(void)
 {
+	instances = PsxSpace_Alloc(AP_CONTENT_MAX_FILL_CRATES * sizeof *instances);
+	models = PsxSpace_Alloc(3 * sizeof *models);
+	weapon_model_p = PsxSpace_Alloc(sizeof *weapon_model_p);
+	fruit_model_p = PsxSpace_Alloc(sizeof *fruit_model_p);
+	level_bsp = PsxSpace_Alloc(2 * sizeof *level_bsp);
+	level_mesh_p = PsxSpace_Alloc(sizeof *level_mesh_p);
 	sdata_static.gGT = &tracker;
 	sdata_static.ptrBigfile1 = &bigfile;
 	sdata_static.Loading.stage = LOAD_IDLE;
@@ -147,14 +156,16 @@ int main(void)
 
 	// A custom layout can contain only PU_TIME aliases. The normal level
 	// initializer has neither counted nor enabled these instances.
-	struct Model aliases[3] = {0};
+	struct Model *aliases = PsxSpace_Alloc(3 * sizeof *aliases);
+	memset(aliases, 0, 3 * sizeof *aliases);
 	attempt(0);
 	AP_RelicRuntimeReset();
 	tracker.timeCratesInLEV = 0;
 	for (int i = 0; i < 3; i++)
 	{
 		aliases[i].id = PU_TIME_CRATE_1 + i;
-		instances[i].model = defs[i].model = &aliases[i];
+		instances[i].model = &aliases[i];
+		PSX_SET(defs[i].model, &aliases[i]);
 	}
 	AP_RelicRuntimeStart(&tracker);
 	assert(AP_RelicRuntimeActive() && tracker.timeCratesInLEV == 3);
