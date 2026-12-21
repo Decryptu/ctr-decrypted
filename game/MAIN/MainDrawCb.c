@@ -56,7 +56,7 @@ void MainDrawCb_Vsync()
 	if (sdata->criticalSectionCount == 0)
 #endif
 	{
-		howl_PlayAudio_Update();
+		AP_PROBE_CALL(AP_PROBE_HOWL, howl_PlayAudio_Update());
 	}
 
 #ifdef CTR_NATIVE
@@ -65,7 +65,7 @@ void MainDrawCb_Vsync()
 	Platform_PollInput();
 #endif
 
-	GAMEPAD_PollVsync(sdata->gGamepads);
+	AP_PROBE_CALL(AP_PROBE_PAD, GAMEPAD_PollVsync(sdata->gGamepads));
 
 	return;
 }

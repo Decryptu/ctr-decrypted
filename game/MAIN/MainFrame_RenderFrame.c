@@ -1,5 +1,8 @@
 #include <common.h>
 #include <platform/native_draw_distance.h>
+#if defined(CTR_NATIVE) && defined(CTR_AP)
+#include <platform.h>
+#endif
 #include <text_box.h>
 
 #ifdef CTR_AP
@@ -279,7 +282,7 @@ void MainFrame_RenderFrame(struct GameTracker *gGT, struct GamepadSystem *gGamep
 	MAINFRAME_PERF_END(NATIVE_PERF_BUCKET_MAINFRAME_UI);
 
 	MAINFRAME_PERF_BEGIN(NATIVE_PERF_BUCKET_MAINFRAME_RENDER_VSYNC);
-	RenderVSYNC(gGT);
+	AP_PROBE_CALL(AP_PROBE_FLIP, RenderVSYNC(gGT));
 	MAINFRAME_PERF_END(NATIVE_PERF_BUCKET_MAINFRAME_RENDER_VSYNC);
 
 #ifndef CTR_NATIVE
@@ -1477,9 +1480,15 @@ void RenderVSYNC(struct GameTracker *gGT)
 		}
 
 #ifdef CTR_NATIVE
-		// NOTE(aalhendi): Retail waits on GPU/vblank hardware here. Native
-		// owns that wait in VSync(), which also emits the VBlank callback.
-		VSync(0);
+		// A due VBlank already decrements vsyncTillFlip in MainDrawCb_Vsync.
+		// Poll DrawSync again after catch-up instead of unconditionally waiting
+		// another tick. Keep the explicit flag wait above and GPU-only waits.
+#ifdef CTR_AP
+		if (sdata->vsyncTillFlip > 0 && !gGT->bool_DrawOTag_InProgress)
+			Platform_WaitUntilVBlank(Platform_GetVBlankCount() + 1);
+		else
+#endif
+			VSync(0);
 #endif
 
 #ifndef CTR_NATIVE

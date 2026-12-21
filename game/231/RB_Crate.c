@@ -1,5 +1,8 @@
 #include "RB_Pickup.h"
 #include <platform/native_dev.h>
+#if defined(CTR_AP) && defined(CTR_CUSTOM_TRACKS)
+#include "../../ap/ap_relic_runtime.h"
+#endif
 
 char rb_crateExplosionName[28] = "explosion1";
 
@@ -535,6 +538,14 @@ int RB_CrateTime_ThCollide(struct Thread *crateThread, struct Thread *driverTh, 
 			driver->numTimeCrates++;
 			modelID = crateInst->model->id;
 
+#if defined(CTR_AP) && defined(CTR_CUSTOM_TRACKS)
+			if (AP_RelicRuntimeHit(gGT, driver, crateInst))
+			{
+				if (gGT->timeCrateTypeSmashed >= 3)
+					Voiceline_RequestPlay(0x13, data.characterIDs[driver->driverID], 0x10);
+			}
+			else
+#endif
 			if (modelID == STATIC_TIME_CRATE_01)
 			{
 				GAME_TRACKER->frozenTimeRemaining += 0x3C0;
@@ -558,6 +569,10 @@ int RB_CrateTime_ThCollide(struct Thread *crateThread, struct Thread *driverTh, 
 				GAME_TRACKER->timeCrateTypeSmashed = 3;
 			}
 
+#ifdef CTR_AP_RELIC_CALIBRATION
+			if (driver == gGT->drivers[0])
+				AP_CalibrationHit(gGT->timeCrateTypeSmashed);
+#endif
 			driver->PickupTimeboxHUD.cooldown = FPS_DOUBLE(10);
 
 			posWorld.x = (s16)crateInst->matrix.t[0];

@@ -1,5 +1,5 @@
 #include <platform/native_menu.h>
-/* Adventure map tracker. A read-only native overlay, drawn after presentation
+/* Adventure map tracker. A native overlay, drawn after presentation
  * so its text and pins are not reduced through the PS1 framebuffer. */
 #include "ap_tracker.h"
 #include "ap_tracker_assets.h"
@@ -8,6 +8,9 @@
 #include "ap_tracker_progress.h"
 #include "ap_tracker_tabs.h"
 #include "ap_tracker_checks.h"
+#ifdef CTR_AP_LAP_UPLOAD
+#include "ap_logic_reports.h"
+#endif
 #include "ap_tracker_requirements.h"
 #include "ap_goal_line.h"
 #include "ap_text_clip.h"
@@ -40,6 +43,7 @@ static struct {
 	/* #375 activity list for the focused node: open, cursor, rows. */
 	int acts_open, acts_cursor;
 	int checks_open, checks_page, checks_detail, shop_open;
+	int list_page, route_index;
 	ap_padact_list acts;
 	float mouse_x, mouse_y;
 	unsigned mouse_buttons;
@@ -51,7 +55,7 @@ static struct {
 	int map_x, map_y, map_w, map_h;
 } ap_tracker;
 
-static void AP_TrackerRect(int x, int y, int w, int h, uint32_t color)
+static void AP_TrackerPaintRect(int x, int y, int w, int h, uint32_t color)
 {
 	int i, j;
 	if (x < 0) { w += x; x = 0; } if (y < 0) { h += y; y = 0; }
@@ -59,31 +63,26 @@ static void AP_TrackerRect(int x, int y, int w, int h, uint32_t color)
 	if (y + h > TRACKER_H) h = TRACKER_H - y;
 	for (j = y; j < y + h; j++) for (i = x; i < x + w; i++) ap_tracker.canvas[j * TRACKER_W + i] = color;
 }
-static void AP_TrackerLine(int x0, int y0, int x1, int y1, uint32_t color, int thick)
+static void AP_TrackerPaintLine(int x0, int y0, int x1, int y1, uint32_t color, int thick)
 {
 	int dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1, dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
 	int err = dx + dy, e;
 	for (;;) {
-		AP_TrackerRect(x0 - thick / 2, y0 - thick / 2, thick, thick, color);
+		AP_TrackerPaintRect(x0 - thick / 2, y0 - thick / 2, thick, thick, color);
 		if (x0 == x1 && y0 == y1) break;
 		e = 2 * err; if (e >= dy) { err += dy; x0 += sx; } if (e <= dx) { err += dx; y0 += sy; }
 	}
 }
-static void AP_TrackerBorder(int x, int y, int w, int h, uint32_t color, int thick)
-{
-	AP_TrackerRect(x, y, w, thick, color); AP_TrackerRect(x, y + h - thick, w, thick, color);
-	AP_TrackerRect(x, y, thick, h, color); AP_TrackerRect(x + w - thick, y, thick, h, color);
-}
-static void AP_TrackerCircle(int x, int y, int radius, uint32_t color, int outline)
+static void AP_TrackerPaintCircle(int x, int y, int radius, uint32_t color, int outline)
 {
 	int i, j, d;
 	for (j = -radius; j <= radius; j++) for (i = -radius; i <= radius; i++) {
 		d = i * i + j * j;
 		if (d <= radius * radius && (!outline || d >= (radius - outline) * (radius - outline)))
-			AP_TrackerRect(x + i, y + j, 1, 1, color);
+			AP_TrackerPaintRect(x + i, y + j, 1, 1, color);
 	}
 }
-static void AP_TrackerBlit(const uint32_t *pixels, int sw, int sh, int x, int y, int w, int h, uint32_t tint)
+static void AP_TrackerPaintBlit(const uint32_t *pixels, int sw, int sh, int x, int y, int w, int h, uint32_t tint)
 {
 	int i, j; unsigned char mod[4]; memcpy(mod, &tint, 4);
 	if (!pixels || sw < 1 || sh < 1 || w < 1 || h < 1) return;
@@ -95,6 +94,82 @@ static void AP_TrackerBlit(const uint32_t *pixels, int sw, int sh, int x, int y,
 			src[1] * mod[1] / 255, src[2] * mod[2] / 255, src[3]);
 	}
 }
+/* Compare the final drawing commands instead of predicting which AP changes
+ * affect the UI. Glyphs and hub sprites stay immutable until tracker shutdown.
+ * The bounded list is also the replay buffer. Excess commands draw immediately
+ * after the prefix and force the next frame to repaint. */
+enum AP_TrackerOpKind { TRACKER_RECT, TRACKER_LINE, TRACKER_CIRCLE, TRACKER_BLIT };
+typedef struct {
+	enum AP_TrackerOpKind kind;
+	int x, y, w, h, a, b;
+	uint32_t color;
+	const uint32_t *pixels;
+} AP_TrackerOp;
+
+#define TRACKER_MAX_OPS 8192
+static struct {
+	AP_TrackerOp ops[TRACKER_MAX_OPS];
+	int previous, count, changed, overflow;
+} ap_tracker_draw;
+static uint32_t ap_tracker_revision;
+
+static void AP_TrackerPaint(const AP_TrackerOp *op)
+{
+	switch (op->kind) {
+	case TRACKER_RECT: AP_TrackerPaintRect(op->x, op->y, op->w, op->h, op->color); break;
+	case TRACKER_LINE: AP_TrackerPaintLine(op->x, op->y, op->w, op->h, op->color, op->a); break;
+	case TRACKER_CIRCLE: AP_TrackerPaintCircle(op->x, op->y, op->w, op->color, op->a); break;
+	case TRACKER_BLIT: AP_TrackerPaintBlit(op->pixels, op->a, op->b, op->x, op->y, op->w, op->h, op->color); break;
+	}
+}
+
+static void AP_TrackerRepaint(void)
+{
+	memset(ap_tracker.canvas, 0, TRACKER_W * TRACKER_H * 4);
+	for (int i = 0; i < ap_tracker_draw.count; ++i) AP_TrackerPaint(&ap_tracker_draw.ops[i]);
+	++ap_tracker_revision;
+}
+
+static void AP_TrackerQueue(AP_TrackerOp op)
+{
+	if (ap_tracker_draw.count == TRACKER_MAX_OPS) {
+		if (!ap_tracker_draw.overflow) AP_TrackerRepaint();
+		ap_tracker_draw.overflow = 1;
+		AP_TrackerPaint(&op);
+		return;
+	}
+	int i = ap_tracker_draw.count++;
+	AP_TrackerOp *prev = &ap_tracker_draw.ops[i];
+	if (!ap_tracker_draw.changed && i < ap_tracker_draw.previous &&
+	    prev->kind == op.kind && prev->x == op.x && prev->y == op.y &&
+	    prev->w == op.w && prev->h == op.h && prev->a == op.a && prev->b == op.b &&
+	    prev->color == op.color && prev->pixels == op.pixels) return;
+	ap_tracker_draw.changed = 1;
+	*prev = op;
+}
+
+static void AP_TrackerRect(int x, int y, int w, int h, uint32_t color)
+{
+	AP_TrackerQueue((AP_TrackerOp){TRACKER_RECT, x, y, w, h, 0, 0, color, NULL});
+}
+static void AP_TrackerLine(int x0, int y0, int x1, int y1, uint32_t color, int thick)
+{
+	AP_TrackerQueue((AP_TrackerOp){TRACKER_LINE, x0, y0, x1, y1, thick, 0, color, NULL});
+}
+static void AP_TrackerCircle(int x, int y, int radius, uint32_t color, int outline)
+{
+	AP_TrackerQueue((AP_TrackerOp){TRACKER_CIRCLE, x, y, radius, 0, outline, 0, color, NULL});
+}
+static void AP_TrackerBlit(const uint32_t *pixels, int sw, int sh, int x, int y, int w, int h, uint32_t tint)
+{
+	AP_TrackerQueue((AP_TrackerOp){TRACKER_BLIT, x, y, w, h, sw, sh, tint, pixels});
+}
+static void AP_TrackerBorder(int x, int y, int w, int h, uint32_t color, int thick)
+{
+	AP_TrackerRect(x, y, w, thick, color); AP_TrackerRect(x, y + h - thick, w, thick, color);
+	AP_TrackerRect(x, y, thick, h, color); AP_TrackerRect(x + w - thick, y, thick, h, color);
+}
+
 /* The font's face buttons ('*' Cross, '@' Circle, '[' Square, '^' Triangle,
  * NativeMenu_Labels) are tiny icons that lose their shape when the overlay
  * scales and whitens them: draw a round button with its coloured symbol. */
@@ -305,12 +380,16 @@ static int AP_TrackerRacersOn(void)
 	return AP_TrackerRacersTabPure(ctr_cfg.character_phase_present, ctr_cfg.character_unlocks,
 		ctr_cfg.racer_locked_pads, AP_HitEncounterEnabled());
 }
-static int AP_TrackerTabShown(int tab) { return AP_TrackerTabShownPure(tab, AP_TrackerRacersOn(), 1); }
+static int AP_TrackerWumpaCount(void)
+{
+	int count;
+	ap_content_plan_wumpa_checks(&count);
+	return count;
+}
 
 /* Shared frame for every tab: panel, border, title between the tab arrows. */
 static void AP_TrackerFrame(const char *title)
 {
-	memset(ap_tracker.canvas, 0, TRACKER_W * TRACKER_H * 4);
 	AP_TrackerRect(16, 24, 1248, 744, AP_TrackerRGBA(0, 5, 10, 172));
 	AP_TrackerBorder(16, 24, 1248, 744, TRACKER_MINT, 3);
 	AP_TrackerLine(16, 96, 1264, 96, TRACKER_MINT, 2);
@@ -1188,8 +1267,163 @@ static const char *AP_TrackerChecksGate(const AP_TrackerNode *n, const ctr_conte
 	return firstShort ? "LATER MODES LOCKED" : NULL;
 }
 
+static void AP_TrackerRouteText(int node, int leg, char *out, size_t size);
+
+#ifdef CTR_AP_LAP_UPLOAD
+/* Keep the selected check stable through the confirmation. The location code
+ * belongs to this room only and must never be reused after a plan reload. */
+enum { REPORT_CLOSED, REPORT_PICK, REPORT_REASON, REPORT_CONFIRM, REPORT_QUEUED, REPORT_FAILED };
+typedef struct {
+	int code, family, number;
+} AP_ReportPick;
+static struct {
+	int stage, index, count, reason;
+	unsigned revision;
+	AP_ReportPick picks[50 + 3 + 3 * 80];
+	char title[160];
+} tracker_report;
+
+static void AP_TrackerReportAdd(int64_t code, int family, int number)
+{
+	if (code <= 0 || code > INT32_MAX || !ap_net_location_exists(code)) return;
+	if (tracker_report.count >= (int)(sizeof tracker_report.picks / sizeof tracker_report.picks[0])) return;
+	tracker_report.picks[tracker_report.count++] = (AP_ReportPick){(int)code, family, number};
+}
+
+static void AP_TrackerReportOpen(const AP_TrackerNode *n)
+{
+	const ctr_content_pad *track = AP_TrackerChecksPad(n);
+	const ctr_content_sanity *sanity = NULL;
+	int page = ap_tracker.checks_page;
+	memset(&tracker_report, 0, sizeof tracker_report);
+	tracker_report.revision = ctr_cfg_parse_revision();
+	snprintf(tracker_report.title, sizeof tracker_report.title, "%s", n->title);
+	if (track && track->cup) {
+		const ctr_content_leg *leg = &track->legs[page];
+		AP_TrackerChecksLegTitle(leg, tracker_report.title, sizeof tracker_report.title);
+		sanity = ap_content_plan_sanity(leg->track_id);
+		track = leg->track_pad >= 0 ? ap_content_plan_pad(leg->track_pad) : NULL;
+	} else if (track && !track->crystal) {
+		sanity = ap_content_plan_sanity(track->track_id);
+	} else if (!track && n->kind == 3 && ap_content_plan_active()) {
+		sanity = ap_content_plan_sanity_boss(ap_tracker.hub ? ap_tracker.hub - 1 : 4 + page);
+	}
+	if (track && !track->crystal) {
+		for (int i = 0; i < track->box_count && i < 50; ++i)
+			AP_TrackerReportAdd(track->box_locations[i], 0, track->box_spots ? track->box_number[i] : i + 1);
+		for (int i = 0; i < 3; ++i)
+			AP_TrackerReportAdd(track->letter_locations[i], 1, ap_content_letter_glyph(track, i));
+	}
+	if (sanity) for (int family = 0; family < 3; ++family)
+		for (int i = 0; i < 80; ++i)
+			AP_TrackerReportAdd(sanity->locations[family][i], 2 + family, i + 1);
+	tracker_report.stage = REPORT_PICK;
+	tracker_report.reason = 1;
+}
+
+static void AP_TrackerReportInput(int tap)
+{
+	int stage = tracker_report.stage, count = tracker_report.count;
+	if (tracker_report.revision != ctr_cfg_parse_revision()) {
+		tracker_report.stage = REPORT_CLOSED;
+		return;
+	}
+	if (tap & (BTN_TRIANGLE | BTN_START)) {
+		tracker_report.stage = (stage == REPORT_REASON || stage == REPORT_CONFIRM) ? stage - 1 : REPORT_CLOSED;
+		return;
+	}
+	if (!count || stage >= REPORT_QUEUED) return;
+	int confirm = tap & (BTN_CROSS | BTN_CIRCLE);
+	if (stage == REPORT_PICK) {
+		int step = tap & (BTN_UP | BTN_LEFT | BTN_L1) ? -1 : 1;
+		if (tap & (BTN_LEFT | BTN_RIGHT)) {
+			int family = tracker_report.picks[tracker_report.index].family;
+			for (int i = 0; i < count; ++i) {
+				tracker_report.index = (tracker_report.index + step + count) % count;
+				if (tracker_report.picks[tracker_report.index].family != family) break;
+			}
+		} else if (tap & (BTN_UP | BTN_DOWN | BTN_L1 | BTN_R1)) {
+			if (count > 10 && (tap & (BTN_L1 | BTN_R1))) step *= 10;
+			tracker_report.index = (tracker_report.index + step + count) % count;
+		} else if (confirm) tracker_report.stage = REPORT_REASON;
+	} else if (stage == REPORT_REASON) {
+		if (tap & (BTN_UP | BTN_DOWN))
+			tracker_report.reason = 1 + (tracker_report.reason + (tap & BTN_UP ? 1 : 0)) % 3;
+		else if (confirm) tracker_report.stage = REPORT_CONFIRM;
+	} else if (stage == REPORT_CONFIRM && (tap & BTN_SQUARE)) {
+		int code = tracker_report.picks[tracker_report.index].code;
+		tracker_report.stage = ap_net_location_exists(code) && AP_LogicManual(code, tracker_report.reason)
+			? REPORT_QUEUED : REPORT_FAILED;
+	}
+}
+
+static void AP_TrackerReportDraw(void)
+{
+	static const char *const families[] = {"AP ITEM BOX", "LETTER", "WEAPON CRATE", "WUMPA CRATE", "WUMPA FRUIT"};
+	static const char *const reasons[] = {"I CAN'T REACH IT", "EASIER THAN SHOWN", "OTHER LOGIC MISMATCH"};
+	int stage = tracker_report.stage;
+	char line[128];
+	const char *hint = "^ BACK";
+	AP_TrackerRect(90,140,1100,530,AP_TrackerRGBA(10,15,18,255));
+	AP_TrackerBorder(90,140,1100,530,TRACKER_MINT,3);
+	AP_TrackerText("REPORT INCORRECT LOGIC",120,164,28,TRACKER_GOLD,1040);
+	AP_TrackerText(tracker_report.title,120,211,22,TRACKER_WHITE,1040);
+	if (!tracker_report.count) {
+		AP_TrackerText("NO PICKUP CHECKS ON THIS PAGE",120,284,22,TRACKER_WHITE,1040);
+	} else if (stage == REPORT_PICK) {
+		int first = tracker_report.index / 8 * 8;
+		snprintf(line, sizeof line, "CHOOSE A PICKUP   %d / %d", tracker_report.index + 1, tracker_report.count);
+		AP_TrackerText(line,120,250,18,TRACKER_MINT,1040);
+		for (int i = first; i < first + 8 && i < tracker_report.count; ++i) {
+			AP_ReportPick p = tracker_report.picks[i];
+			int y = 290 + (i - first) * 39, selected = i == tracker_report.index;
+			int logic = AP_TrackerChecksLogic(p.code);
+			if (selected) AP_TrackerRect(110,y-6,1060,36,AP_TrackerRGBA(37,71,68,255));
+			snprintf(line,sizeof line,p.family == 1 ? "%s %c" : "%s %d",families[p.family],p.number);
+			AP_TrackerText(line,120,y,21,selected ? TRACKER_GOLD : TRACKER_WHITE,650);
+			AP_TrackerText(AP_ContentCodeChecked(p.code) ? "COLLECTED" : logic == 1 ? "IN LOGIC" :
+				logic == 0 ? "OUT OF LOGIC" : "UNKNOWN",810,y,19,TRACKER_WHITE,345);
+		}
+		hint = tracker_report.count > 10
+			? "UP/DOWN PICKUP   LEFT/RIGHT TYPE   L1/R1 JUMP 10   * SELECT   ^ BACK"
+			: "UP/DOWN PICKUP   LEFT/RIGHT TYPE   * SELECT   ^ BACK";
+	} else {
+		AP_ReportPick p = tracker_report.picks[tracker_report.index];
+		snprintf(line,sizeof line,p.family == 1 ? "%s %c" : "%s %d",families[p.family],p.number);
+		AP_TrackerText(line,120,258,23,TRACKER_MINT,1040);
+		if (stage == REPORT_REASON) {
+			AP_TrackerText("WHAT SEEMS WRONG?",120,320,22,TRACKER_WHITE,1040);
+			for (int i = 0; i < 3; ++i) {
+				int y = 379 + i * 55, selected = i + 1 == tracker_report.reason;
+				if (selected) AP_TrackerRect(110,y-8,1060,42,AP_TrackerRGBA(37,71,68,255));
+				AP_TrackerText(reasons[i],120,y,22,selected ? TRACKER_GOLD : TRACKER_WHITE,1040);
+			}
+			hint = "UP/DOWN REASON   * REVIEW   ^ BACK";
+		} else if (stage == REPORT_CONFIRM) {
+			AP_TrackerText(reasons[tracker_report.reason-1],120,303,21,TRACKER_GOLD,1040);
+			AP_TrackerText("SEND ONE PRIVATE REPORT TO AP-PIE FOR REVIEW?",120,364,21,TRACKER_WHITE,1040);
+			AP_TrackerText("INCLUDES THIS PICKUP, REASON, CURRENT RULES, RACER AND UPGRADES.",120,410,18,TRACKER_WHITE,1040);
+			AP_TrackerText("A RANDOM INSTALLATION ID LINKS YOUR LOGIC REPORTS ACROSS SESSIONS.",120,447,18,TRACKER_WHITE,1040);
+			AP_TrackerText("RESET LOGIC ID IN OPTIONS / AUTHORING. REVIEW LASTS UP TO 30 DAYS.",120,484,18,TRACKER_WHITE,1040);
+			AP_TrackerText("NO NAME OR SEED. AUTOMATIC SHARING STAYS AS SET.",120,542,19,TRACKER_MINT,1040);
+			hint = "[ SEND ONCE   ^ BACK";
+		} else {
+			AP_TrackerText(stage == REPORT_QUEUED ? "REPORT QUEUED FOR AP-PIE" : "REPORT UNAVAILABLE. NOTHING QUEUED.",
+				120,360,22,stage == REPORT_QUEUED ? TRACKER_MINT : TRACKER_GOLD,1040);
+		}
+	}
+	AP_TrackerText(NativeMenu_Labels(hint),120,619,18,TRACKER_WHITE,1040);
+}
+#endif
+
 static void AP_TrackerDrawChecks(void)
 {
+#ifdef CTR_AP_LAP_UPLOAD
+	if (tracker_report.stage) {
+		AP_TrackerReportDraw();
+		return;
+	}
+#endif
 	static const char *const names[] = {
 		"REACH 10 WUMPA", "WEAPON CRATES", "WUMPA CRATES", "WUMPA FRUIT", "ITEMSANITY USE", "HIT CHARACTER"
 	};
@@ -1198,7 +1432,10 @@ static void AP_TrackerDrawChecks(void)
 	char title[160], route[256], text[352], gate[320]; int i;
 	AP_TrackerChecksBuild(n, ap_tracker.checks_page, rows, title, sizeof title, route, sizeof route);
 	const ctr_content_pad *pad = AP_TrackerChecksPad(n);
-	AP_TrackerCupRoute(pad, 0, route, sizeof route);
+	if (pad && pad->cup)
+		AP_TrackerRouteText(pad->physical, ap_tracker.checks_page + 1, route, sizeof route);
+	else
+		AP_TrackerCupRoute(pad, 0, route, sizeof route);
 	const char *gateLabel = AP_TrackerChecksGate(n, pad, gate, sizeof gate);
 	char *extra = strchr(gate, '\r');
 	if (extra) *extra++ = '\0';
@@ -1267,6 +1504,10 @@ static void AP_TrackerDrawChecks(void)
 		extra = next;
 	}
 	snprintf(text,sizeof text,"L1/R1 TRACK %d/%d   UP/DOWN CHECKS %d/%d   ^ BACK",ap_tracker.checks_page+1,AP_TrackerChecksPages(n),ap_tracker.checks_detail+1,reward_pages+1);
+#ifdef CTR_AP_LAP_UPLOAD
+	if (ap_content_plan_active() && n->kind != 4 && (!pad || !pad->crystal))
+		snprintf(text + strlen(text), sizeof text - strlen(text), "   [ REPORT LOGIC");
+#endif
 	AP_TrackerText(NativeMenu_Labels(text),114,140 + height - 33,18,TRACKER_WHITE,1052);
 }
 
@@ -1450,12 +1691,101 @@ static void AP_TrackerDrawLegend(void)
 	}
 }
 
+/* Routes describe where to drive. Reachability still belongs to the existing
+ * location logic, which can be true through a different leg or racer. */
+static void AP_TrackerRouteText(int node, int leg, char *out, size_t size)
+{
+	const ctr_content_pad *pad = ap_content_plan_pad(node);
+	int garage = node >= AP_CONTENT_GARAGE_CUP_PAD;
+	int hub = pad ? pad->hub : node == AP_CONTENT_GARAGE_CUP_PAD + 4 ? GEM_STONE_VALLEY :
+	          GEM_STONE_VALLEY + 1 + node - AP_CONTENT_GARAGE_CUP_PAD;
+	if (hub < GEM_STONE_VALLEY || hub >= GEM_STONE_VALLEY + AP_TRACKER_TAB_HUBS) return;
+	const char *place = sdata->lngStrings[data.metaDataLEV[hub].name_LNG];
+	const char *name = garage ? "BOSS GARAGE" : AP_TrackerPadName(node);
+	char cup[192] = "";
+	if (pad && pad->cup) {
+		const char *title = pad->room_title[0] ? pad->room_title : pad->display_name;
+		if (leg) snprintf(cup, sizeof cup, "  /  %s  /  LEG %d OF %d", title, leg, AP_CONTENT_CUP_LEGS);
+		else snprintf(cup, sizeof cup, "  /  %s", title);
+	}
+	snprintf(out, size, "%s  /  %s%s%s", place, name, garage ? "" : " PAD", cup);
+}
+
+#define AP_TRACKER_LIST_ROWS 6
+static int AP_TrackerListPages(int count)
+{
+	return count > 0 ? (count + AP_TRACKER_LIST_ROWS - 1) / AP_TRACKER_LIST_ROWS : 1;
+}
+
+static void AP_TrackerDrawRoutes(int hints)
+{
+	int count;
+	const int64_t *codes = NULL;
+	if (hints) count = ap_net_hint_count();
+	else codes = ap_content_plan_wumpa_checks(&count);
+	AP_TrackerFrame(hints ? "RECEIVED HINTS" : "REACH 10 WUMPA");
+	int pages = AP_TrackerListPages(count);
+	if (ap_tracker.list_page >= pages) ap_tracker.list_page = 0;
+	int first = ap_tracker.list_page * AP_TRACKER_LIST_ROWS;
+	char line[384];
+	if (count <= 0) {
+		const char *empty = !hints ? "NO PER-TRACK CHECKS" :
+			!ap_net_is_connected() ? "OFFLINE" : count == AP_HINTS_WAITING ? "WAITING FOR SERVER" :
+			count == AP_HINTS_UNAVAILABLE ? "SERVER HINTS UNAVAILABLE" : "NO SAVED HINTS YET";
+		AP_TrackerText(empty, 54, 160, 23, TRACKER_WHITE, 1140);
+	} else {
+		snprintf(line, sizeof line, "%d %s    PAGE %d OF %d", count, hints ? "SAVED HINTS" : "CHECKS",
+		         ap_tracker.list_page + 1, pages);
+		AP_TrackerText(line, 54, 114, 18, TRACKER_MINT, 570);
+		AP_TrackerText("ROUTES MAY STILL BE LOCKED", 735, 114, 17, TRACKER_UNKNOWN, 480);
+	}
+	for (int i = first; i < first + AP_TRACKER_LIST_ROWS && i < count; ++i) {
+		int y = 154 + (i - first) * 90;
+		int64_t code;
+		int done;
+		if (hints) {
+			APNetHint row;
+			if (!ap_net_hint(i, &row)) continue;
+			done = row.found;
+			code = row.local_check ? row.location : 0;
+			snprintf(line, sizeof line, "%s  FOR  %s", row.item, row.local_item ? "YOU" : row.recipient);
+			AP_TrackerText(line, 195, y, 22, done ? TRACKER_GRAY : TRACKER_GOLD, 1000);
+			snprintf(line, sizeof line, "%s  /  %s", row.local_check ? "YOUR WORLD" : row.finder, row.check);
+			AP_TrackerText(line, 195, y + 26, 19, TRACKER_WHITE, 1000);
+		} else {
+			code = codes[i];
+			done = AP_ContentCodeChecked(code);
+			AP_TrackerText(ap_content_plan_check_title(code), 195, y, 22, done ? TRACKER_GRAY : TRACKER_WHITE, 1000);
+		}
+		AP_TrackerText(done ? "FOUND" : "PENDING", 54, y, 18, done ? TRACKER_GRAY : TRACKER_MINT, 123);
+		if (!code) continue;
+		int routes;
+		const ctr_tracker_route *path = ap_content_plan_routes(code, &routes);
+		if (!routes) continue;
+		int n = (ap_tracker.route_index % routes + routes) % routes;
+		int routeY = y + (hints ? 51 : 31);
+		if (routes > 1) {
+			snprintf(line, sizeof line, "%d / %d", n + 1, routes);
+			AP_TrackerText(line, 54, routeY, 18, TRACKER_GOLD, 123);
+		}
+		line[0] = 0;
+		AP_TrackerRouteText(path[n].node, path[n].leg, line, sizeof line);
+		AP_TrackerText(line, 195, routeY, 18, TRACKER_MINT, 1000);
+	}
+	AP_TrackerText(NativeMenu_Labels("L1/R1 TABS   UP/DOWN PAGE   LEFT/RIGHT OTHER ROUTES   ^ BACK"),
+	               32, 744, 16, TRACKER_WHITE, 1210);
+}
+
 static void AP_TrackerDrawListTab(void)
 {
+	if (ap_tracker.tab == AP_TRACKER_TAB_HINTS || ap_tracker.tab == AP_TRACKER_TAB_WUMPA) {
+		AP_TrackerDrawRoutes(ap_tracker.tab == AP_TRACKER_TAB_HINTS);
+		return;
+	}
 	if (ap_tracker.tab == AP_TRACKER_TAB_RACERS) AP_TrackerDrawRacers();
 	else AP_TrackerDrawItems();
-	AP_TrackerText(AP_TrackerTabShown(AP_TRACKER_TAB_RACERS) ? NativeMenu_Labels("L1/R1 HUBS, RACERS, ITEMS   MOUSE < > TABS   ^ BACK")
-		: NativeMenu_Labels("L1/R1 HUBS, ITEMS   MOUSE < > TABS   ^ BACK"), 32, 744, 16, TRACKER_WHITE, 1210);
+	AP_TrackerText(AP_TrackerWumpaCount() ? NativeMenu_Labels("L1/R1 TABS INCLUDING 10 WUMPA AND HINTS   MOUSE < > TABS   ^ BACK")
+		: NativeMenu_Labels("L1/R1 TABS INCLUDING HINTS   MOUSE < > TABS   ^ BACK"), 32, 744, 16, TRACKER_WHITE, 1210);
 }
 
 static void AP_TrackerDraw(void)
@@ -1540,6 +1870,15 @@ static void AP_TrackerDraw(void)
 	if (ap_tracker.shop_open) AP_TrackerDrawShop();
 }
 
+static void AP_TrackerRender(void)
+{
+	ap_tracker_draw.count = ap_tracker_draw.changed = ap_tracker_draw.overflow = 0;
+	AP_TrackerDraw();
+	if (!ap_tracker_draw.overflow && (ap_tracker_draw.changed || ap_tracker_draw.count != ap_tracker_draw.previous))
+		AP_TrackerRepaint();
+	ap_tracker_draw.previous = ap_tracker_draw.overflow ? -1 : ap_tracker_draw.count;
+}
+
 int AP_TrackerOpen(void) { return ap_tracker.open; }
 /* The hub pause menu's TRACKER row. The request is consumed by the next
  * AP_TrackerMenuFrame, which opens the tracker only in the same pause context
@@ -1553,6 +1892,9 @@ int AP_TrackerAvailable(void)
 }
 static void AP_TrackerClose(void)
 {
+#ifdef CTR_AP_LAP_UPLOAD
+	tracker_report.stage = REPORT_CLOSED;
+#endif
 	ap_tracker.open=0; ap_tracker.pinned=0; ap_tracker.acts_open=0; ap_tracker.checks_open=0; ap_tracker.shop_open=0;
 	if(g_window && (SDL_GetWindowFlags(g_window)&SDL_WINDOW_FULLSCREEN)) SDL_HideCursor();
 }
@@ -1588,6 +1930,14 @@ int AP_TrackerMenuFrame(void)
 		/* The detail page owns Back and shoulder buttons, including Start. */
 		int pages=AP_TrackerChecksPages(&ap_tracker.nodes[ap_tracker.focus]);
 		ap_tracker.checks_page%=pages;
+#ifdef CTR_AP_LAP_UPLOAD
+		if (tracker_report.stage) AP_TrackerReportInput(tap);
+		else if (tap & BTN_SQUARE && !(tap & (BTN_TRIANGLE | BTN_START)) && ap_tracker.count && ap_content_plan_active()) {
+			AP_TrackerNode *n = &ap_tracker.nodes[ap_tracker.focus];
+			const ctr_content_pad *pad = AP_TrackerChecksPad(n);
+			if (n->kind != 4 && (!pad || !pad->crystal)) AP_TrackerReportOpen(n);
+		} else
+#endif
 		if(tap&(BTN_TRIANGLE|BTN_START)) ap_tracker.checks_open=0;
 		else if(tap&(BTN_L1|BTN_R1)) {
 			ap_tracker.checks_page=(ap_tracker.checks_page+((tap&BTN_L1)?pages-1:1))%pages;
@@ -1613,9 +1963,8 @@ int AP_TrackerMenuFrame(void)
 		}
 	} else {
 		if(tap&(BTN_TRIANGLE|BTN_START)) { AP_TrackerClose(); return 1; }
-		int racersOn=AP_TrackerRacersOn(), step=0;
-		/* A seed swap while open can take the RACERS tab away; land on the map. */
-		ap_tracker.tab=AP_TrackerTabSettlePure(ap_tracker.tab,ap_tracker.hub,racersOn,1);
+		int racersOn=AP_TrackerRacersOn(), wumpaOn=AP_TrackerWumpaCount(), step=0;
+		ap_tracker.tab=AP_TrackerTabSettlePure(ap_tracker.tab,ap_tracker.hub,racersOn,wumpaOn);
 		if(tap&(BTN_L1|BTN_R1)) step=(tap&BTN_L1)?-1:1;
 		if(!step && (buttons&SDL_BUTTON_LMASK) && !(ap_tracker.mouse_buttons&SDL_BUTTON_LMASK)) {
 			int vx,vy,vw,vh;
@@ -1626,13 +1975,21 @@ int AP_TrackerMenuFrame(void)
 			}
 		}
 		if(step) {
-			ap_tracker.tab=AP_TrackerTabStepPure(ap_tracker.tab,step,racersOn,1);
+			ap_tracker.tab=AP_TrackerTabStepPure(ap_tracker.tab,step,racersOn,wumpaOn);
+			ap_tracker.list_page = ap_tracker.route_index = 0;
 			if(ap_tracker.tab<AP_TRACKER_TAB_HUBS) ap_tracker.hub=ap_tracker.tab;
 			ap_tracker.pinned=0; ap_tracker.acts_open=0; AP_TrackerBuildNodes(1);
 		}
 		if(ap_tracker.tab>=AP_TRACKER_TAB_HUBS) {
-			/* RACERS and ITEMS are read-only lists: no focus, pinning or map
-			 * hit-testing, so the hidden map keeps its hub, focus and pin. */
+			if (ap_tracker.tab == AP_TRACKER_TAB_HINTS || ap_tracker.tab == AP_TRACKER_TAB_WUMPA) {
+				int pages = AP_TrackerListPages(ap_tracker.tab == AP_TRACKER_TAB_HINTS ? ap_net_hint_count() : wumpaOn);
+				if (tap & (BTN_UP | BTN_DOWN)) {
+					ap_tracker.list_page = (ap_tracker.list_page + ((tap & BTN_UP) ? pages - 1 : 1)) % pages;
+					ap_tracker.route_index = 0;
+				} else if (tap & (BTN_LEFT | BTN_RIGHT)) {
+					ap_tracker.route_index += (tap & BTN_LEFT) ? -1 : 1;
+				}
+			}
 		} else {
 			if ((tap&BTN_R2) && AP_TrackerShopPages()) {
 				ap_tracker.shop_open=1;
@@ -1679,16 +2036,17 @@ int AP_TrackerMenuFrame(void)
 		ap_tracker.checks_page%=AP_TrackerChecksPages(&ap_tracker.nodes[ap_tracker.focus]);
 		ap_tracker.checks_detail%=AP_TrackerChecksDetails(&ap_tracker.nodes[ap_tracker.focus]);
 	}
-	AP_TrackerDraw(); return 1;
+	AP_TrackerRender(); return 1;
 }
 void AP_TrackerPresent(void)
 {
 	if(ap_tracker.open && (!sdata->gGT || !(sdata->gGT->gameMode1&PAUSE_1) || !ctr_cfg_active())) AP_TrackerClose();
-	if(ap_tracker.open && ap_tracker.canvas) NativeRenderer_PresentOverlayRGBA((const unsigned char *)ap_tracker.canvas,TRACKER_W,TRACKER_H);
+	if(ap_tracker.open && ap_tracker.canvas) NativeRenderer_PresentOverlayRGBA((const unsigned char *)ap_tracker.canvas,TRACKER_W,TRACKER_H,ap_tracker_revision);
 }
 void AP_TrackerShutdown(void)
 {
 	int h,f,c; AP_TrackerClose();
+	ap_tracker_draw.previous = -1;
 	for(h=0;h<5;h++) free(ap_tracker.hubs[h].pixels);
 	for(f=0;f<2;f++) for(c=0;c<96;c++) free(ap_tracker.glyphs[f][c].pixels);
 	free(ap_tracker.canvas); memset(&ap_tracker,0,sizeof ap_tracker);

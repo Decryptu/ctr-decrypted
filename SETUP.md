@@ -261,8 +261,15 @@ changing how the opponents drive.
    no eligible lap was saved.
 
 Files are named `navpath-<track-number>-<recording-number>.navlap`. New recordings
-use an unused number and preserve earlier files. Nothing is uploaded. Turning
-recording off during a race discards its unsaved laps.
+use an unused number and preserve earlier files. **Save AI Lap Recordings**
+controls local recording files only. **Auto-share AI laps** can still send
+new qualifying laps to AP-Pie when local recording is off. You can also
+pick recordings yourself with **Upload AI Laps** and confirm each upload.
+
+**Share Relic attempts** is a separate choice. Turning either sharing option
+off clears its waiting submissions. A transfer already underway may finish.
+Manual uploads, automatic laps and Relic attempts use separate identifiers.
+Keep the upload key and consent files private.
 
 ### Use recordings
 
@@ -433,7 +440,28 @@ moment the install was cut off, the game does not start because no
 same step by hand works for any file whose `.old` copy is still there (for
 example `ctr.apworld.old` back to `ctr.apworld`, or the `solo-runtime.old`
 folder back to `solo-runtime` after removing the new one). Your `config.ini`,
-saves, solo seeds and the disc image are never touched by an update.
+`controls.ini`, saves, solo seeds and the disc image stay in place during an in-game update.
+
+If options or bindings revert after a restart, check the folder containing the
+executable you actually launched. Make sure your account can write there.
+On Windows, open Properties for the affected `config.ini` or `controls.ini` and
+clear Read-only if you want to save changes. Keep your existing files when
+upgrading manually. Change one option, exit normally and reopen the same copy
+to confirm it stuck.
+
+## Finding checks and reading the Relic clock
+
+On the enlarged Adventure map, use L1/R1 to reach **Received Hints**.
+The server supplies the list, so reopening it costs no hint points. Pending
+hints appear first. For local checks, follow the hub and physical pad shown
+under the check. A cup route also gives the leg number. A route can still
+be locked. Rooms with per-track Wumpa checks have a **Reach 10 Wumpa** tab.
+Use Up/Down to turn pages and Left/Right to see alternate routes.
+
+In a Relic race, **Freeze** shows how many seconds of stopped clock time
+remain. A penalty adds to your race time even while the clock is frozen.
+Cycling crates brighten before a visible change for up to 0.6 seconds,
+limited to half the current interval.
 
 ## Playing solo, without a server
 
@@ -464,6 +492,11 @@ for a save in **Options → Connection**.
 - **Import YAML file** takes a YAML you made with the [YAML builder](https://decryptu.github.io/ctr-decrypted/builder.html).
 - Your solo seeds are listed with their progress. Cross resumes one; Square shows
   its details and lets you delete it.
+- In the details of a single-player room you generated, choose **New seed
+  with same settings** to reuse its saved YAML. Random options roll again.
+  The new room opens on its own details page. The old room and its save
+  stay intact. Keep the original custom tracks installed. For imported
+  rooms, use the original YAML instead.
 - **Import room file** accepts a generated `.archipelago` or `AP_*.zip` with one
   to four players, all playing Crash Team Racing.
 - To create a local multiworld, open **Players** on the **Review** screen. Set

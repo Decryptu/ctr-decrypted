@@ -139,6 +139,7 @@ typedef struct
 	int timeCrateHeight;
 	// The racer VRAM bank, sampled by primitives tagged NATIVE_TPAGE_RACER_BANK.
 	TextureID racerBankTexture;
+	TextureID relicTextures[AP_RELIC_TEXTURE_PAGES];
 
 	int drawPrimMode;
 	bool psxDrawMaskSet;
@@ -222,6 +223,12 @@ void NativeGpu_SetTimeCrateTexture(unsigned int texture, int width, int height)
 	s_gpu.timeCrateTexture = (TextureID)texture;
 	s_gpu.timeCrateWidth = width;
 	s_gpu.timeCrateHeight = height;
+}
+
+void NativeGpu_SetRelicTexture(unsigned page, unsigned int texture)
+{
+	if (page >= 1 && page <= AP_RELIC_TEXTURE_PAGES)
+		s_gpu.relicTextures[page - 1] = (TextureID)texture;
 }
 
 void ClearSplits(void)
@@ -1492,9 +1499,18 @@ internal void AddSplit(bool semiTrans, bool textured, bool framebufferFeedback)
 	}
 	else if ((tpage & AP_TPAGE_TIME_CRATE_BITS) == AP_TPAGE_TIME_CRATE_BITS && nativeTag == AP_TPAGE_SIDELOAD_BIT)
 	{
-		sideloadTexture = s_gpu.timeCrateTexture;
-		sideloadWidth = s_gpu.timeCrateWidth;
-		sideloadHeight = s_gpu.timeCrateHeight;
+		unsigned page = tpage & 0x1f;
+		if (page >= 1 && page <= AP_RELIC_TEXTURE_PAGES)
+		{
+			sideloadTexture = s_gpu.relicTextures[page - 1];
+			sideloadWidth = sideloadHeight = AP_RELIC_TEXTURE_SIZE;
+		}
+		else
+		{
+			sideloadTexture = s_gpu.timeCrateTexture;
+			sideloadWidth = s_gpu.timeCrateWidth;
+			sideloadHeight = s_gpu.timeCrateHeight;
+		}
 	}
 	bool apSideload = textured && (nativeTag != 0) && (nativeTag != NATIVE_TPAGE_RACER_BANK) && sideloadTexture != 0;
 
@@ -1615,7 +1631,38 @@ enum DrawSplitPass
 	DRAW_SPLIT_DEFERRED_BLEND = 2,
 };
 
-static void DrawSplit(const GPUDrawSplit *split, enum DrawSplitPass pass)
+// Decide after CPU uploads and before changing render targets. Adjacent
+// on-screen draws cannot change VRAM. Offscreen transitions and feedback
+// copies retain their original ordering and cannot share this proof.
+internal bool NativeGpu_OnlyOpaquePass(const GPUDrawSplit *split)
+{
+	if (!split->psxTexturedSemiTrans || !split->psxTextureOutputSTP || !split->drawenv.dfe ||
+	    split->textureId != NativeRenderer_GetVRAMTexture() || split->drawenv.clip.w <= 0 ||
+	    split->drawenv.clip.h <= 0 || (split->numVerts != 3 && split->numVerts != 6) ||
+	    split->startVertex < 0 || split->startVertex > s_gpu.vertexIndex - split->numVerts)
+		return false;
+
+	const GrVertex *vertices = s_gpu.vertexBuffer + split->startVertex;
+	for (int i = 1; i < split->numVerts; ++i)
+		if (vertices[i].clut != vertices[0].clut)
+			return false;
+	return NativeRenderer_PaletteHasNoSTP(split->texFormat, vertices[0].clut);
+}
+
+internal bool NativeGpu_SameOpaqueState(const GPUDrawSplit *a, const GPUDrawSplit *b)
+{
+	return a->texFormat == b->texFormat && a->blendMode == b->blendMode &&
+	       a->drawPrimMode == b->drawPrimMode && a->psxDrawMaskSet == b->psxDrawMaskSet &&
+	       a->debugText == b->debugText && a->dispenv.isinter == b->dispenv.isinter &&
+	       a->depthMode == b->depthMode && a->levelDepthPrepass == b->levelDepthPrepass &&
+	       a->levelBlended == b->levelBlended && a->levelAdditiveDeferred == b->levelAdditiveDeferred &&
+	       a->worldInstance == b->worldInstance && a->splitInstance == b->splitInstance &&
+	       a->level == b->level &&
+	       !memcmp(&a->drawenv.clip, &b->drawenv.clip, sizeof(a->drawenv.clip)) &&
+	       !memcmp(&a->dispenv.disp, &b->dispenv.disp, sizeof(a->dispenv.disp));
+}
+
+static void DrawSplit(const GPUDrawSplit *split, enum DrawSplitPass pass, int numVerts, bool onlyOpaquePass)
 {
 	if (split->debugText)
 	{
@@ -1678,19 +1725,27 @@ static void DrawSplit(const GPUDrawSplit *split, enum DrawSplitPass pass)
 		// so draw this primitive-sized split twice with shader-side STP masks.
 		NativeRenderer_SetBlendMode(BM_NONE);
 		NativeRenderer_SetPSXTextureSemiTransPass(1);
-		NativeRenderer_DrawTriangles(split->startVertex, split->numVerts / 3);
+		NativeRenderer_DrawTriangles(split->startVertex, numVerts / 3);
 
 		if (!split->levelAdditiveDeferred)
 		{
-			// Retail textures can contain both opaque and blended texels in one
-			// face. Only the opaque pass contributes to the depth buffer.
-			if (split->depthMode == NATIVE_DEPTH_TEST_WRITE)
+			if (!onlyOpaquePass)
 			{
-				NativeRenderer_SetDepthMode(split->worldInstance ? NATIVE_DEPTH_TEST : NATIVE_DEPTH_OFF);
+				// Retail textures can contain both opaque and blended texels in one
+				// face. Only the opaque pass contributes to the depth buffer.
+				if (split->depthMode == NATIVE_DEPTH_TEST_WRITE)
+				{
+					NativeRenderer_SetDepthMode(split->worldInstance ? NATIVE_DEPTH_TEST : NATIVE_DEPTH_OFF);
+				}
+				NativeRenderer_SetBlendMode(split->blendMode);
+				NativeRenderer_SetPSXTextureSemiTransPass(2);
+				NativeRenderer_DrawTriangles(split->startVertex, numVerts / 3);
 			}
-			NativeRenderer_SetBlendMode(split->blendMode);
-			NativeRenderer_SetPSXTextureSemiTransPass(2);
-			NativeRenderer_DrawTriangles(split->startVertex, split->numVerts / 3);
+			else
+			{
+				// Leave exactly the same blend and uniform state for the next draw.
+				NativeRenderer_SetBlendMode(split->blendMode);
+			}
 		}
 
 		NativeRenderer_SetPSXTextureSemiTransPass(0);
@@ -1699,7 +1754,7 @@ static void DrawSplit(const GPUDrawSplit *split, enum DrawSplitPass pass)
 	{
 		NativeRenderer_SetBlendMode(split->blendMode);
 		NativeRenderer_SetPSXTextureSemiTransPass(0);
-		NativeRenderer_DrawTriangles(split->startVertex, split->numVerts / 3);
+		NativeRenderer_DrawTriangles(split->startVertex, numVerts / 3);
 	}
 
 	if (split->debugText)
@@ -1719,9 +1774,9 @@ static void DrawDeferredLevelSplits(int start, int end)
 	{
 		const GPUDrawSplit *split = &s_gpu.splits[i];
 		if (split->levelBlended)
-			DrawSplit(split, DRAW_SPLIT_NORMAL);
+			DrawSplit(split, DRAW_SPLIT_NORMAL, split->numVerts, false);
 		else if (split->levelAdditiveDeferred)
-			DrawSplit(split, DRAW_SPLIT_DEFERRED_BLEND);
+			DrawSplit(split, DRAW_SPLIT_DEFERRED_BLEND, split->numVerts, false);
 	}
 }
 
@@ -1787,7 +1842,7 @@ internal void DrawPendingSplits(bool earlyFlush)
 		// replacing it as the OT is painted. Near ties retain the authored
 		// order of overlapping wall trim and pads, even across quads.
 		if (s_gpu.splits[i].levelDepthPrepass)
-			DrawSplit(&s_gpu.splits[i], DRAW_SPLIT_DEPTH_ONLY);
+			DrawSplit(&s_gpu.splits[i], DRAW_SPLIT_DEPTH_ONLY, s_gpu.splits[i].numVerts, false);
 	}
 	NativeRenderer_SetDepthMode(NATIVE_DEPTH_OFF);
 	int firstDeferred = 1;
@@ -1803,7 +1858,26 @@ internal void DrawPendingSplits(bool earlyFlush)
 			firstDeferred = i + 1;
 		}
 		if (!split->levelBlended)
-			DrawSplit(split, DRAW_SPLIT_NORMAL);
+		{
+			int count = split->numVerts;
+			const bool onlyOpaquePass = NativeGpu_OnlyOpaquePass(split);
+			if (onlyOpaquePass && i != lastLevel)
+			{
+				// Submit consecutive opaque-only splits in one draw call, stopping
+				// before any split-instance or end-of-level deferred flush boundary.
+				while (i < s_gpu.splitIndex && i < lastLevel)
+				{
+					const GPUDrawSplit *next = &s_gpu.splits[i + 1];
+					if (next->startVertex != split->startVertex + count ||
+					    next->splitInstance || next->levelBlended ||
+					    !NativeGpu_SameOpaqueState(split, next) || !NativeGpu_OnlyOpaquePass(next))
+						break;
+					count += next->numVerts;
+					++i;
+				}
+			}
+			DrawSplit(split, DRAW_SPLIT_NORMAL, count, onlyOpaquePass);
+		}
 		if (i == lastLevel)
 			DrawDeferredLevelSplits(firstDeferred, i + 1);
 	}

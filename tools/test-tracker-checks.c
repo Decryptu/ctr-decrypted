@@ -2,6 +2,9 @@
 /* Exercise the production gatherer, including the garage path that used to
  * omit Reach 10 Wumpa entirely. Optional capture uses the same draw function. */
 #include <assert.h>
+#ifndef CTR_AP_LAP_UPLOAD
+#define CTR_AP_LAP_UPLOAD
+#endif
 #include <SDL3/SDL.h>
 #include <common.h>
 #include <platform/native_gpu.h>
@@ -32,6 +35,15 @@ static ctr_content_sanity sanity;
 static int active=1;
 static int64_t checked_code;
 static int64_t absent_code;
+static unsigned room_revision;
+static int submitted, reported_code, reported_reason, accept_report;
+unsigned int ctr_cfg_parse_revision(void) { return room_revision; }
+int AP_LogicManual(int location, int reason) {
+    ++submitted;
+    reported_code = location;
+    reported_reason = reason;
+    return accept_report;
+}
 static int64_t pending_sanity_code;
 static int64_t stat_gated_code;
 static int cup_sanity_route;
@@ -58,6 +70,29 @@ AP_WinLogicEnv AP_LocationLogicEnv(void) {
 }
 int ap_net_location_exists(long long code) { return code>0 && code!=absent_code; }
 int ap_net_location_checked(long long code) { return code == checked_code; }
+int ap_net_is_connected(void) { return 1; }
+int ap_net_hint_count(void) { return 2; }
+int ap_net_hint(int i, APNetHint *out) {
+    *out = (APNetHint){.found=i, .local_check=1, .local_item=1, .location=35016118,
+                       .check="TURBO TRACK: REACH 10 WUMPA", .item="BOOST"};
+    return 1;
+}
+const char *ap_content_plan_check_title(int64_t code) {
+    assert(code==35016118);
+    return "TURBO TRACK: REACH 10 WUMPA";
+}
+const int64_t *ap_content_plan_wumpa_checks(int *count) {
+    static int64_t codes[] = {35016118};
+    *count = 1;
+    return codes;
+}
+const ctr_tracker_route *ap_content_plan_routes(int64_t code, int *count) {
+    static const ctr_tracker_route path[] = {{5, 2}};
+    assert(code==35016118);
+    *count = 1;
+    return path;
+}
+static ctr_content_pad yellow = {.physical=5, .cup=1, .hub=THE_LOST_RUINS, .display_name="YELLOW GEM CUP"};
 static int shared_pending, cup_pickups_pending;
 int AP_ContentPadSharedChecks(const ctr_content_pad *pad, unsigned modes, ap_pad_shared_check *out) {
     if (pad == &pads[1]) {
@@ -83,6 +118,7 @@ int AP_ContentCupLegSharedChecks(const ctr_content_pad *pad, int leg, ap_pad_sha
 
 int ap_content_plan_active(void) { return active; }
 const ctr_content_pad *ap_content_plan_pad(int physical) {
+    if (physical==5) return &yellow;
     if (physical==7) return &pads[0];
     if (physical==100 || physical==1000) return &pads[1];
     return NULL;
@@ -152,8 +188,10 @@ static void capture_panel(const char *prefix, const char *name, void (*draw)(voi
     char path[1024];
     snprintf(path,sizeof path,"%s-%s.rgba",prefix,name);
     FILE *f=fopen(path,"wb"); assert(f);
+    ap_tracker_draw.count = 0;
     AP_TrackerRect(0,0,TRACKER_W,TRACKER_H,AP_TrackerRGBA(20,27,35,255));
     draw();
+    AP_TrackerRepaint();
     assert(fwrite(ap_tracker.canvas,4,TRACKER_W*TRACKER_H,f)==TRACKER_W*TRACKER_H);
     fclose(f);
 }
@@ -162,6 +200,7 @@ static void capture(const char *prefix, const char *name) {
 }
 
 static int panel_has_colour(int x, int y, uint32_t colour) {
+    AP_TrackerRepaint();
     for (int dy = 0; dy < 18; ++dy)
         for (int dx = 0; dx < 20; ++dx)
             if (ap_tracker.canvas[(y + dy) * TRACKER_W + x + dx] == colour) return 1;
@@ -169,6 +208,7 @@ static int panel_has_colour(int x, int y, uint32_t colour) {
 }
 
 static void marker_tests(void) {
+    ap_tracker_draw.count = 0;
     ap_tracker.canvas = calloc(TRACKER_W * TRACKER_H, 4);
     assert(ap_tracker.canvas);
     for (int state = 0; state < 3; ++state) {
@@ -185,16 +225,19 @@ static void marker_tests(void) {
 }
 
 static void wumpa_mark_test(void) {
+    ap_tracker_draw.count = 0;
     ap_tracker.canvas = calloc(TRACKER_W * TRACKER_H, 4);
     assert(ap_tracker.canvas);
     /* Drawing with no room location must leave even the tick area untouched. */
     absent_code = 100;
     AP_TrackerDrawWumpaMark(0,0,100,0);
     AP_TrackerDrawWumpaMark(0,0,0,1);
+    AP_TrackerRepaint();
     for (int i=0;i<TRACKER_W*TRACKER_H;i++) assert(!ap_tracker.canvas[i]);
     absent_code = 0;
     checked_code = 100;
     AP_TrackerDrawWumpaMark(0,0,100,1);
+    AP_TrackerRepaint();
     int pixels=0;
     for (int i=0;i<TRACKER_W*TRACKER_H;i++) pixels += ap_tracker.canvas[i] != 0;
     assert(pixels);
@@ -212,8 +255,10 @@ static void cup_card_test(void) {
     for (int mask=0;mask<4;mask++) {
         shared_pending = mask & 1;
         cup_pickups_pending = (mask >> 1) & 1;
+        ap_tracker_draw.count = 0;
         AP_TrackerRect(0,0,376,126,0);
         AP_TrackerDrawContentNode(&node,0,0);
+        AP_TrackerRepaint();
         int green=0, white=0;
         for (int y=62;y<83;y++) for (int x=312;x<338;x++) {
             uint32_t pixel = ap_tracker.canvas[y*TRACKER_W+x];
@@ -246,6 +291,19 @@ static void pictures(const char *font, const char *prefix) {
     sanity.locations[2][0]=107; checked_code=102;
     ap_tracker.hub=1; ap_tracker.checks_page=0;
     capture(prefix,"track");
+    pads[0].box_count=1; pads[0].box_locations[0]=201;
+    pads[0].letter_locations[1]=202;
+    AP_TrackerReportOpen(n);
+    AP_TrackerReportInput(BTN_RIGHT);
+    AP_TrackerReportInput(BTN_RIGHT);
+    AP_TrackerReportInput(BTN_DOWN);
+    capture(prefix,"report-pick");
+    AP_TrackerReportInput(BTN_CROSS);
+    capture(prefix,"report-reason");
+    AP_TrackerReportInput(BTN_CROSS);
+    capture(prefix,"report-confirm");
+    tracker_report.stage=REPORT_CLOSED;
+    pads[0].box_count=0; pads[0].box_locations[0]=pads[0].letter_locations[1]=0;
     n->kind=3; n->physical=-1; strcpy(n->title,"RIPPER ROO"); strcpy(n->pad,"ROO'S TUBES");
     bosses.wumpa[0]=100; capture(prefix,"boss");
     n->kind=2; n->physical=100; strcpy(n->title,"RED GEM CUP");
@@ -359,6 +417,10 @@ static void pictures(const char *font, const char *prefix) {
     absent_code = 35025005;
     ap_tracker.tab = AP_TRACKER_TAB_RACERS;
     capture_panel(prefix, "tw1-racers", AP_TrackerDrawListTab);
+    ap_tracker.tab = AP_TRACKER_TAB_HINTS;
+    capture_panel(prefix, "hints", AP_TrackerDrawListTab);
+    ap_tracker.tab = AP_TRACKER_TAB_WUMPA;
+    capture_panel(prefix, "wumpa-routes", AP_TrackerDrawListTab);
     ctr_wumpa_shop.state = AP_WUMPA_SHOP_VALID;
     ctr_wumpa_shop.slots = 4;
     strings[0] = "GLACIER PARK";
@@ -724,9 +786,71 @@ static void reward_tests(void) {
     memset(bosses.lap,0,sizeof bosses.lap);
     puts("tracker rewards: named race families, absent membership, old optional fields, distinct cup legs, shared codes, boss cups and Final Challenge pass");
 }
+static void report_tests(AP_TrackerNode *node) {
+    pads[0].box_count=2; pads[0].box_spots=1;
+    pads[0].box_locations[0]=201; pads[0].box_number[0]=14;
+    pads[0].box_locations[1]=202; pads[0].box_number[1]=32;
+    pads[0].letter_locations[2]=203; pads[0].letter_glyphs[2]='X';
+    absent_code=202;
+    AP_TrackerReportOpen(node);
+    assert(tracker_report.count==7 && tracker_report.picks[0].number==14);
+    assert(tracker_report.picks[1].number=='X' && tracker_report.picks[1].code==203);
+    assert(tracker_report.picks[2].code==checked_code && tracker_report.picks[4].number==80);
+    assert(tracker_report.picks[5].number==2 && tracker_report.picks[6].number==32);
+    AP_TrackerReportInput(BTN_UP); assert(tracker_report.index==6);
+    AP_TrackerReportInput(BTN_LEFT); assert(tracker_report.index==5);
+    AP_TrackerReportInput(BTN_RIGHT); assert(tracker_report.index==6);
+    AP_TrackerReportInput(BTN_DOWN); assert(tracker_report.index==0);
+    AP_TrackerReportInput(BTN_R1); assert(tracker_report.index==1);
+    AP_TrackerReportInput(BTN_L1); assert(tracker_report.index==0);
+    AP_TrackerReportInput(BTN_DOWN);
+    AP_TrackerReportInput(BTN_CROSS);
+    AP_TrackerReportInput(BTN_UP); assert(tracker_report.reason==3);
+    AP_TrackerReportInput(BTN_UP); assert(tracker_report.reason==2);
+    AP_TrackerReportInput(BTN_CIRCLE);
+    AP_TrackerReportInput(BTN_CROSS);
+    assert(tracker_report.stage==REPORT_CONFIRM && !submitted);
+    AP_TrackerReportInput(BTN_SQUARE|BTN_TRIANGLE);
+    assert(tracker_report.stage==REPORT_REASON && !submitted);
+    AP_TrackerReportInput(BTN_CROSS);
+    ++room_revision;
+    AP_TrackerReportInput(BTN_SQUARE);
+    assert(tracker_report.stage==REPORT_CLOSED && !submitted);
+    for (accept_report=0;accept_report<2;++accept_report) {
+        AP_TrackerReportOpen(node);
+        AP_TrackerReportInput(BTN_DOWN);
+        AP_TrackerReportInput(BTN_CROSS);
+        AP_TrackerReportInput(BTN_DOWN);
+        AP_TrackerReportInput(BTN_CROSS);
+        AP_TrackerReportInput(BTN_SQUARE);
+        AP_TrackerReportInput(BTN_SQUARE);
+        assert(submitted==1+accept_report && reported_code==203 && reported_reason==2);
+        assert(tracker_report.stage==(accept_report?REPORT_QUEUED:REPORT_FAILED));
+        AP_TrackerReportInput(BTN_START);
+        assert(!tracker_report.stage);
+    }
+    pads[0].box_count=pads[0].box_spots=0;
+    pads[0].box_locations[0]=pads[0].box_locations[1]=pads[0].letter_locations[2]=0;
+    pads[0].letter_glyphs[2]=0; absent_code=0;
+    for (int i=0;i<6;++i) sanity.locations[2][i]=301+i;
+    AP_TrackerReportOpen(node);
+    AP_TrackerReportInput(BTN_R1); assert(tracker_report.index==10);
+    AP_TrackerReportInput(BTN_L1); assert(tracker_report.index==0);
+    for (int i=0;i<6;++i) sanity.locations[2][i]=0;
+    tracker_report.stage=REPORT_CLOSED;
+    puts("tracker logic reports: five families, sparse IDs, explicit confirmation, cancel, stale room and queue result pass");
+}
+
 int main(int argc,char **argv) {
     AP_TrackerNode node={0}; AP_TrackerCheckCount rows[AP_TRACKER_PICKUP_ROWS + AP_TRACKER_SHARED_ROWS];
     char title[160],route[256];
+    char *strings[] = {"PAPU'S PYRAMID", "LOST RUINS"};
+    sdata->lngStrings = strings;
+    data.metaDataLEV[THE_LOST_RUINS].name_LNG = 1;
+    AP_TrackerRouteText(5, 2, route, sizeof route);
+    assert(!strcmp(route, "LOST RUINS  /  PAPU'S PYRAMID PAD  /  YELLOW GEM CUP  /  LEG 2 OF 4"));
+    data.metaDataLEV[THE_LOST_RUINS].name_LNG = 0;
+    assert(AP_TrackerListPages(-1)==1 && AP_TrackerListPages(6)==1 && AP_TrackerListPages(7)==2);
     wumpa_mark_test();
     cup_card_test();
     node.physical=7; strcpy(node.title,"ROO'S TUBES");
@@ -737,6 +861,7 @@ int main(int argc,char **argv) {
     sanity.locations[0][0]=102; sanity.locations[0][2]=103; sanity.locations[0][79]=104;
     sanity.locations[1][1]=105; sanity.locations[2][31]=106;
     checked_code=102;
+    report_tests(&node);
     AP_TrackerChecksBuild(&node,ap_tracker.checks_page,rows,title,sizeof title,route,sizeof route);
     expect(&rows[0],1,0,1,0,0); expect(&rows[1],3,1,1,0,1);
     expect(&rows[2],1,0,0,1,0); expect(&rows[3],1,0,1,0,0);
@@ -767,6 +892,9 @@ int main(int argc,char **argv) {
     strcpy(pads[1].legs[2].room_title,"CRASH COVE (CUSTOM)");
     AP_TrackerChecksBuild(&node,ap_tracker.checks_page,rows,title,sizeof title,route,sizeof route);
     assert(!strcmp(title,"CRASH COVE (CUSTOM)"));
+    AP_TrackerReportOpen(&node);
+    assert(tracker_report.count==5 && !strcmp(tracker_report.title,title));
+    tracker_report.stage=REPORT_CLOSED;
     pads[1].legs[2].room_title[0]=0;
     ap_tracker.checks_page=1;
     AP_TrackerChecksBuild(&node,ap_tracker.checks_page,rows,title,sizeof title,route,sizeof route);
@@ -779,6 +907,9 @@ int main(int argc,char **argv) {
     AP_TrackerChecksBuild(&node,ap_tracker.checks_page,rows,title,sizeof title,route,sizeof route);
     expect(&rows[0],1,1,0,0,0); expect(&rows[1],3,0,1,1,1);
     assert(strstr(route,"BOSS RACE"));
+    AP_TrackerReportOpen(&node);
+    assert(tracker_report.count==5 && tracker_report.picks[4].code==106);
+    tracker_report.stage=REPORT_CLOSED;
     bosses.cup[0]=1; ap_tracker.checks_page=2;
     AP_TrackerChecksBuild(&node,ap_tracker.checks_page,rows,title,sizeof title,route,sizeof route);
     expect(&rows[0],1,1,0,0,0); assert(AP_TrackerChecksPages(&node)==4);

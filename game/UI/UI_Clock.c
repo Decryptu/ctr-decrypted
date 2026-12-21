@@ -186,10 +186,16 @@ void UI_DrawRaceClock(s16 labelPosX, s16 labelPosY, u32 flags, struct Driver *dr
 
 #ifdef CTR_NATIVE
 	// Races of 7 laps or more (native offers up to 9) get the tens-of-minutes digit.
-	if (gGT->numLaps >= UI_RACE_CLOCK_EXTENDED_MINUTE_LAP_COUNT)
+	int longClock = gGT->numLaps >= UI_RACE_CLOCK_EXTENDED_MINUTE_LAP_COUNT;
 #else
-	if (gGT->numLaps == UI_RACE_CLOCK_EXTENDED_MINUTE_LAP_COUNT)
+	int longClock = gGT->numLaps == UI_RACE_CLOCK_EXTENDED_MINUTE_LAP_COUNT;
 #endif
+#if defined(CTR_AP) && defined(CTR_CUSTOM_TRACKS)
+	// Penalties alone can push a three-lap relic race past ten minutes.
+	if (msElapsed >= 10 * MINUTE && AP_RelicRuntimeActive())
+		longClock = 1;
+#endif
+	if (longClock)
 	{
 		// less than 99:59:99
 		if (timeElapsed / UI_RACE_CLOCK_TICKS_PER_TEN_MINUTES < UI_RACE_CLOCK_MAX_DISPLAY_DIGIT)
@@ -200,7 +206,6 @@ void UI_DrawRaceClock(s16 labelPosX, s16 labelPosY, u32 flags, struct Driver *dr
 		}
 	}
 
-	// if numLaps is not 7
 	else
 	{
 		// less than 9:59:99
@@ -278,11 +283,7 @@ void UI_DrawRaceClock(s16 labelPosX, s16 labelPosY, u32 flags, struct Driver *dr
 		timeColor = (u16)((FPS_HALF(gGT->timer) & 2) == 0) << 2;
 	}
 
-#ifdef CTR_NATIVE
-	if (gGT->numLaps >= UI_RACE_CLOCK_EXTENDED_MINUTE_LAP_COUNT)
-#else
-	if (gGT->numLaps == UI_RACE_CLOCK_EXTENDED_MINUTE_LAP_COUNT)
-#endif
+	if (longClock)
 	{
 		// String for amount of time in total race
 		totalTimeString = rdata.s_timeString_empty;
@@ -293,7 +294,6 @@ void UI_DrawRaceClock(s16 labelPosX, s16 labelPosY, u32 flags, struct Driver *dr
 		strOffset = 1;
 	}
 
-	// if number of laps is not 7
 	else
 	{
 		// String for amount of time in lap

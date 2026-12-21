@@ -110,7 +110,7 @@ void RR_EndEvent_UnlockAward(void)
 
 #ifdef CTR_AP
 #ifdef CTR_CUSTOM_TRACKS
-	if (AP_TrackFillFailed(sdata->gGT))
+	if (AP_TrackFillFailed(sdata->gGT) || AP_RelicRuntimeFailed())
 		return;
 #endif
 	// #49: the Relic Race perfect check reads the same crate counters as the
@@ -129,6 +129,7 @@ void RR_EndEvent_UnlockAward(void)
 		struct Driver *driver;
 		u32 *rewards;
 		s32 rewardBit;
+		s32 raceTime;
 
 		gGT = GAME_TRACKER;
 		driver = gGT->drivers[0];
@@ -137,8 +138,16 @@ void RR_EndEvent_UnlockAward(void)
 		if (driver->numTimeCrates == gGT->timeCratesInLEV)
 		{
 			timeDeduct = RR_RACE_TIME_TEN_SECONDS;
-	}
+		}
+		raceTime = driver->timeElapsedInRace - timeDeduct;
+#if defined(CTR_AP) && defined(CTR_CUSTOM_TRACKS)
+		if (AP_RelicRuntimeActive() && raceTime < 0)
+			raceTime = 0;
+#endif
 
+#ifdef CTR_AP_RELIC_CALIBRATION
+	AP_CalibrationEnd(1, raceTime);
+#endif
 #if defined(CTR_AP) && defined(CTR_CUSTOM_PACKAGES)
 	if (AP_TrackFillOfflineTarget(0) > 0)
 	{
@@ -290,7 +299,7 @@ void RR_EndEvent_DrawHighScore(s16 startX, s32 startY, s16 scoreMode)
 #if defined(CTR_AP) && defined(CTR_CUSTOM_TRACKS)
 	// A content-plan custom track keeps no scores, and the table below would
 	// be its engine host's saved best times.
-	if (CustomTrack_KeepsNoScores(GAME_TRACKER->levelID)
+	if (CustomTrack_KeepsNoScores(GAME_TRACKER->levelID) || AP_RelicRuntimeActive()
 #ifdef CTR_CUSTOM_PACKAGES
 	    || AP_TrackFillOfflineTarget(0) > 0
 #endif
@@ -485,9 +494,12 @@ void RR_EndEvent_DrawMenu(void)
 		timebox1 = RR_TIMEBOX1;
 		framesSinceRaceEnded = GAME_FRAMES_SINCE_RACE_ENDED;
 
-		timebox1->scale.z = RR_TIMEBOX_SCALE;
-		timebox1->scale.y = RR_TIMEBOX_SCALE;
-		timebox1->scale.x = RR_TIMEBOX_SCALE;
+		if (timebox1 != NULL)
+		{
+			timebox1->scale.z = RR_TIMEBOX_SCALE;
+			timebox1->scale.y = RR_TIMEBOX_SCALE;
+			timebox1->scale.x = RR_TIMEBOX_SCALE;
+		}
 
 		if (framesSinceRaceEnded < FPS_DOUBLE(RR_RESULT_MAX_FRAMES))
 		{
@@ -634,8 +646,11 @@ draw_relic_done:
 			UI_Lerp2D_Linear(CTR_VECTOR_DATA(&(pos)), 200, 0x79, 200, 0x79, elapsedFrames, FPS_DOUBLE(RR_LERP_FRAMES));
 		}
 
-		RR_TIMEBOX1->matrix.t[0] = UI_ConvertX_2(pos.x, RR_SCREEN_DEPTH);
-		RR_TIMEBOX1->matrix.t[1] = UI_ConvertY_2(pos.y, RR_SCREEN_DEPTH);
+		if (RR_TIMEBOX1 != NULL)
+		{
+			RR_TIMEBOX1->matrix.t[0] = UI_ConvertX_2(pos.x, RR_SCREEN_DEPTH);
+			RR_TIMEBOX1->matrix.t[1] = UI_ConvertY_2(pos.y, RR_SCREEN_DEPTH);
+		}
 
 		DecalFont_DrawLine((char *)&s_timeCrateXString223, pos.x + 0x14, pos.y - 10, 2, 0);
 		sprintf(crateCountText, s_crateCountFormat223, driver->numTimeCrates, CTR_PRINTF_PSX_LONG(GAME_TRACKER->timeCratesInLEV));
@@ -705,6 +720,10 @@ draw_relic_done:
 					else if ((minusSeconds != 10) && (countdownDelta == (countdownDelta / FPS_DOUBLE(RR_COUNTDOWN_STEP_FRAMES)) * FPS_DOUBLE(RR_COUNTDOWN_STEP_FRAMES)))
 					{
 						GAME_TRACKER->drivers[0]->timeElapsedInRace -= RR_RACE_TIME_ONE_SECOND;
+#if defined(CTR_AP) && defined(CTR_CUSTOM_TRACKS)
+						if (AP_RelicRuntimeActive() && GAME_TRACKER->drivers[0]->timeElapsedInRace < 0)
+							GAME_TRACKER->drivers[0]->timeElapsedInRace = 0;
+#endif
 						OtherFX_Play(RR_COUNTDOWN_TICK_SFX, 1);
 					}
 

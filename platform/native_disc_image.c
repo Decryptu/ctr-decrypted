@@ -92,7 +92,7 @@ internal int NativeDiscImage_CheckRawSectorHeader(const u8 *sector)
 	return 1;
 }
 
-internal int NativeDiscImage_ReadRawSector(u32 lba, u8 *sector)
+internal int NativeDiscImage_SeekRawSector(u32 lba)
 {
 	if (s_nativeDiscImageFile == NULL)
 	{
@@ -110,12 +110,22 @@ internal int NativeDiscImage_ReadRawSector(u32 lba, u8 *sector)
 		return 0;
 	}
 
+	return 1;
+}
+
+internal int NativeDiscImage_ReadNextRawSector(u8 *sector)
+{
 	if (fread(sector, 1, NATIVE_DISC_IMAGE_RAW_SECTOR_SIZE, s_nativeDiscImageFile) != NATIVE_DISC_IMAGE_RAW_SECTOR_SIZE)
 	{
 		return 0;
 	}
 
 	return NativeDiscImage_CheckRawSectorHeader(sector);
+}
+
+internal int NativeDiscImage_ReadRawSector(u32 lba, u8 *sector)
+{
+	return NativeDiscImage_SeekRawSector(lba) && NativeDiscImage_ReadNextRawSector(sector);
 }
 
 internal int NativeDiscImage_ReadDataSector(u32 lba, u8 *payload)
@@ -814,9 +824,14 @@ int NativeDiscImage_ReadRawSectors(const struct NativeDiscImageFile *file, u32 s
 		return 0;
 	}
 
+	// Each sector still needs its own MODE2 header check. A contiguous run
+	// only needs one seek, including when a voice clip spans multiple channels.
+	if (sectorCount && (((u64)file->lba + sector + sectorCount - 1) > (u64)LONG_MAX / NATIVE_DISC_IMAGE_RAW_SECTOR_SIZE ||
+	                    !NativeDiscImage_SeekRawSector(file->lba + sector)))
+		return 0;
 	for (u32 i = 0; i < sectorCount; i++)
 	{
-		if (!NativeDiscImage_ReadRawSector(file->lba + sector + i, raw))
+		if (!NativeDiscImage_ReadNextRawSector(raw))
 		{
 			return 0;
 		}

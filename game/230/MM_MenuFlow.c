@@ -542,6 +542,9 @@ void MM_MenuProc_Main(struct RectMenu *menu)
 #ifdef CTR_AP
 		AP_Solo_Shutdown(); // #89: let a solo server save and exit first
 		AP_Net_Shutdown();
+#if defined(CTR_CUSTOM_TRACKS) && defined(CTR_CUSTOM_PACKAGES)
+		AP_ContentShutdownPreflight();
+#endif
 #endif
 		Platform_Shutdown();
 		exit(0);

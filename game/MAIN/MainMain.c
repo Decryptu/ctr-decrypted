@@ -247,6 +247,9 @@ u32 main(void)
 				{
 					if (RaceFlag_IsFullyOnScreen())
 					{
+#ifdef CTR_AP_RELIC_CALIBRATION
+						AP_CalibrationRestart();
+#endif
 						// reinitialize world,
 						// does not reinitialize pools
 						sdata->mainGameState = 2;

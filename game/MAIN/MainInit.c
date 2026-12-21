@@ -302,6 +302,9 @@ void MainInit_PrimMem(struct GameTracker *gGT)
 
 void MainInit_JitPoolsReset(struct GameTracker *gGT)
 {
+#if defined(CTR_AP) && defined(CTR_CUSTOM_TRACKS)
+	AP_RelicRuntimeReset();
+#endif
 	JitPool_Clear(&gGT->JitPools.thread);
 	JitPool_Clear(&gGT->JitPools.instance);
 #if defined(CTR_AP) || defined(CTR_BOX_AUTHORING)
@@ -911,6 +914,7 @@ void MainInit_FinalizeInit(struct GameTracker *gGT)
 		AP_TrialLetters_Register(gGT);
 #ifdef CTR_CUSTOM_TRACKS
 		AP_TrackFillRegister(gGT);
+		AP_RelicRuntimeRegisterHud(gGT);
 #endif
 #endif
 		UI_INSTANCE_InitAll();
@@ -966,6 +970,7 @@ void MainInit_FinalizeInit(struct GameTracker *gGT)
 #ifdef CTR_CUSTOM_TRACKS
 	AP_TrackFillSpawn(gGT);
 	AP_TrackFillWeaponSpawn(gGT);
+	AP_RelicRuntimeStart(gGT);
 #endif
 #endif
 

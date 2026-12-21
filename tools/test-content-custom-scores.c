@@ -36,6 +36,9 @@ int gNativeGhostReplayMode = 0;
 
 static struct CustomTrackRaceContext race;
 static int custom_on;
+static int weighted;
+int AP_RelicRuntimeActive(void) { return weighted; }
+int AP_RelicRuntimeFailed(void) { return 0; }
 const struct CustomTrackRaceContext *CustomTrack_StandaloneContext(int level)
 {
     return custom_on && level == 6 ? &race : 0;
@@ -135,6 +138,12 @@ int main(void)
     expect(draws == 0, "custom: the results draw no best-times table");
 
     custom_on = 0;
+    weighted = 1;
+    finish(4800, 4800);
+    expect(!offered(), "weighted relic: no record even on a retail track");
+    RR_EndEvent_DrawHighScore(0x100, 10, RR_SCORE_MODE_RELIC_RACE);
+    expect(draws == 0, "weighted relic: no retail best-times comparison");
+    weighted = 0;
     finish(4800, 4800);
     expect(sdata->ptrActiveHighScoreEntry == &GAME_PROGRESS.highScoreTracks[6].scoreEntry[1][0],
            "retail: the pointer names the track's Relic Race table");

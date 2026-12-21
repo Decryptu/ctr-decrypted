@@ -503,6 +503,8 @@ def solo_runtime_entries(runtime: Path, target: str, apworld: Path) -> list[tupl
         fail(f"{target} solo runtime files differ from its RUNTIME.txt (tree sha256)")
     if manifest.get("ctr_solo.py sha256") != sha256(runtime / "ctr_solo.py"):
         fail(f"{target} solo runtime ctr_solo.py differs from its RUNTIME.txt")
+    if b"preview-pads" in (runtime / "ctr_solo.py").read_bytes() and f"{SOLO_RUNTIME_DIR}/pad_preview.py" not in names:
+        fail(f"{target} solo runtime lacks pad_preview.py")
     return entries
 
 

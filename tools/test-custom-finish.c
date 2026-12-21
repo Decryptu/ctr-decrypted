@@ -7,6 +7,7 @@
 #include <platform/native_custom_finish.h>
 void AP_LapOnCrossing(struct GameTracker *, struct Driver *, int);
 void AP_TrackFillCollide(struct GameTracker *);
+int AP_RelicRuntimeActive(void) { return 0; }
 #include "../game/PlayLevel.c"
 int gNative60FpsEnabled; /* 30 FPS: FPS_DOUBLE in PlayLevel.c is the identity */
 struct sData sdata_static;

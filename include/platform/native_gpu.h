@@ -44,6 +44,11 @@ int NativeGpu_HasPendingSplits(void);
 // mean the racer bank. Set on AP-owned model layouts only (ap/ap_track_fill.c).
 #define AP_TPAGE_TIME_CRATE_FIELD 0x3c00
 #define AP_TPAGE_TIME_CRATE_BITS (AP_TPAGE_SIDELOAD_BIT | AP_TPAGE_TIME_CRATE_FIELD)
+// The low page bits are unused by sideloaded RGBA samplers. Time-crate
+// page zero remains the ordinary track-fill atlas.
+#define AP_RELIC_TEXTURE_PAGES 2
+#define AP_RELIC_TEXTURE_SIZE 256
+void NativeGpu_SetRelicTexture(unsigned page, unsigned int texture);
 // Both bits: the racer VRAM bank (NativeGpu_SetRacerBankTexture), a second
 // VRAM of the same format that the custom racers' portraits live in. The
 // primitive keeps its page, palette and colour depth; only the texture it
