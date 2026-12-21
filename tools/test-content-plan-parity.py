@@ -454,6 +454,8 @@ for index, (modes, stages, order) in enumerate(itertools.product(subsets, ("sing
             options["item_pool"] = small_pool()  # relic checks follow the items, so no room for the larger pool
         else:
             options["item_pool"]["base"]["trophies"] = 2
+            if "ctr" not in modes:
+                options["item_pool"]["base"]["tokens"] = {c: 0 for c in options["item_pool"]["base"]["tokens"]}
         if seed:
             options["warp_pad_rules"] = {"Crash Cove": dict(item="Trophy", count=2)}
             options["warppad_unlock_requirements"] = "randomized"

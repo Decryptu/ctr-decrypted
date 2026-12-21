@@ -308,6 +308,12 @@ jobs:
               fi
               if [[ -n "$overlay" ]]; then python3 "$fuzz/apply-overlay.py" ci_meta.yaml "$fuzz/overlays/$overlay.yaml"; fi ;;
           esac
+          if [[ "$CHECK_META" != track-fill ]]; then
+            if [ ! -f ci_meta.yaml ]; then
+              printf 'null:\n  Crash Team Racing:\n' > ci_meta.yaml
+            fi
+            python3 "$fuzz/apply-overlay.py" ci_meta.yaml "$fuzz/overlays/relic-boxes.yaml"
+          fi
           if [ -f ci_meta.yaml ]; then
             cat ci_meta.yaml
             extra_args+=(-m ci_meta.yaml)

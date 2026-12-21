@@ -23,6 +23,7 @@ void NativePgxp_GteSetMvmvaResult(const double *precise, s16 ir1, s16 ir2, s16 i
 int NativePgxp_GteGetTranslation(const s32 t[3], double out[3]) { (void)t; (void)out; return 0; }
 void NativePgxp_Transform(const double *r, const double *t, const double *in, double *out) { (void)r; (void)t; (void)in; (void)out; }
 int NativePgxp_GteGetView(double *r, double *t, double *h) { (void)r; (void)t; (void)h; return 0; }
+int NativePgxp_ViewLookup(const u32 words[5], const s32 t[3], double rot[9], double trans[3]) { (void)words; (void)t; (void)rot; (void)trans; return 0; }
 
 static unsigned seed = 0x124891;
 static unsigned sample(void)
