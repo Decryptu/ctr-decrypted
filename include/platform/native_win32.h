@@ -21,11 +21,15 @@
  * build reaches it from ap_navrec.c, after the prelude), windows.h's
  * `typedef struct tagRECT {...} RECT;` would redefine RECT16. Suspend the
  * alias across the include, as ap/ap_crash.c does; where it is not defined
- * yet this is a no-op.
+ * yet this is a no-op. The prelude's empty EnterCriticalSection() macro
+ * breaks the Win32 declaration of that name in the same way.
  */
 #pragma push_macro("RECT")
+#pragma push_macro("EnterCriticalSection")
 #undef RECT
+#undef EnterCriticalSection
 #include <windows.h>
+#pragma pop_macro("EnterCriticalSection")
 #pragma pop_macro("RECT")
 
 /*

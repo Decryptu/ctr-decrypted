@@ -230,6 +230,7 @@ int main() {
     assert(AP_Solo_PlayersStart(0, yamls, names, 2, 1));
     assert(childArgs[3] == "--players-file" && childArgs[5] == "--set-file");
     std::ifstream playersInput(childArgs[4]); nlohmann::json saved; playersInput >> saved;
+    playersInput.close(); // Windows does not delete an open file.
     assert(saved.size() == 2 && saved[1]["name"] == names[1] && saved[1]["yaml"] == fs::absolute(yamls[1]).string());
     ClearOptionOverrides();
     assert(!fs::exists(childArgs[4]) && !fs::exists(childArgs[6]));
@@ -237,6 +238,7 @@ int main() {
     assert(childArgs.front() == "preview-pads" && childArgs[3] == "--players-file" && childArgs[5] == "--set-file");
     std::ifstream previewInput(childArgs[4]);
     assert(nlohmann::json::parse(previewInput) == saved);
+    previewInput.close();
     assert(std::find(childArgs.begin(), childArgs.end(), "--tracks-page") != childArgs.end());
     ClearOptionOverrides();
     char preview[768];

@@ -16,7 +16,6 @@ static const CtrOptionsHelp s_ctrOptionsHelp[] = {
 	{"aspect_ratio", "4:3 is the original shape.", "Wider ratios show more track."},
 	{"render_scale", "ORIGINAL is the PS1 resolution.", "NATIVE matches your window."},
 	{"vsync", "Stops tearing. ADAPTIVE turns", "it off when the game slows."},
-	{"smooth_scaling", "Softens the picture when it is", "scaled up. OFF keeps it sharp."},
 	{"texture_filtering", "Smooths textures. OFF keeps the", "original blocky PS1 look."},
 	{"dithering", "The PS1 dot pattern on colour", "gradients. OFF looks cleaner."},
 	{"increase_draw_distance", "Draws more of the track ahead.", ""},
