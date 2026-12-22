@@ -832,16 +832,29 @@ internal int NativeAudio_ReverbMul(int sample, s16 volume)
 
 internal int NativeAudio_ReverbFirApply(const s16 *history, s32 cursor)
 {
-	s64 sum = 0;
-
-	for (int i = 0; i < NATIVE_AUDIO_REVERB_FIR_TAPS; i++)
+	// Runs about three times per output sample. Every odd tap but the centre
+	// one is zero, so only the others are read, and the wrap needs no division.
+	// The coefficients' magnitudes add up to 47526: the sum fits in 32 bits.
+	const int centre = NATIVE_AUDIO_REVERB_FIR_TAPS / 2;
+	int index = cursor + centre;
+	if (index >= NATIVE_AUDIO_REVERB_FIR_TAPS)
 	{
-		int index = (cursor + i) % NATIVE_AUDIO_REVERB_FIR_TAPS;
+		index -= NATIVE_AUDIO_REVERB_FIR_TAPS;
+	}
+	s32 sum = s_reverbFirCoeffs[centre] * history[index];
 
-		sum += (s64)s_reverbFirCoeffs[i] * history[index];
+	index = cursor;
+	for (int i = 0; i < NATIVE_AUDIO_REVERB_FIR_TAPS; i += 2)
+	{
+		sum += s_reverbFirCoeffs[i] * history[index];
+		index += 2;
+		if (index >= NATIVE_AUDIO_REVERB_FIR_TAPS)
+		{
+			index -= NATIVE_AUDIO_REVERB_FIR_TAPS;
+		}
 	}
 
-	return NativeAudio_Clamp16((int)(sum / 0x8000));
+	return NativeAudio_Clamp16(sum / 0x8000);
 }
 
 internal int NativeAudio_ReverbFirApplyUpsampled(const s16 *history, s32 cursor)

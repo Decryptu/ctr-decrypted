@@ -396,6 +396,29 @@ int main(void)
 		NativeAudio_SpuSetReverb(0);
 	}
 
+	// The reverb filter reads half its taps: it must give what all of them give.
+	{
+		s16 history[NATIVE_AUDIO_REVERB_FIR_TAPS];
+		unsigned seed = 1;
+		int wrong = 0;
+		for (int round = 0; round < 400 * NATIVE_AUDIO_REVERB_FIR_TAPS; round++)
+		{
+			const int cursor = round % NATIVE_AUDIO_REVERB_FIR_TAPS;
+			s64 sum = 0;
+			for (int i = 0; i < NATIVE_AUDIO_REVERB_FIR_TAPS; i++)
+			{
+				const s16 tap = s_reverbFirCoeffs[i];
+				seed = seed * 1103515245u + 12345u;
+				// The first rounds reach the largest sum, up and down.
+				history[(cursor + i) % NATIVE_AUDIO_REVERB_FIR_TAPS] =
+				    round < 2 * NATIVE_AUDIO_REVERB_FIR_TAPS ? ((tap < 0) == (round & 1) ? 32767 : -32768) : (s16)(seed >> 16);
+				sum += (s64)tap * history[(cursor + i) % NATIVE_AUDIO_REVERB_FIR_TAPS];
+			}
+			wrong += NativeAudio_ReverbFirApply(history, cursor) != NativeAudio_Clamp16((int)(sum / 0x8000));
+		}
+		CHECK(wrong == 0);
+	}
+
 	// Savestates: the snapshot carries the 1 MiB HOWL-managed region, round-trips,
 	// leaves custom-racer samples above CTR_SPU_BYTES intact, and refuses an old 512 KB snapshot.
 	CHECK(NativeAudio_GetStateSize() == (int)sizeof(struct NativeAudioSnapshot));
