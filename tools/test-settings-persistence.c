@@ -42,6 +42,76 @@ static void Notice(const char *name)
 	}
 }
 
+static char g_text[65536];
+static const char *ReadConfig(void)
+{
+	FILE *fp = fopen("config.ini", "r");
+	assert(fp);
+	const size_t n = fread(g_text, 1, sizeof(g_text) - 1, fp);
+	assert(n < sizeof(g_text) - 1 && fclose(fp) == 0);
+	g_text[n] = '\0';
+	return g_text;
+}
+
+// Lines of config.ini that start with this text.
+static int CountLines(const char *start)
+{
+	int count = 0;
+	for (const char *p = ReadConfig(); p; p = strchr(p, '\n') ? strchr(p, '\n') + 1 : NULL)
+		count += strncmp(p, start, strlen(start)) == 0;
+	return count;
+}
+
+static void ExpectEachEntryOnce(void)
+{
+	for (int i = 0; i < g_numConfigEntries; i++)
+	{
+		char start[96];
+		if (g_configEntries[i].type == CFG_ACTION) continue;
+		snprintf(start, sizeof(start), "%s = ", g_configEntries[i].key);
+		if (CountLines(start) != 1) printf("%s is there %d times\n", start, CountLines(start));
+		assert(CountLines(start) == 1);
+	}
+}
+
+// Every save writes each option once, whatever the size of the table, and
+// repairs a file that older versions filled with copies.
+static void TestRepeatedSaves(void)
+{
+	static char first[65536];
+	assert(access("config.ini", 0) != 0);
+	NativeConfig_Save();
+	ExpectEachEntryOnce();
+	strcpy(first, ReadConfig());
+	NativeConfig_Save();
+	NativeConfig_Save();
+	assert(strcmp(first, ReadConfig()) == 0);
+
+	const ConfigEntry *last = &g_configEntries[g_numConfigEntries - 1];
+	while (last->type == CFG_ACTION) last--;
+	FILE *fp = fopen("config.ini", "a");
+	assert(fp);
+	for (int i = 0; i < 20; i++)
+	{
+		fprintf(fp, "\n[%s]\n", last->section);
+		WriteEntryLine(fp, last);
+	}
+	fprintf(fp, "\n[%s]\n; my note\nunknown = 1\n\n[Other]\nkeep = 2\n", last->section);
+	assert(fclose(fp) == 0);
+	NativeConfig_Load();
+	NativeConfig_Save();
+	ExpectEachEntryOnce();
+	assert(strncmp(first, ReadConfig(), strlen(first)) == 0);
+	char tail[256];
+	snprintf(tail, sizeof(tail), "\n[%s]\n; my note\nunknown = 1\n\n[Other]\nkeep = 2\n", last->section);
+	assert(strcmp(g_text + strlen(first), tail) == 0);
+	strcpy(first, g_text);
+	NativeConfig_Save();
+	assert(strcmp(first, ReadConfig()) == 0);
+	assert(remove("config.ini") == 0);
+	puts("Repeated saves keep one copy of each option");
+}
+
 int main(void)
 {
 #ifdef _WIN32
@@ -134,6 +204,7 @@ int main(void)
 	failClose = 0;
 	NativeConfig_Save();
 	assert(remove("config.ini") == 0);
+	TestRepeatedSaves();
 	int previous = options;
 #ifdef _WIN32
 	assert(_mkdir("config.ini") == 0);

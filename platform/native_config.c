@@ -535,6 +535,28 @@ static bool FindConfigEntry(const char *section, const char *key, int *outIndex)
 	return false;
 }
 
+// The first table row of the section a header names, or -1 for a section this
+// build does not own.
+static int FindConfigSection(const char *section)
+{
+	for (int i = 0; i < g_numConfigEntries; i++)
+	{
+		if (g_configEntries[i].type != CFG_ACTION && strcmp(section, g_configEntries[i].section) == 0)
+			return i;
+	}
+	return -1;
+}
+
+// Write the repeated header and the blank lines NativeConfig_Save held back.
+static void FlushHeldLines(FILE *f, char *header, int *blanks)
+{
+	if (header[0] != '\0')
+		fprintf(f, "\n%s\n", header);
+	header[0] = '\0';
+	for (; *blanks > 0; (*blanks)--)
+		fprintf(f, "\n");
+}
+
 static void WriteEntryLine(FILE *f, const ConfigEntry *e)
 {
 	if (e->type == CFG_BOOL)
@@ -618,8 +640,15 @@ void NativeConfig_Save(void)
 		return;
 	}
 
-	// Generously sized flag per owned entry; the entry table is small.
-	bool written[64] = {false};
+	// Sized from the table: an entry without a flag would be appended again on
+	// every save, and the loader takes the last copy over an edited earlier one.
+	bool written[sizeof(g_configEntries) / sizeof(g_configEntries[0])] = {false};
+	bool sectionSeen[sizeof(g_configEntries) / sizeof(g_configEntries[0])] = {false};
+	// Files saved before that fix repeat owned keys under repeated headers. A
+	// repeated key is dropped here, and a repeated header (with the blank lines
+	// around it) is held back until a line that stays needs it.
+	char heldHeader[256] = "";
+	int blanks = 0;
 
 	char section[64] = "";
 	char *cursor = existing;
@@ -647,11 +676,34 @@ void NativeConfig_Save(void)
 				strncpy(section, p + 1, sizeof(section) - 1);
 				section[sizeof(section) - 1] = '\0';
 			}
-			fprintf(f, "%s\n", raw); // section header, preserved verbatim
+			const int owner = FindConfigSection(section);
+			if (owner >= 0 && sectionSeen[owner] && lineLen < sizeof(heldHeader))
+			{
+				strcpy(heldHeader, raw);
+				blanks = 0;
+			}
+			else
+			{
+				if (owner >= 0)
+					sectionSeen[owner] = true;
+				// A held header with nothing under it goes; one blank line stays.
+				if (heldHeader[0] != '\0')
+				{
+					heldHeader[0] = '\0';
+					blanks = 1;
+				}
+				FlushHeldLines(f, heldHeader, &blanks);
+				fprintf(f, "%s\n", raw); // section header, preserved verbatim
+			}
 		}
-		else if (*p == '\0' || *p == ';' || *p == '#')
+		else if (*p == '\0')
 		{
-			fprintf(f, "%s\n", raw); // blank line or comment, preserved
+			blanks++;
+		}
+		else if (*p == ';' || *p == '#')
+		{
+			FlushHeldLines(f, heldHeader, &blanks);
+			fprintf(f, "%s\n", raw); // comment, preserved
 		}
 		else
 		{
@@ -663,17 +715,22 @@ void NativeConfig_Save(void)
 				int idx = -1;
 				if (FindConfigEntry(section, key, &idx))
 				{
-					WriteEntryLine(f, &g_configEntries[idx]); // owned: current value
-					if (idx < (int)(sizeof(written) / sizeof(written[0])))
+					if (!written[idx])
+					{
+						FlushHeldLines(f, heldHeader, &blanks);
+						WriteEntryLine(f, &g_configEntries[idx]); // owned: current value
 						written[idx] = true;
+					}
 				}
 				else
 				{
+					FlushHeldLines(f, heldHeader, &blanks);
 					fprintf(f, "%s\n", raw); // unknown key, preserved
 				}
 			}
 			else
 			{
+				FlushHeldLines(f, heldHeader, &blanks);
 				fprintf(f, "%s\n", raw); // not a key=value line, preserved
 			}
 		}
@@ -684,6 +741,8 @@ void NativeConfig_Save(void)
 	}
 
 	free(existing);
+	if (heldHeader[0] == '\0')
+		FlushHeldLines(f, heldHeader, &blanks);
 
 	// Append any owned entries that were not already present in the file (e.g. an
 	// option added to the table since the config was last written). A section that
@@ -692,7 +751,7 @@ void NativeConfig_Save(void)
 	const char *lastSection = NULL;
 	for (int i = 0; i < g_numConfigEntries; i++)
 	{
-		if (i < (int)(sizeof(written) / sizeof(written[0])) && written[i])
+		if (written[i])
 			continue;
 		const ConfigEntry *e = &g_configEntries[i];
 		if (e->type == CFG_ACTION)
