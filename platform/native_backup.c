@@ -17,6 +17,7 @@ typedef struct
 {
 	char rel[NATIVE_BACKUP_FILES_MAX][NATIVE_BACKUP_REL_MAX];
 	int count;
+	int left; // files that did not fit
 } NativeBackupFiles;
 
 static char s_backupBase[NATIVE_BACKUP_PATH_MAX];
@@ -134,9 +135,15 @@ static int Backup_ParseName(const char *name, struct tm *when)
 static void Backup_Add(NativeBackupFiles *files, const char *top, const char *sub, const char *name)
 {
 	if (files->count >= NATIVE_BACKUP_FILES_MAX)
+	{
+		files->left++;
 		return;
+	}
 	if (snprintf(files->rel[files->count], NATIVE_BACKUP_REL_MAX, "%s/%s/%s", top, sub, name) >= NATIVE_BACKUP_REL_MAX)
+	{
+		files->left++;
 		return;
+	}
 	files->count++;
 }
 
@@ -182,6 +189,7 @@ static int Backup_CompareRel(const void *a, const void *b)
 static void Backup_Collect(NativeBackupFiles *files, const char *root)
 {
 	files->count = 0;
+	files->left = 0;
 	Backup_CollectLevel(files, root, "memcards", NULL);
 	Backup_CollectLevel(files, root, "solo/rooms", ".apsave");
 	qsort(files->rel, (size_t)files->count, NATIVE_BACKUP_REL_MAX, Backup_CompareRel);
@@ -295,24 +303,37 @@ static int Backup_CompareNameDesc(const void *a, const void *b)
 	return strcmp((const char *)b, (const char *)a);
 }
 
-// Backup folder names, newest first.
+// The newest max backup folder names, newest first. The whole folder is read:
+// the directory order is not the age order.
 static int Backup_Names(char (*names)[NATIVE_BACKUP_NAME_MAX], int max)
 {
 	char dirPath[NATIVE_BACKUP_PATH_MAX];
 	char path[NATIVE_BACKUP_PATH_MAX];
 	char name[128];
 	NativeFsDir *dir;
-	int count = 0;
+	int count = 0, i, slot;
 
 	if (!Backup_Path(dirPath, sizeof dirPath, NATIVE_BACKUP_DIR) || (dir = NativeFs_OpenDir(dirPath)) == NULL)
 		return 0;
-	while (count < max && NativeFs_ReadDir(dir, name, sizeof name))
+	while (NativeFs_ReadDir(dir, name, sizeof name))
 	{
 		if (strlen(name) >= NATIVE_BACKUP_NAME_MAX || !Backup_ParseName(name, NULL))
 			continue;
 		if (!Backup_Join(path, sizeof path, dirPath, name) || !Backup_IsFolder(path))
 			continue;
-		memcpy(names[count++], name, strlen(name) + 1);
+		if (count < max)
+			slot = count++;
+		else
+		{
+			for (slot = 0, i = 1; i < count; i++)
+			{
+				if (strcmp(names[i], names[slot]) < 0)
+					slot = i;
+			}
+			if (strcmp(name, names[slot]) <= 0)
+				continue;
+		}
+		memcpy(names[slot], name, strlen(name) + 1);
 	}
 	NativeFs_CloseDir(dir);
 	qsort(names, (size_t)count, NATIVE_BACKUP_NAME_MAX, Backup_CompareNameDesc);
@@ -459,6 +480,8 @@ int NativeBackup_Take(NativeBackupReason reason, time_t now)
 		return -1;
 	}
 	Backup_Report("[CTR Native] backup %s (%s, %d files)\n", name, s_backupReasonKeys[reason], s_backupLive.count);
+	if (s_backupLive.left > 0)
+		Backup_Report("[CTR Native] backup %s is incomplete: %d files left out\n", name, s_backupLive.left);
 	Backup_Prune();
 	return 1;
 }

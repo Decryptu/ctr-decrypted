@@ -163,6 +163,13 @@ int main(void)
 	n = NativeBackup_List(list, NATIVE_BACKUP_KEEP);
 	expect(n == 3 && strcmp(list[0].name, "20261102-141600-2") == 0, "same second: -2");
 
+	// Several backups, the oldest different: the newest is the one compared.
+	expect(NativeBackup_Take(NATIVE_BACKUP_PLAY, at(20)) == 0, "unchanged since the newest of three: no backup");
+	{
+		char newest[1][NATIVE_BACKUP_NAME_MAX];
+		expect(Backup_Names(newest, 1) == 1 && strcmp(newest[0], "20261102-141600-2") == 0, "one name asked for: the newest");
+	}
+
 	// Only the newest are kept.
 	for (i = 0; i < NATIVE_BACKUP_KEEP + 2; i++)
 	{

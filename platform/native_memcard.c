@@ -279,8 +279,16 @@ internal enum NativeMemcardResult NativeMemcard_CopyFile(const char *src_path, c
 		result = NATIVE_MEMCARD_IO_ERROR;
 	}
 
-	fclose(dst);
+	if (fclose(dst) != 0)
+	{
+		result = NATIVE_MEMCARD_IO_ERROR;
+	}
 	fclose(src);
+	if (result != NATIVE_MEMCARD_OK)
+	{
+		// A cut-off copy would be taken for the save, and never copied again.
+		remove(dst_path);
+	}
 	return result;
 }
 
