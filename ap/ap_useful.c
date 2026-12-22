@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ap_file_writer.h"
 #include "ap_hooks.h"
 #include "ap_navrec.h"
 #include "ap_net.h"
@@ -11,7 +12,6 @@
 #include "ap_useful_logic.h"
 
 #define AP_USEFUL_FILE "ctr-ap-useful.txt"
-#define AP_USEFUL_ROW_CAP 32
 
 static unsigned g_usefulReceived;
 static unsigned g_usefulApplied;
@@ -48,27 +48,35 @@ static void AP_UsefulLoad(void)
 static void AP_UsefulStore(void)
 {
 	FILE *f;
-	char rows[AP_USEFUL_ROW_CAP][320];
+	char rows[AP_USEFUL_ROW_CAP][AP_USEFUL_ROW_BYTES];
+	char line[AP_USEFUL_ROW_BYTES];
+	char text[AP_USEFUL_ROW_CAP * AP_USEFUL_ROW_BYTES];
+	size_t length = 0;
 	int count = 0, i;
 	if (!g_usefulSeed[0] || !g_usefulSlot[0]) return;
 	f = fopen(AP_USEFUL_FILE, "r");
 	if (f)
 	{
-		while (count < AP_USEFUL_ROW_CAP - 1 &&
-		       fgets(rows[count], sizeof rows[0], f))
+		while (fgets(line, sizeof line, f))
 		{
 			char seed[128], slot[64];
 			unsigned applied;
-			if (sscanf(rows[count], "%127[^\t]\t%63[^\t]\t%u", seed, slot, &applied) != 3 ||
-			    strcmp(seed, g_usefulSeed) || strcmp(slot, g_usefulSlot)) count++;
+			if (sscanf(line, "%127[^\t]\t%63[^\t]\t%u", seed, slot, &applied) == 3 &&
+			    (strcmp(seed, g_usefulSeed) || strcmp(slot, g_usefulSlot)))
+				count = AP_UsefulRowPush(rows, count, AP_USEFUL_ROW_CAP, line);
 		}
 		fclose(f);
 	}
-	f = fopen(AP_USEFUL_FILE, "w");
-	if (!f) return;
-	for (i = 0; i < count; i++) fputs(rows[i], f);
-	fprintf(f, "%s\t%s\t%u\n", g_usefulSeed, g_usefulSlot, g_usefulApplied);
-	fclose(f);
+	snprintf(line, sizeof line, "%s\t%s\t%u\n", g_usefulSeed, g_usefulSlot, g_usefulApplied);
+	count = AP_UsefulRowPush(rows, count, AP_USEFUL_ROW_CAP, line);
+	for (i = 0; i < count; i++)
+	{
+		const size_t n = strlen(rows[i]);
+		memcpy(text + length, rows[i], n);
+		length += n;
+	}
+	if (!ap_file_writer_replace_file(AP_USEFUL_FILE, text, length))
+		AP_LogLine("[AP USEFUL] could not write " AP_USEFUL_FILE "\n");
 }
 
 void AP_UsefulConnectReset(void)
