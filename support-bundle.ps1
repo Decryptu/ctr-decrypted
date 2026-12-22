@@ -10,11 +10,15 @@ $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $tmp = Join-Path $env:TEMP "ctr-ap-support-$stamp"
 New-Item -ItemType Directory -Path $tmp | Out-Null
 
-# Logs + state ("Crash Team Racing*.log" = the engine log).
+# Logs + state. The engine log is "CTR Decrypted v<version>.log", one per
+# version played, so only the newest three go in; "Crash Team Racing*.log" is
+# its name in older versions.
 foreach ($f in @("ctr-ap.log", "ctr-ap.log.old", "ctr-ap-crash.txt", "ap-state.json")) {
     if (Test-Path $f) { Copy-Item $f $tmp }
 }
-Get-ChildItem "Crash Team Racing*.log" | Copy-Item -Destination $tmp
+Get-ChildItem "CTR Decrypted*.log", "Crash Team Racing*.log" |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 3 |
+    Copy-Item -Destination $tmp
 
 # Configs, passwords stripped.
 foreach ($c in @("config.ini", "ap-config.txt")) {

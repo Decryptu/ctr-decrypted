@@ -13,13 +13,16 @@ stamp=$(date +%Y%m%d-%H%M%S)
 out="ctr-ap-support-$stamp.tar.gz"
 tmp=$(mktemp -d)
 
-# Logs + state. "Crash Team Racing*.log" = the engine log (name carries the
-# release); D*ap-read.log = the pre-v0.1.2 AP log's broken literal filename,
+# Logs + state. D*ap-read.log = the pre-v0.1.2 AP log's broken literal filename,
 # collected so older installs still hand over their history.
-for f in ctr-ap.log ctr-ap.log.old ctr-ap-crash.txt ap-state.json \
-         "Crash Team Racing"*.log D*ap-read.log; do
+for f in ctr-ap.log ctr-ap.log.old ctr-ap-crash.txt ap-state.json D*ap-read.log; do
 	[ -f "$f" ] && cp "$f" "$tmp/" 2>/dev/null
 done
+
+# The engine log is "CTR Decrypted v<version>.log", one per version played, so
+# only the newest three go in; "Crash Team Racing*.log" is its older name.
+{ ls -t "CTR Decrypted"*.log "Crash Team Racing"*.log 2>/dev/null || true; } | head -n 3 |
+	while IFS= read -r f; do cp "$f" "$tmp/"; done
 
 # Configs, passwords stripped.
 for c in config.ini ap-config.txt; do
