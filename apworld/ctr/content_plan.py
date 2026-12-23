@@ -1337,7 +1337,7 @@ def generate(world):
 
     state = world.random.getstate()
     base_starts = dict(world.options.start_inventory_from_pool.value)
-    plan = _draw_fitting(world, base_starts)
+    plan = _draw_fitting(world)
     opener = sphere0_guard.start_opener(world, plan)
     if opener is not None:
         world.random.setstate(state)
@@ -1348,7 +1348,7 @@ def generate(world):
         adjusted(world, "start_opener",
                  f"Starting items: no check open at the start can hold progression, so the slot starts "
                  f"with {opener}.")
-        plan = _draw_fitting(world, base_starts)
+        plan = _draw_fitting(world)
     # Roll only for the final layout. Opening redraws must not consume
     # cosmetic or gameplay modifier seeds for discarded layouts.
     if any(e["kind"] == "track" and "relic" in e["modes"] for e in plan["entries"]):
@@ -1395,19 +1395,19 @@ def generate(world):
     return plan
 
 
-def _draw_fitting(world, base_starts=None):
+def _draw_fitting(world):
     """The plan whose opening fits, or the best of OPENING_REDRAWS draws."""
     from . import content_opening
-    if base_starts is None:
-        base_starts = dict(world.options.start_inventory_from_pool.value)
+    base_starts = dict(world.options.start_inventory_from_pool.value)
     best_state, best_estimate = world.random.getstate(), True
-    plan = draw_plan(world, base_starts=base_starts)
+    plan = draw_plan(world)
     room, need = content_opening.fit(world, plan)
     if room < need:
         for _ in range(OPENING_REDRAWS):
             state = world.random.getstate()
+            track_origins._set_slot_option(world.options, "start_inventory_from_pool", dict(base_starts))
             try:
-                plan = draw_plan(world, False, base_starts=base_starts)
+                plan = draw_plan(world, False)
             except OptionError:
                 continue
             found, need = content_opening.fit(world, plan)
@@ -1417,7 +1417,8 @@ def _draw_fitting(world, base_starts=None):
                 break
         else:
             world.random.setstate(best_state)
-            plan = draw_plan(world, best_estimate, base_starts=base_starts)
+            track_origins._set_slot_option(world.options, "start_inventory_from_pool", dict(base_starts))
+            plan = draw_plan(world, best_estimate)
     return plan
 
 
@@ -1544,7 +1545,7 @@ def swap_in_bundled_cortex(world):
 
 
 @track_rulings.generation
-def draw_plan(world, key_estimate=True, base_starts=None):
+def draw_plan(world, key_estimate=True):
     """One draw of the plan. `key_estimate` lets the first Key's estimate pick the
     layout. It knows no boss rank and no Relic Race first, so a redraw goes without
     it, or it would keep picking layouts of the same shape (generate). A redraw also
@@ -2018,7 +2019,7 @@ def draw_plan(world, key_estimate=True, base_starts=None):
         # the original option so redraws never carry over racers from an earlier
         # draw, and replace the option via _set_slot_option so shared option
         # objects are never mutated in place.
-        starts = dict(o.start_inventory_from_pool.value if base_starts is None else base_starts)
+        starts = dict(o.start_inventory_from_pool.value)
         for name in characters.held_starters(world):
             starts[name] = max(1, starts.get(name, 0))
         track_origins._set_slot_option(o, "start_inventory_from_pool", starts)
