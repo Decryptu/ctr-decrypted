@@ -29,7 +29,11 @@ body = '\n'.join(function(net, 'extern "C" ' + name) for name in (
 fixture = """
 #include <cassert>
 #include <cstdint>
+#include <string>
 static bool g_hold_checks, g_rejected, g_connected = true;
+static bool g_goal_pending;
+static std::string g_goal_pending_seed, g_goal_pending_slot;
+static std::string g_last_connected_seed = "seed1", g_last_connected_slot = "slot1";
 static int sent, goals, journal, hosted, retained;
 static unsigned g_send_attempts;
 static int timing;
@@ -49,10 +53,14 @@ int main()
     assert(sent == 1 && goals == 1 && journal == 1);
     ap_net_hold_checks(1);
     ap_net_send_location(2); ap_net_send_goal();
-    assert(sent == 1 && goals == 1 && journal == 1 && hosted == 1 && retained == 0);
+    assert(sent == 1 && goals == 1 && journal == 1 && hosted == 1 && retained == 0 && !g_goal_pending);
     ap_net_hold_checks(0);
+    g_connected = false;
+    ap_net_send_goal();
+    assert(goals == 1 && g_goal_pending && g_goal_pending_seed == "seed1" && g_goal_pending_slot == "slot1");
+    g_connected = true;
     ap_net_send_location(3); ap_net_send_goal();
-    assert(sent == 2 && goals == 2 && journal == 2 && hosted == 2);
+    assert(sent == 2 && goals == 2 && journal == 2 && hosted == 2 && !g_goal_pending);
     assert(g_send_attempts == 3 && !timing);
     return 0;
 }

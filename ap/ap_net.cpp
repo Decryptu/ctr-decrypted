@@ -437,6 +437,11 @@ static std::set<int64_t> g_pending_checks;
 // advances while offline) down to one resend, matching the server's own
 // idempotent LocationChecks handling (requirement 2 of the issue).
 static APHeldChecks g_held_checks;
+static bool g_goal_pending = false;
+static std::string g_goal_pending_seed;
+static std::string g_goal_pending_slot;
+static std::string g_last_connected_seed;
+static std::string g_last_connected_slot;
 
 static bool ap_net_try_send_location(int64_t code);
 
@@ -1049,6 +1054,15 @@ extern "C" int ap_net_init(const char *uuid, const char *game, const char *uri)
 		if (g_rejected)
 			return; // a refused seed's incompatibility reason/status must survive
 		g_connected = false;
+		// Drop any queued items received before the drop: the server resends
+		// the full ReceivedItems list on reconnect, and draining while offline
+		// would apply one-shot effects without being able to persist markers.
+		g_items.clear();
+		g_items_player.clear();
+		g_items_index.clear();
+		g_items_location.clear();
+		g_items_flags.clear();
+		g_recv_batch_n = 0;
 		g_hints.clear();
 		g_hint_key.clear();
 		// Not an error unless the slot was refused; apclientpp will auto-retry.
@@ -1422,6 +1436,27 @@ extern "C" int ap_net_init(const char *uuid, const char *game, const char *uri)
 			              "[AP NET] held checks: sent=%d rearmed=%d already_settled=%d\n",
 			              heldFlush.sent, heldFlush.rearmed, heldFlush.settled);
 			AP_LogLine(line);
+		}
+		g_last_connected_seed = connectedSeed;
+		g_last_connected_slot = g_slot;
+		if (g_goal_pending)
+		{
+			if (g_goal_pending_seed == connectedSeed && g_goal_pending_slot == g_slot)
+			{
+				if (!g_hold_checks && g_ap && g_connected)
+				{
+					g_ap->StatusUpdate(APClient::ClientStatus::GOAL);
+					g_goal_pending = false;
+					AP_LogLine("[AP NET] flushed held goal on reconnect\n");
+				}
+			}
+			else
+			{
+				g_goal_pending = false;
+				g_goal_pending_seed.clear();
+				g_goal_pending_slot.clear();
+				AP_LogLine("[AP NET] discarding held goal from a different seed/slot\n");
+			}
 		}
 		// (slot_data was parsed and admitted at the top of this handler.)
 		// Scout the server-declared location union, not a second hand-maintained
@@ -2110,8 +2145,28 @@ extern "C" void ap_net_send_location(long long location_code)
 
 extern "C" void ap_net_send_goal(void)
 {
-	if (!g_hold_checks && g_ap && g_connected)
-		AP_NET_GUARD("send_goal", g_ap->StatusUpdate(APClient::ClientStatus::GOAL));
+	if (g_hold_checks)
+		return;
+	if (g_ap && g_connected)
+	{
+		bool sent = false;
+		AP_NET_GUARD("send_goal", {
+			g_ap->StatusUpdate(APClient::ClientStatus::GOAL);
+			sent = true;
+		});
+		if (sent)
+		{
+			g_goal_pending = false;
+			return;
+		}
+	}
+	if (!g_last_connected_seed.empty() && !g_last_connected_slot.empty())
+	{
+		g_goal_pending = true;
+		g_goal_pending_seed = g_last_connected_seed;
+		g_goal_pending_slot = g_last_connected_slot;
+		AP_LogLine("[AP NET] goal held while offline; will send on reconnect\n");
+	}
 }
 
 extern "C" int ap_net_scout_known(long long location_code, long long *out_item,
@@ -2335,6 +2390,8 @@ extern "C" int ap_net_drain_items(long long *out, int max)
 {
 	int n = 0;
 	g_recv_batch_n = 0;
+	if (!g_connected)
+		return 0;
 	while (n < max && !g_items.empty())
 	{
 		out[n] = g_items.front();
@@ -3233,5 +3290,10 @@ extern "C" void ap_net_leave_save(void)
 {
 	// Explicitly leaving an Adventure is distinct from a transport failure:
 	// the next offline Adventure must see the normal unconfigured track rules.
+	g_goal_pending = false;
+	g_goal_pending_seed.clear();
+	g_goal_pending_slot.clear();
+	g_last_connected_seed.clear();
+	g_last_connected_slot.clear();
 	ap_seedcfg_parse_json(nlohmann::json::object());
 }
