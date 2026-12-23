@@ -570,8 +570,8 @@ int RB_CrateTime_ThCollide(struct Thread *crateThread, struct Thread *driverTh, 
 			}
 
 #ifdef CTR_AP_RELIC_CALIBRATION
-			if (driver == gGT->drivers[0])
-				AP_CalibrationHit(gGT->timeCrateTypeSmashed);
+			if (driver == GAME_TRACKER->drivers[0])
+				AP_CalibrationHit(GAME_TRACKER->timeCrateTypeSmashed);
 #endif
 			driver->PickupTimeboxHUD.cooldown = FPS_DOUBLE(10);
 
