@@ -944,12 +944,9 @@ bool SessionSpawn()
 	std::vector<std::string> args = {"serve", "--room", g_session.roomId, "--game-pid",
 	                                 std::to_string(AP_SOLO_GETPID())};
 	if (!g_session.player.empty())
-		args.insert(args.end(), {"--player", g_session.player});
+		args.push_back("--player=" + g_session.player);
 	if (!g_sessionPassword.empty())
-	{
-		args.push_back("--password");
-		args.push_back(g_sessionPassword);
-	}
+		args.push_back("--password=" + g_sessionPassword);
 	g_session.child.release();
 	if (!g_session.child.start(args, SoloPath("rooms/" + g_session.roomId + "/runtime.log")))
 		return false;
@@ -1245,15 +1242,7 @@ static int StartSoloSetupJob(JobKind kind, const char *command, const char *yaml
 		return 0;
 	std::vector<std::string> args = {command, "--yaml", yamlPath, "--assets", AssetsDir()};
 	if (slotName && *slotName)
-	{
-		if (kind == JOB_SAVE_ROOM_YAML)
-			args.push_back(std::string("--name=") + slotName);
-		else
-		{
-			args.push_back("--name");
-			args.push_back(slotName);
-		}
-	}
+		args.push_back(std::string("--name=") + slotName);
 	if (presetId && *presetId)
 	{
 		args.push_back("--preset");

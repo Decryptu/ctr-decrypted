@@ -105,7 +105,7 @@ static void AP_ChatRefresh(void)
 		chatDraft[0] = '\0';
 		chatNotice = NULL;
 	}
-	else if (chatScroll > 0)
+	else if (chatScroll > 0 && chatScroll < chatLineCount)
 		anchor = chatLines[chatLineCount - chatScroll - 1];
 
 	chatRoom = room;
@@ -129,6 +129,11 @@ static void AP_ChatRefresh(void)
 		}
 		chatScroll = chatLineCount - bottom;
 	}
+	const int maxScroll = chatLineCount > CHAT_VISIBLE_ROWS ? chatLineCount - CHAT_VISIBLE_ROWS : 0;
+	if (chatScroll > maxScroll)
+		chatScroll = maxScroll;
+	if (chatScroll < 0)
+		chatScroll = 0;
 }
 
 static void AP_ChatDraw(int connected)

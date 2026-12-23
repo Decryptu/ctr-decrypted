@@ -239,14 +239,52 @@ static struct Model *NativeRacers_ReadModel(const char *path, int menuScale)
 		return NULL;
 	}
 	struct DramPointerMap *dpm = (struct DramPointerMap *)&model[ptrMapOffset];
-	if ((long)ptrMapOffset + 4 + (long)dpm->numBytes > size - 4)
+	if ((dpm->numBytes < 0) || ((dpm->numBytes & 3) != 0) ||
+	    ((long)ptrMapOffset + 4 + (long)dpm->numBytes > size - 4))
 	{
 		PsxSpace_Free(file);
 		return NULL;
 	}
-	LOAD_RunPtrMap(model, (int *)DRAM_GETOFFSETS(dpm), dpm->numBytes >> 2);
+	const int numPtrs = dpm->numBytes >> 2;
+	int *offsets = (int *)DRAM_GETOFFSETS(dpm);
+	for (int i = 0; i < numPtrs; i++)
+	{
+		const u32 off = (u32)offsets[i] & ~3u;
+		if ((long)off + 4 > (long)ptrMapOffset)
+		{
+			PsxSpace_Free(file);
+			return NULL;
+		}
+	}
+	if ((long)sizeof(struct Model) > (long)ptrMapOffset)
+	{
+		PsxSpace_Free(file);
+		return NULL;
+	}
+	LOAD_RunPtrMap(model, offsets, numPtrs);
 
 	struct Model *m = (struct Model *)model;
+	if (m->numHeaders < 0)
+	{
+		PsxSpace_Free(file);
+		return NULL;
+	}
+	if (m->numHeaders > 0)
+	{
+		const u32 headersAddr = PSX_ADDR(m->headers);
+		const u32 modelBase = PsxSpace_FromHost(model);
+		if ((headersAddr < modelBase) || (headersAddr > modelBase + (u32)ptrMapOffset))
+		{
+			PsxSpace_Free(file);
+			return NULL;
+		}
+		const size_t avail = (size_t)((modelBase + (u32)ptrMapOffset) - headersAddr);
+		if ((size_t)m->numHeaders > avail / sizeof(struct ModelHeader))
+		{
+			PsxSpace_Free(file);
+			return NULL;
+		}
+	}
 	if (menuScale)
 	{
 		for (int i = 0; i < m->numHeaders; i++)

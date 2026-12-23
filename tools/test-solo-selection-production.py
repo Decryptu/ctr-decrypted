@@ -148,18 +148,22 @@ int main() {
     assert(childArgs.size() == 5); // No generated or hidden password.
     assert(AP_Solo_SetPassword("chosen password"));
     assert(SessionSpawn());
-    assert(childArgs.size() == 7 && childArgs[5] == "--password");
-    assert(childArgs[6] == "chosen password"); // One argument, spaces preserved.
+    assert(childArgs.size() == 6 && childArgs[5] == "--password=chosen password"); // One argument, spaces preserved.
     active = true;
     assert(!AP_Solo_SetPassword("replacement"));
     assert(g_sessionPassword == "chosen password");
     active = false;
     assert(!AP_Solo_SetPassword(nullptr));
     assert(!AP_Solo_SetPassword(std::string(64, 'x').c_str()));
+    assert(AP_Solo_SetPassword("-secret"));
+    assert(SessionSpawn() && childArgs.size() == 6 && childArgs[5] == "--password=-secret");
     assert(AP_Solo_SetPassword(""));
     assert(SessionSpawn() && childArgs.size() == 5);
     g_session.player = "Polar";
-    assert(SessionSpawn() && childArgs.size() == 7 && childArgs[5] == "--player" && childArgs[6] == "Polar");
+    assert(SessionSpawn() && childArgs.size() == 6 && childArgs[5] == "--player=Polar");
+    g_session.player = "-Bob";
+    assert(SessionSpawn() && childArgs.size() == 6 && childArgs[5] == "--player=-Bob");
+    g_session.player = "Polar";
     g_session.roomId = "1234567890abcdef"; g_session.players = {{1, "Coco"}, {2, "Polar"}};
     g_session.state = AP_SOLO_SESSION_LIVE;
     assert(AP_Solo_RecipientSave(2) == 3 && AP_Solo_RecipientSave(1) == -1 && AP_Solo_RecipientSave(9) == -1);
@@ -176,11 +180,11 @@ int main() {
     g_options = {option};
     assert(AP_Solo_GenerateStart("imported.yaml", "ImportedPlayer", "", 1));
     assert((childArgs == std::vector<std::string>{"generate", "--yaml", "imported.yaml",
-        "--assets", "assets", "--name", "ImportedPlayer"}));
+        "--assets", "assets", "--name=ImportedPlayer"}));
     // A changed row goes alone, leaving weighted and unsupported values alone.
     g_options[0].value = "200";
     assert(AP_Solo_GenerateStart("imported.yaml", "ImportedPlayer", "", 1));
-    assert(childArgs.size() == 9 && childArgs[7] == "--set" && childArgs[8] == "goal_wumpa=200");
+    assert(childArgs.size() == 8 && childArgs[6] == "--set" && childArgs[7] == "goal_wumpa=200");
     // Explicitly turning off a track still sends the track page, even empty.
     g_tracks[0].pick = AP_SOLO_TRACK_OFF;
     assert(!AP_Solo_RegenerateStart("../oops"));
@@ -199,7 +203,7 @@ int main() {
     g_tracks[0].pick = AP_SOLO_TRACK_POOL;
     g_options[0].value = g_options[0].initial;
     assert(AP_Solo_GenerateStart("imported.yaml", "ImportedPlayer", "", 1));
-    assert(childArgs.size() == 7);
+    assert(childArgs.size() == 6);
     assert(AP_Solo_GenerateStart(one[0], slot[0], "preset-a", 1));
     expected = childArgs;
     expected[0] = "preview-pads";
