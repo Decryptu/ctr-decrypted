@@ -36,9 +36,9 @@
   // One field per option --------------------------------------------------
   // Each returns {node, value() -> raw value, set(raw), yaml() -> "key: ..." lines}.
   function toggleField(o) {
-    const box = el("input", { type: "checkbox" });
+    const box = el("input", { type: "checkbox", className: "onoff", ariaLabel: o.name });
     return {
-      node: el("label", null, box, " On"),
+      node: box,
       value: () => box.checked,
       set: (v) => { box.checked = v === true || v === 1 || v === "true"; },
       yaml: () => `  ${o.key}: ${box.checked}`,

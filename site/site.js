@@ -1,4 +1,4 @@
-// Every page: the side menu (a drawer under 960px) and the latest release's
+// Every page: the side menu (a drawer under 1060px) and the latest release's
 // version and download links.
 (function () {
   "use strict";
@@ -38,7 +38,7 @@
   const scrim = document.querySelector(".scrim");
   const openBtn = document.querySelector(".menu-btn");
   const closeBtn = document.querySelector(".close-btn");
-  const wide = window.matchMedia("(min-width: 960px)");
+  const wide = window.matchMedia("(min-width: 1060px)");
   function setOpen(open) {
     if (wide.matches) open = false;
     side.classList.toggle("open", open);
@@ -67,6 +67,37 @@
   // Keep the current page in view in a long menu.
   const cur = side.querySelector("nav a[aria-current]");
   if (cur && cur.offsetTop > side.clientHeight * 0.6) side.scrollTop = cur.offsetTop - side.clientHeight / 3;
+
+  // Game menus: up and down move the selection, and the home page's main menu
+  // shows the highlighted row's pane beside it.
+  for (const menu of document.querySelectorAll("[data-menu]")) {
+    const items = () => [...menu.querySelectorAll("a")].filter((a) => a.offsetParent);
+    menu.addEventListener("keydown", (e) => {
+      const move = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+      const list = items();
+      const at = list.indexOf(document.activeElement);
+      // Past either end the key scrolls the page again.
+      if (!move || at < 0 || !list[at + move]) return;
+      e.preventDefault();
+      list[at + move].focus();
+    });
+    if (menu.dataset.menu !== "preview") continue;
+    const panes = document.querySelectorAll("#preview > [data-for]");
+    const select = (e) => {
+      const row = e.target.closest("a");
+      if (!row) return;
+      for (const a of items()) a.classList.toggle("sel", a === row);
+      for (const p of panes) p.hidden = p.dataset.for !== row.dataset.pane;
+    };
+    menu.addEventListener("mouseover", select);
+    menu.addEventListener("focusin", select);
+    // The first arrow key on the title screen picks the menu up, as on a pad.
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowDown" || document.activeElement !== document.body || scrollY > 0) return;
+      e.preventDefault();
+      menu.querySelector(".sel").focus();
+    });
+  }
 
   // Latest release -----------------------------------------------------------
   // One API call per session; without it the links stay on the releases page.

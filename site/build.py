@@ -25,6 +25,8 @@ from urllib.parse import quote, unquote, urlsplit
 
 import markdown
 
+from fonts import write_fonts
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SITE = os.path.join(ROOT, "site")
 REPO_URL = "https://github.com/Decryptu/ctr-decrypted"
@@ -172,7 +174,7 @@ def nav_html(current):
 
     def link(href, label, cur, cls=""):
         return (f'<a href="{html.escape(href)}"{f" class={cls}" if cls else ""}'
-                f'{" aria-current=page" if cur else ""}>{html.escape(label)}</a>')
+                f'{" aria-current=page" if cur else ""}><span>{html.escape(label)}</span></a>')
 
     out = []
     for href, label in NAV:
@@ -217,7 +219,7 @@ def main():
         heading = re.search(r"<h1[^>]*>(.*?)</h1>", body)
         name = re.sub("<[^>]+>", "", heading.group(1)) if heading else dest
         if dest == "index.html":
-            # The hero replaces README's icon, title and first screenshot (its background).
+            # The title screen replaces README's icon, title and first screenshot.
             body = re.sub(r'^\s*<p[^>]*>\s*<img[^>]*icon-256[^>]*>\s*</p>', "", body)
             body = re.sub(r'<p[^>]*>\s*<img[^>]*readme-oxide[^>]*>\s*</p>', "", body, count=1)
             out = page(template, "CTR Decrypted: Crash Team Racing with Archipelago", dest,
@@ -248,9 +250,10 @@ def main():
         f.write(page(template, f"{title} | CTR Decrypted", "builder.html", builder.replace("{{options}}", data),
                      '<script src="builder.js" defer></script>', main_class="wide", description=desc))
 
-    for name in ("style.css", "site.js", "start.js", "builder.js"):
+    for name in ("style.css", "site.js", "flag.js", "start.js", "builder.js"):
         shutil.copyfile(os.path.join(SITE, name), os.path.join(out_dir, name))
     shutil.copyfile(os.path.join(ROOT, "platform", "icon", "icon-256.png"), os.path.join(out_dir, "icon.png"))
+    write_fonts(out_dir)
     open(os.path.join(out_dir, ".nojekyll"), "w").close()
     print(f"{len(PAGES) + len(HANDMADE)} pages -> {out_dir}")
 
