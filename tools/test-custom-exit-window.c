@@ -113,6 +113,7 @@ void CustomPackage_Free(struct CustomPackageOwned **package)
 }
 
 // ── engine stubs ────────────────────────────────────────────────────────────
+int gNativeGhostChallengeClassic = 0;
 static int s_levelFileCalls;
 static int s_runtimeActiveAtLevelFile = -1;
 static int s_identityAtLevelFile = -1;

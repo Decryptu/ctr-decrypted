@@ -61,6 +61,12 @@ ctr_seed_config ctr_cfg;
 void AP_LogLine(const char *msg) { fputs(msg, stderr); }
 
 int gNativeGhostReplayMode = 0;
+int gNativeGhostChallengeClassic = 0;
+int NativeMemcard_ResolveRecordsDir(const char *default_dir, char *out, int capacity)
+{
+	int n = snprintf(out, (size_t)capacity, "%s", default_dir);
+	return n > 0 && n < capacity;
+}
 void NativeGhostInput_StartRecording(void) {}
 void NativeGhostInput_StopRecording(void) {}
 void NativeGhostInput_DiscardRecording(void) {}
