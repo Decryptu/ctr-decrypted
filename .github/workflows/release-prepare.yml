@@ -58,10 +58,10 @@ jobs:
           check_run() {
             local run_id="$1" repo="$2" expected="$3" mode="$4"
             gh run view "$run_id" --repo "$repo" --json status,conclusion,headSha,workflowName > run.json
-            python3 - "$expected" "$mode" run.json "$repo" <<'PY'
+            python3 - "$expected" "$mode" run.json "$repo" "$run_id" <<'PY'
           import json
           import sys
-          expected, mode, path, repo = sys.argv[1:]
+          expected, mode, path, repo, run_id = sys.argv[1:]
           run = json.load(open(path, encoding="utf-8"))
           if run.get("status") != "completed" or run.get("conclusion") != "success":
               raise SystemExit(f"run is not successful: {run}")
@@ -69,6 +69,18 @@ jobs:
               raise SystemExit(f"source commit is not a full hexadecimal id: {expected}")
           if mode == "apworld" and run.get("workflowName") != "CTR world":
               raise SystemExit(f"apworld run is a {run.get('workflowName')!r} run, not CTR world")
+          if mode == "apworld":
+              import subprocess
+              art_json = subprocess.check_output(
+                  ["gh", "api", f"repos/{repo}/actions/runs/{run_id}/artifacts"],
+                  text=True,
+              )
+              artifacts = json.loads(art_json).get("artifacts", [])
+              if not any(a.get("name") == "ctr.apworld-full-tier" and not a.get("expired") for a in artifacts):
+                  raise SystemExit(
+                      f"apworld run {run_id} is not a full-tier run "
+                      "(missing ctr.apworld-full-tier artifact)"
+                  )
           if mode == "apworld" and run.get("headSha") != expected:
               import subprocess
               cmp_json = subprocess.check_output(

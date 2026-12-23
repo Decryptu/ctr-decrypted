@@ -89,3 +89,13 @@ class TestVanillaEight(unittest.TestCase):
         mw = _build(1, character_unlocks=False)
         self.assertEqual(_pooled_racers(mw), [])
         self.assertLessEqual(len(_held_racers(mw)), 1)
+
+    def test_redraw_does_not_include_starting_racer_in_start_inventory(self):
+        for seed in (46, 97, 102):
+            with self.subTest(seed=seed):
+                mw = _build(seed, shuffle_keys=False)
+                world = mw.worlds[1]
+                from_pool = _from_pool(mw)
+                self.assertNotIn(world.ctr_starting_character, from_pool)
+                self.assertEqual(len(from_pool), len(ADVENTURE_STARTERS) - 1)
+                self.assertEqual(_held_racers(mw), set(ADVENTURE_STARTERS))

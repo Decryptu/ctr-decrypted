@@ -12,6 +12,7 @@ cd "$(dirname "$0")"
 stamp=$(date +%Y%m%d-%H%M%S)
 out="ctr-ap-support-$stamp.tar.gz"
 tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
 
 # Logs + state. D*ap-read.log = the pre-v0.1.2 AP log's broken literal filename,
 # collected so older installs still hand over their history.
@@ -26,7 +27,9 @@ done
 
 # Configs, passwords stripped.
 for c in config.ini ap-config.txt; do
-	[ -f "$c" ] && grep -vi '^[[:space:]]*password' "$c" > "$tmp/$c"
+	if [ -f "$c" ]; then
+		grep -vi '^[[:space:]]*password' "$c" > "$tmp/$c" || true
+	fi
 done
 
 {

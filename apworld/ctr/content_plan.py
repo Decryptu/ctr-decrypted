@@ -2011,9 +2011,19 @@ def draw_plan(world, key_estimate=True):
                       remove_playable_oxide=characters.oxide_removed(world), requested_locks=0)
         selected.update({name: 1 for name in unlock_names(racers)})
         # Starting Roster: the other retail starters start from the pool, so
-        # the retail character select offers all eight.
+        # the retail character select offers all eight. Start from a snapshot of
+        # the original option so redraws never carry over racers from an earlier
+        # draw, and replace the option via _set_slot_option so shared option
+        # objects are never mutated in place.
+        from .track_origins import _set_slot_option
+        base_starts = getattr(world, "_ctr_base_start_inventory_from_pool", None)
+        if base_starts is None:
+            base_starts = dict(o.start_inventory_from_pool.value)
+            world._ctr_base_start_inventory_from_pool = base_starts
+        starts = dict(base_starts)
         for name in characters.held_starters(world):
-            o.start_inventory_from_pool.value[name] = max(1, o.start_inventory_from_pool.value.get(name, 0))
+            starts[name] = max(1, starts.get(name, 0))
+        _set_slot_option(o, "start_inventory_from_pool", starts)
     # Capability packs (#133 PR 4c): the boost and stat chains, as many copies
     # as on the legacy path (progressive_capability.created_item_counts).
     selected.update(content_capability.item_counts(capability))
