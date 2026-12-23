@@ -48,7 +48,6 @@ PAGES = {
     "docs/LEVEL-VISIBILITY.md": "level-visibility.html",
     "docs/CONTROLS.md": "controls.html",
     "docs/STEAM-DECK.md": "steam-deck.html",
-    "docs/DEV-TOOLS.md": "dev-tools.html",
 }
 # Hand-written pages in site/: page file -> (title, description).
 HANDMADE = {
@@ -58,7 +57,7 @@ HANDMADE = {
 # The side menu. A page that is not in it (a feature doc) lights up Features,
 # which goes to the feature list on the home page.
 NAV = [("start.html", "Start here"), ("guide.html", "Setup guide"), ("builder.html", "YAML builder"),
-       ("world.html", "Archipelago world"), ("index.html#features", "Features"), ("dev-tools.html", "Dev tools")]
+       ("world.html", "Archipelago world"), ("index.html#features", "Features")]
 DESCRIPTION = "Crash Team Racing (PS1) as a native PC game with the Archipelago multiworld randomizer built in."
 
 LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+\.)\s")

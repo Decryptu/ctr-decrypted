@@ -13,7 +13,7 @@
   const LINES = 240;      // canvas height in pixels
   const VIEW = 384;       // the 216-line screen in square units: 216 / 0.5625
   const FPS = 30;
-  const SPEED = 0.3;      // slower than the game's flag, which nobody has to read over
+  const SPEED = 0.15;      // slower than the game's flag, which nobody has to read over
   const PLAIN = 32;       // game time units in one 30 FPS frame
   const POINTS = 30;      // vertices down the flag
   const BEFORE = 10;      // extra columns past the retail 35, for wide windows
@@ -23,25 +23,19 @@
   const DITHER = [-4, 0, -3, 1, 2, -2, 3, -1, -3, 1, -4, 0, 3, -1, 2, -2];
   const sin = (a) => Math.sin((a * Math.PI) / 2048) * 4096;
 
-  // data.checkerFlagVariables
-  const wave = [0, 0x96, 0, 0xb4, 0];
-  let elapsed = 0;
+  let elapsed = 0, travel = 0;
   let width = 0, image = null, pixels = null;
   const sx = new Float32Array(COLUMNS * POINTS);
   const sy = new Float32Array(COLUMNS * POINTS);
   const light = new Float32Array(COLUMNS);
 
-  function step(w, advance) {
-    w[4] += advance;
-    if (w[4] / 32 > 4095) {
-      w[4] %= 0x20000;
-      w[0] += 512;
-      w[1] = ((sin(w[0]) + 4095) * 32) / 8192 + 150;
-      w[2] += 200;
-      w[3] = ((sin(w[2]) + 4095) * 64) / 8192 + 180;
-    }
-    const phase = w[4] / 32;
-    return [sin(phase) + 4095, sin(phase + 3200) + 4095];
+  // RaceFlag_StepWave picks a new height and speed each time the wave wraps, and
+  // the whole flag twitches when it does. Here the speed is its average and the
+  // height drifts with the phase, so nothing ever jumps.
+  const WAVE_SPEED = 212;
+  function waveAt(phase) {
+    const height = 166 + sin(phase / 8) / 256;
+    return [((sin(phase) + 4095) * height) / 8192 + 640, sin(phase + 3200) + 4095];
   }
 
   function resize() {
@@ -82,16 +76,13 @@
   function draw(time) {
     resize();
     elapsed += time * 100;
-    step(wave, wave[3] * time);
-    // The columns ripple away from the first one, each 64 ticks further along.
-    const w = wave.slice();
-    w[4] = (((w[4] - BEFORE * w[3] * 64) % 0x20000) + 0x20000) % 0x20000;
+    travel += (WAVE_SPEED * time) / 32;
     // The flag fills a 16:9 screen; zoom in for anything wider.
     const scale = (LINES / VIEW) * Math.max(1, width / LINES / 1.7), midX = width / 2, midY = LINES / 2;
     for (let c = 0; c < COLUMNS; c++) {
-      const [height, lit] = step(w, c ? w[3] * 64 : 0);
+      // Each column is 64 ticks further along the wave.
+      const [depth, lit] = waveAt(travel + (c - BEFORE) * WAVE_SPEED * 2);
       light[c] = lit;
-      const depth = (height * w[1]) / 8192 + 640;
       const x = -3006 + (c - BEFORE) * 100;
       let ripple = elapsed / 32 + (c - BEFORE) * 256;
       for (let p = 0; p < POINTS; p++, ripple += 300) {
