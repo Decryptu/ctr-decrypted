@@ -399,8 +399,8 @@ void AA_EndEvent_DrawMenu(void)
 				}
 			finish_token_award_text:
 
-				continueDelayOffset = 120;
-				timeOffsetFrames = 160;
+				continueDelayOffset = FPS_DOUBLE(120);
+				timeOffsetFrames = FPS_DOUBLE(160);
 			}
 		}
 	}
@@ -527,7 +527,7 @@ void AA_EndEvent_DrawMenu(void)
 	}
 
 	// 0x78 + 0x6e = 0xe6 (230) frames waited for Token Race
-	if (GAME_FRAMES_SINCE_RACE_ENDED < continueDelayOffset + AA_CONTINUE_DELAY_FRAMES)
+	if (GAME_FRAMES_SINCE_RACE_ENDED < continueDelayOffset + FPS_DOUBLE(AA_CONTINUE_DELAY_FRAMES))
 	{
 		return;
 	}
@@ -932,7 +932,7 @@ void AA_EndEvent_DisplayTime(s16 driverId, s16 timeOffsetFrames)
 
 	if (
 	    // if player ended race less than 110 frames ago
-	    (driver->framesSinceRaceEnded_forThisDriver < AA_TIME_DISPLAY_SKIP_FRAME) &&
+	    (driver->framesSinceRaceEnded_forThisDriver < FPS_DOUBLE(AA_TIME_DISPLAY_SKIP_FRAME)) &&
 
 	    // If you press Cross or Circle
 	    ((GAME_ANY_PLAYER_TAP & AA_CONFIRM_BUTTON_MASK) != 0) &&
@@ -941,8 +941,8 @@ void AA_EndEvent_DisplayTime(s16 driverId, s16 timeOffsetFrames)
 	    (gGT->numPlyrCurrGame == 1))
 	{
 		// Assume race ended 110 frames ago
-		driver->framesSinceRaceEnded_forThisDriver = AA_TIME_DISPLAY_SKIP_FRAME;
-		GAME_FRAMES_SINCE_RACE_ENDED = AA_TIME_DISPLAY_SKIP_FRAME;
+		driver->framesSinceRaceEnded_forThisDriver = FPS_DOUBLE(AA_TIME_DISPLAY_SKIP_FRAME);
+		GAME_FRAMES_SINCE_RACE_ENDED = FPS_DOUBLE(AA_TIME_DISPLAY_SKIP_FRAME);
 
 		gameNumIconsEOR = gGT->numPlyrCurrGame + gGT->numBotsNextGame;
 
@@ -957,7 +957,7 @@ void AA_EndEvent_DisplayTime(s16 driverId, s16 timeOffsetFrames)
 	{
 		UI_Lerp2D_Linear(CTR_VECTOR_DATA(&pos), -0xae, bigNumY,
 		                 UI_ConvertX_2(-100, hudArray[driverId * AA_HUD_ELEMENTS_PER_DRIVER + AA_TIME_DISPLAY_BIG_NUM_SLOT].z), bigNumY,
-		                 driver->framesSinceRaceEnded_forThisDriver + (timeOffsetFrames - FPS_DOUBLE(AA_TIME_DISPLAY_LATE_FRAME)), AA_TIME_DISPLAY_FLYOUT_FRAMES);
+		                 driver->framesSinceRaceEnded_forThisDriver + (timeOffsetFrames - FPS_DOUBLE(AA_TIME_DISPLAY_LATE_FRAME)), FPS_DOUBLE(AA_TIME_DISPLAY_FLYOUT_FRAMES));
 	}
 
 	// If not
@@ -989,7 +989,7 @@ void AA_EndEvent_DisplayTime(s16 driverId, s16 timeOffsetFrames)
 	if (FPS_DOUBLE(AA_TIME_DISPLAY_LATE_FRAME) - timeOffsetFrames < driver->framesSinceRaceEnded_forThisDriver)
 	{
 		UI_Lerp2D_Linear(CTR_VECTOR_DATA(&pos), 0x78, suffixY, -0x3c, suffixY,
-		                 driver->framesSinceRaceEnded_forThisDriver + (timeOffsetFrames - FPS_DOUBLE(AA_TIME_DISPLAY_LATE_FRAME)), AA_TIME_DISPLAY_FLYOUT_FRAMES);
+		                 driver->framesSinceRaceEnded_forThisDriver + (timeOffsetFrames - FPS_DOUBLE(AA_TIME_DISPLAY_LATE_FRAME)), FPS_DOUBLE(AA_TIME_DISPLAY_FLYOUT_FRAMES));
 	}
 	else
 	{
@@ -1004,7 +1004,7 @@ void AA_EndEvent_DisplayTime(s16 driverId, s16 timeOffsetFrames)
 	if (FPS_DOUBLE(AA_TIME_DISPLAY_LATE_FRAME) - timeOffsetFrames < driver->framesSinceRaceEnded_forThisDriver)
 	{
 		UI_Lerp2D_Linear(CTR_VECTOR_DATA(&pos), 0x150, clockY, 0x27c, clockY,
-		                 driver->framesSinceRaceEnded_forThisDriver + (timeOffsetFrames - FPS_DOUBLE(AA_TIME_DISPLAY_LATE_FRAME)), AA_TIME_DISPLAY_FLYOUT_FRAMES);
+		                 driver->framesSinceRaceEnded_forThisDriver + (timeOffsetFrames - FPS_DOUBLE(AA_TIME_DISPLAY_LATE_FRAME)), FPS_DOUBLE(AA_TIME_DISPLAY_FLYOUT_FRAMES));
 	}
 
 	else

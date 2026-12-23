@@ -597,7 +597,7 @@ void RB_ShieldDark_ThTick_Grow(struct Thread *th)
 	tw->vel.y = 0;
 	tw->vel.x = (player->instSelf->matrix.m[0][2] * 3) >> 7;
 	tw->vel.z = (player->instSelf->matrix.m[2][2] * 3) >> 7;
-	tw->parentSafetyFrames = 10;
+	tw->parentSafetyFrames = FPS_DOUBLE(10);
 	tw->blindFrames = 0;
 	tw->instParent = player->instSelf;
 

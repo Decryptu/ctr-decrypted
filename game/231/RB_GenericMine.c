@@ -340,7 +340,7 @@ void RB_GenericMine_ThTick(struct Thread *t)
 
 					tnt->instParent = d->instSelf;
 
-					tnt->parentSafetyFrames = 10;
+					tnt->parentSafetyFrames = FPS_DOUBLE(10);
 					tnt->boolDestroyed = 0;
 					tnt->tntSpinY = 0;
 					tnt->crateInst = 0;

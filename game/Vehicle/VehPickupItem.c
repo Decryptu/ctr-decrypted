@@ -1255,7 +1255,7 @@ void VehPickupItem_ShootNow(struct Driver *d, s32 weaponID, s32 flags)
 		tw->vel.x = (d->instSelf->matrix.m[0][2] * WARPBALL_VELOCITY_NUMERATOR) >> WARPBALL_VELOCITY_SHIFT;
 		tw->vel.y = 0;
 		tw->vel.z = (d->instSelf->matrix.m[2][2] * WARPBALL_VELOCITY_NUMERATOR) >> WARPBALL_VELOCITY_SHIFT;
-		tw->parentSafetyFrames = WARPBALL_PARENT_SAFETY_FRAMES;
+		tw->parentSafetyFrames = FPS_DOUBLE(WARPBALL_PARENT_SAFETY_FRAMES);
 		tw->dir.y = d->angle;
 		tw->instParent = d->instSelf;
 
@@ -1352,7 +1352,7 @@ void VehPickupItem_ShootNow(struct Driver *d, s32 weaponID, s32 flags)
 		mw->velocity.x = 0;
 		mw->velocity.y = 0;
 		mw->velocity.z = 0;
-		mw->parentSafetyFrames = MINE_PARENT_SAFETY_FRAMES;
+		mw->parentSafetyFrames = FPS_DOUBLE(MINE_PARENT_SAFETY_FRAMES);
 		mw->boolDestroyed = 0;
 		mw->tntSpinY = 0;
 		mw->driverTarget = 0;
@@ -1528,7 +1528,7 @@ void VehPickupItem_ShootNow(struct Driver *d, s32 weaponID, s32 flags)
 
 			parentInstance = d->instSelf;
 			CTR_PSX_KEEP_VALUE(parentInstance);
-			mw->parentSafetyFrames = MINE_PARENT_SAFETY_FRAMES;
+			mw->parentSafetyFrames = FPS_DOUBLE(MINE_PARENT_SAFETY_FRAMES);
 			mw->boolDestroyed = 0;
 			mw->crateInst = 0;
 			mw->instParent = parentInstance;

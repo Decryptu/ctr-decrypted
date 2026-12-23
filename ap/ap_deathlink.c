@@ -619,7 +619,7 @@ static int AP_DeathLinkApplyWeaponHit(struct Driver *local)
 		return 0;
 
 	AP_DeathLinkPopup(1, 0);
-	g_dl_send_cooldown = AP_DL_COOLDOWN_AFTER_RECV; // also mutes a fall the spin causes
+	g_dl_send_cooldown = FPS_DOUBLE(AP_DL_COOLDOWN_AFTER_RECV); // also mutes a fall the spin causes
 	g_dl_applying_received_hit = 1;
 	landed = RB_Hazard_HurtDriver(local, 1, 0, 0);
 	g_dl_applying_received_hit = 0;
