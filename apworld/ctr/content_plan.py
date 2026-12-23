@@ -1336,18 +1336,19 @@ def generate(world):
     from .notices import adjusted
 
     state = world.random.getstate()
-    plan = _draw_fitting(world)
+    base_starts = dict(world.options.start_inventory_from_pool.value)
+    plan = _draw_fitting(world, base_starts)
     opener = sphere0_guard.start_opener(world, plan)
     if opener is not None:
         world.random.setstate(state)
-        starts = dict(world.options.start_inventory_from_pool.value)
-        starts[opener] = starts.get(opener, 0) + 1
-        track_origins._set_slot_option(world.options, "start_inventory_from_pool", starts)
+        base_starts = dict(base_starts)
+        base_starts[opener] = base_starts.get(opener, 0) + 1
+        track_origins._set_slot_option(world.options, "start_inventory_from_pool", dict(base_starts))
         world.ctr_start_opener = opener
         adjusted(world, "start_opener",
                  f"Starting items: no check open at the start can hold progression, so the slot starts "
                  f"with {opener}.")
-        plan = _draw_fitting(world)
+        plan = _draw_fitting(world, base_starts)
     # Roll only for the final layout. Opening redraws must not consume
     # cosmetic or gameplay modifier seeds for discarded layouts.
     if any(e["kind"] == "track" and "relic" in e["modes"] for e in plan["entries"]):
@@ -1394,17 +1395,19 @@ def generate(world):
     return plan
 
 
-def _draw_fitting(world):
+def _draw_fitting(world, base_starts=None):
     """The plan whose opening fits, or the best of OPENING_REDRAWS draws."""
     from . import content_opening
+    if base_starts is None:
+        base_starts = dict(world.options.start_inventory_from_pool.value)
     best_state, best_estimate = world.random.getstate(), True
-    plan = draw_plan(world)
+    plan = draw_plan(world, base_starts=base_starts)
     room, need = content_opening.fit(world, plan)
     if room < need:
         for _ in range(OPENING_REDRAWS):
             state = world.random.getstate()
             try:
-                plan = draw_plan(world, False)
+                plan = draw_plan(world, False, base_starts=base_starts)
             except OptionError:
                 continue
             found, need = content_opening.fit(world, plan)
@@ -1414,7 +1417,7 @@ def _draw_fitting(world):
                 break
         else:
             world.random.setstate(best_state)
-            plan = draw_plan(world, best_estimate)
+            plan = draw_plan(world, best_estimate, base_starts=base_starts)
     return plan
 
 
@@ -1541,7 +1544,7 @@ def swap_in_bundled_cortex(world):
 
 
 @track_rulings.generation
-def draw_plan(world, key_estimate=True):
+def draw_plan(world, key_estimate=True, base_starts=None):
     """One draw of the plan. `key_estimate` lets the first Key's estimate pick the
     layout. It knows no boss rank and no Relic Race first, so a redraw goes without
     it, or it would keep picking layouts of the same shape (generate). A redraw also
@@ -2015,15 +2018,10 @@ def draw_plan(world, key_estimate=True):
         # the original option so redraws never carry over racers from an earlier
         # draw, and replace the option via _set_slot_option so shared option
         # objects are never mutated in place.
-        from .track_origins import _set_slot_option
-        base_starts = getattr(world, "_ctr_base_start_inventory_from_pool", None)
-        if base_starts is None:
-            base_starts = dict(o.start_inventory_from_pool.value)
-            world._ctr_base_start_inventory_from_pool = base_starts
-        starts = dict(base_starts)
+        starts = dict(o.start_inventory_from_pool.value if base_starts is None else base_starts)
         for name in characters.held_starters(world):
             starts[name] = max(1, starts.get(name, 0))
-        _set_slot_option(o, "start_inventory_from_pool", starts)
+        track_origins._set_slot_option(o, "start_inventory_from_pool", starts)
     # Capability packs (#133 PR 4c): the boost and stat chains, as many copies
     # as on the legacy path (progressive_capability.created_item_counts).
     selected.update(content_capability.item_counts(capability))
