@@ -342,7 +342,7 @@ static int Backup_Names(char (*names)[NATIVE_BACKUP_NAME_MAX], int max)
 
 #define NATIVE_BACKUP_SCAN_MAX 64
 
-static void Backup_Prune(void)
+static void Backup_Prune(const char *justCreated)
 {
 	char names[NATIVE_BACKUP_SCAN_MAX][NATIVE_BACKUP_NAME_MAX];
 	char rel[NATIVE_BACKUP_PATH_MAX];
@@ -353,6 +353,8 @@ static void Backup_Prune(void)
 	for (i = NATIVE_BACKUP_KEEP; i < count; i++)
 	{
 		if (s_backupKeep != NULL && strcmp(names[i], s_backupKeep) == 0)
+			continue;
+		if (justCreated != NULL && strcmp(names[i], justCreated) == 0)
 			continue;
 		snprintf(rel, sizeof rel, NATIVE_BACKUP_DIR "/%s", names[i]);
 		if (Backup_Path(path, sizeof path, rel))
@@ -420,14 +422,30 @@ int NativeBackup_Take(NativeBackupReason reason, time_t now)
 	int i;
 	int suffix;
 
+	int haveNewest;
+	time_t stampTime;
+
 	s_backupLastTaken = now;
 	Backup_Collect(&s_backupLive, s_backupBase);
 	if (s_backupLive.count == 0)
 		return 0;
-	if (Backup_Names(names, 1) == 1 && Backup_MatchesLive(names[0]))
+	haveNewest = Backup_Names(names, 1) == 1;
+	if (haveNewest && Backup_MatchesLive(names[0]))
 		return 0;
 
-	lt = localtime(&now);
+	stampTime = now;
+	if (haveNewest)
+	{
+		struct tm newestTm;
+		if (Backup_ParseName(names[0], &newestTm))
+		{
+			newestTm.tm_isdst = -1;
+			time_t newestTime = mktime(&newestTm);
+			if (newestTime != (time_t)-1 && newestTime > stampTime)
+				stampTime = newestTime + 1;
+		}
+	}
+	lt = localtime(&stampTime);
 	if (lt == NULL)
 		return -1;
 	local = *lt;
@@ -435,6 +453,11 @@ int NativeBackup_Take(NativeBackupReason reason, time_t now)
 	{
 		char stamp[24];
 		strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &local);
+		if (haveNewest && strncmp(stamp, names[0], 15) < 0)
+		{
+			memcpy(stamp, names[0], 15);
+			stamp[15] = '\0';
+		}
 		if (suffix == 1)
 			snprintf(name, sizeof name, "%s", stamp);
 		else
@@ -482,7 +505,7 @@ int NativeBackup_Take(NativeBackupReason reason, time_t now)
 	Backup_Report("[CTR Native] backup %s (%s, %d files)\n", name, s_backupReasonKeys[reason], s_backupLive.count);
 	if (s_backupLive.left > 0)
 		Backup_Report("[CTR Native] backup %s is incomplete: %d files left out\n", name, s_backupLive.left);
-	Backup_Prune();
+	Backup_Prune(name);
 	return 1;
 }
 
@@ -652,7 +675,7 @@ void NativeBackup_OnLaunch(time_t now)
 
 void NativeBackup_BeforeSave(time_t now)
 {
-	if (s_backupLastTaken != 0 && now - s_backupLastTaken < NATIVE_BACKUP_INTERVAL_SECONDS)
+	if (s_backupLastTaken != 0 && now >= s_backupLastTaken && now - s_backupLastTaken < NATIVE_BACKUP_INTERVAL_SECONDS)
 		return;
 	NativeBackup_Take(NATIVE_BACKUP_PLAY, now);
 }

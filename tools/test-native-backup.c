@@ -237,6 +237,21 @@ int main(void)
 	NativeBackup_OnLaunch(at(600));
 	expect(!exists("backups/20261102-235900.tmp"), "unfinished backup removed");
 
+	// Clock set back: a new backup and a before-restore backup survive prune and sort newest.
+	{
+		char oldest[NATIVE_BACKUP_NAME_MAX];
+		put("memcards/slot0/BASCUS-94426-SLOTS", "newer progress");
+		NativeBackup_BeforeSave(at(100)); // clock went back before s_backupLastTaken
+		n = NativeBackup_List(list, NATIVE_BACKUP_KEEP + 4);
+		expect(n >= 1 && list[0].reason == NATIVE_BACKUP_PLAY, "clock back: play backup taken and kept newest");
+		snprintf(oldest, sizeof oldest, "%s", list[n - 1].name);
+		put("memcards/slot0/BASCUS-94426-SLOTS", "even newer progress");
+		expect(NativeBackup_RequestRestore(oldest), "clock back restore: requested");
+		NativeBackup_OnLaunch(at(50));
+		n = NativeBackup_List(list, NATIVE_BACKUP_KEEP + 4);
+		expect(n >= 1 && list[0].reason == NATIVE_BACKUP_BEFORE_RESTORE, "clock back restore: before-restore survived prune");
+	}
+
 	Backup_RemoveTree(g_root);
 
 	printf("%d checks, %d failures\n", g_checks, g_failures);
