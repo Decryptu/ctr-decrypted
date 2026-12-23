@@ -24,6 +24,8 @@
 #define NATIVE_MEMCARD_COPY_BUFFER     8192
 #define NATIVE_MEMCARD_DEFAULT_ROOT    "memcards"
 #define NATIVE_MEMCARD_REPLAY_ROOT     "replays"
+#define NATIVE_MEMCARD_CUSTOM_RECORDS  "custom-records"
+#define NATIVE_MEMCARD_RETAIL_RECORDS  "records"
 #define NATIVE_MEMCARD_SLOT_COUNT      2
 
 struct NativeMemcardFindState
@@ -150,6 +152,37 @@ internal int NativeMemcard_PathExists(const char *path)
 int NativeMemcard_FirstCardDirectory(char *out, int capacity)
 {
 	return NativeMemcard_BuildSlotRoot(out, capacity, NativeMemcard_ActiveRoot(), 0);
+}
+
+int NativeMemcard_ResolveRecordsDir(const char *default_dir, char *out, int capacity)
+{
+	if ((default_dir == NULL) || (default_dir[0] == '\0') || (out == NULL) || (capacity <= 0))
+	{
+		return 0;
+	}
+	if (s_memcardRoot[0] == '\0')
+	{
+		return NativeMemcard_CopyString(out, capacity, default_dir);
+	}
+	return NativeMemcard_JoinPath(out, capacity, s_memcardRoot, default_dir);
+}
+
+internal int NativeMemcard_ResolveReplayRoot(const char *memcard_root, char *out, int capacity)
+{
+	if ((memcard_root == NULL) || (memcard_root[0] == '\0') || (strcmp(memcard_root, NATIVE_MEMCARD_DEFAULT_ROOT) == 0))
+	{
+		return NativeMemcard_CopyString(out, capacity, NATIVE_MEMCARD_REPLAY_ROOT);
+	}
+	return NativeMemcard_JoinPath(out, capacity, memcard_root, NATIVE_MEMCARD_REPLAY_ROOT);
+}
+
+internal int NativeMemcard_ResolveCompanionDir(const char *memcard_root, const char *name, char *out, int capacity)
+{
+	if ((memcard_root == NULL) || (memcard_root[0] == '\0') || (strcmp(memcard_root, NATIVE_MEMCARD_DEFAULT_ROOT) == 0))
+	{
+		return NativeMemcard_CopyString(out, capacity, name);
+	}
+	return NativeMemcard_JoinPath(out, capacity, memcard_root, name);
 }
 
 internal int NativeMemcard_PathIsDirectory(const char *path)
@@ -315,6 +348,85 @@ internal enum NativeMemcardResult NativeMemcard_CopyOneSave(const char *src_root
 	}
 
 	return NativeMemcard_CopyFile(src_path, dst_path);
+}
+
+internal enum NativeMemcardResult NativeMemcard_CopyAllFilesFromDir(const char *src_root, const char *dst_root, int overwrite)
+{
+	enum NativeMemcardResult result;
+
+	if (!NativeMemcard_PathExists(src_root))
+	{
+		return NATIVE_MEMCARD_OK;
+	}
+	if (!NativeMemcard_MakeDir(dst_root))
+	{
+		return NATIVE_MEMCARD_OPEN_FAILED;
+	}
+
+#if defined(_WIN32)
+	{
+		char search_path[NATIVE_MEMCARD_MAX_PATH];
+		WIN32_FIND_DATAA find_data;
+		HANDLE find_handle;
+
+		if (!NativeMemcard_JoinPath(search_path, sizeof(search_path), src_root, "*"))
+			return NATIVE_MEMCARD_IO_ERROR;
+
+		find_handle = FindFirstFileA(search_path, &find_data);
+		if (find_handle == INVALID_HANDLE_VALUE)
+			return NATIVE_MEMCARD_OK;
+
+		do
+		{
+			if ((find_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+				continue;
+
+			result = NativeMemcard_CopyOneSave(src_root, dst_root, find_data.cFileName, overwrite);
+			if (result != NATIVE_MEMCARD_OK)
+			{
+				FindClose(find_handle);
+				return result;
+			}
+		} while (FindNextFileA(find_handle, &find_data) != 0);
+
+		FindClose(find_handle);
+	}
+#else
+	{
+		DIR *dir_handle = opendir(src_root);
+		struct dirent *entry;
+
+		if (dir_handle == NULL)
+		{
+			return NATIVE_MEMCARD_OK;
+		}
+
+		while ((entry = readdir(dir_handle)) != NULL)
+		{
+			char src_path[NATIVE_MEMCARD_MAX_PATH];
+			if ((strcmp(entry->d_name, ".") == 0) || (strcmp(entry->d_name, "..") == 0))
+			{
+				continue;
+			}
+			if (!NativeMemcard_JoinPath(src_path, sizeof(src_path), src_root, entry->d_name) ||
+			    NativeMemcard_PathIsDirectory(src_path))
+			{
+				continue;
+			}
+
+			result = NativeMemcard_CopyOneSave(src_root, dst_root, entry->d_name, overwrite);
+			if (result != NATIVE_MEMCARD_OK)
+			{
+				closedir(dir_handle);
+				return result;
+			}
+		}
+
+		closedir(dir_handle);
+	}
+#endif
+
+	return NATIVE_MEMCARD_OK;
 }
 
 internal enum NativeMemcardResult NativeMemcard_CopyCtrSavesFromDir(const char *src_root, const char *dst_root, int overwrite)
@@ -722,33 +834,91 @@ enum NativeMemcardResult NativeMemcard_CloneRoot(const char *src_root, const cha
 		return NATIVE_MEMCARD_OPEN_FAILED;
 	}
 
-	if (!NativeMemcard_PathExists(src_root))
+	if (NativeMemcard_PathExists(src_root))
 	{
-		return NATIVE_MEMCARD_OK;
+		for (int slot = 0; slot < NATIVE_MEMCARD_SLOT_COUNT; slot++)
+		{
+			char srcSlotRoot[NATIVE_MEMCARD_MAX_PATH];
+			char dstSlotRoot[NATIVE_MEMCARD_MAX_PATH];
+
+			if (!NativeMemcard_BuildSlotRoot(srcSlotRoot, sizeof(srcSlotRoot), src_root, slot))
+			{
+				return NATIVE_MEMCARD_IO_ERROR;
+			}
+			if (!NativeMemcard_BuildSlotRoot(dstSlotRoot, sizeof(dstSlotRoot), dst_root, slot))
+			{
+				return NATIVE_MEMCARD_IO_ERROR;
+			}
+			if (!NativeMemcard_PathExists(srcSlotRoot))
+			{
+				continue;
+			}
+
+			result = NativeMemcard_CopyCtrSavesFromDir(srcSlotRoot, dstSlotRoot, 1);
+			if (result != NATIVE_MEMCARD_OK)
+			{
+				return result;
+			}
+		}
 	}
 
-	for (int slot = 0; slot < NATIVE_MEMCARD_SLOT_COUNT; slot++)
+	// Also clone ghost input replays (.rpl) and file-backed Time Trial records
+	// so recording/playback sandboxes stay isolated from live files.
 	{
-		char srcSlotRoot[NATIVE_MEMCARD_MAX_PATH];
-		char dstSlotRoot[NATIVE_MEMCARD_MAX_PATH];
+		char srcReplayRoot[NATIVE_MEMCARD_MAX_PATH];
+		char dstReplayRoot[NATIVE_MEMCARD_MAX_PATH];
 
-		if (!NativeMemcard_BuildSlotRoot(srcSlotRoot, sizeof(srcSlotRoot), src_root, slot))
+		if (!NativeMemcard_ResolveReplayRoot(src_root, srcReplayRoot, sizeof(srcReplayRoot)) ||
+		    !NativeMemcard_ResolveReplayRoot(dst_root, dstReplayRoot, sizeof(dstReplayRoot)))
 		{
 			return NATIVE_MEMCARD_IO_ERROR;
 		}
-		if (!NativeMemcard_BuildSlotRoot(dstSlotRoot, sizeof(dstSlotRoot), dst_root, slot))
+		if (NativeMemcard_PathExists(srcReplayRoot))
 		{
-			return NATIVE_MEMCARD_IO_ERROR;
-		}
-		if (!NativeMemcard_PathExists(srcSlotRoot))
-		{
-			continue;
-		}
+			for (int slot = 0; slot < NATIVE_MEMCARD_SLOT_COUNT; slot++)
+			{
+				char srcSlotRoot[NATIVE_MEMCARD_MAX_PATH];
+				char dstSlotRoot[NATIVE_MEMCARD_MAX_PATH];
 
-		result = NativeMemcard_CopyCtrSavesFromDir(srcSlotRoot, dstSlotRoot, 1);
-		if (result != NATIVE_MEMCARD_OK)
+				if (!NativeMemcard_BuildSlotRoot(srcSlotRoot, sizeof(srcSlotRoot), srcReplayRoot, slot) ||
+				    !NativeMemcard_BuildSlotRoot(dstSlotRoot, sizeof(dstSlotRoot), dstReplayRoot, slot))
+				{
+					return NATIVE_MEMCARD_IO_ERROR;
+				}
+				if (!NativeMemcard_PathExists(srcSlotRoot))
+				{
+					continue;
+				}
+				if (!NativeMemcard_MakeDir(dstReplayRoot))
+				{
+					return NATIVE_MEMCARD_OPEN_FAILED;
+				}
+				result = NativeMemcard_CopyAllFilesFromDir(srcSlotRoot, dstSlotRoot, 1);
+				if (result != NATIVE_MEMCARD_OK)
+				{
+					return result;
+				}
+			}
+		}
+	}
+
+	{
+		const char *companionDirs[2] = {NATIVE_MEMCARD_CUSTOM_RECORDS, NATIVE_MEMCARD_RETAIL_RECORDS};
+		for (int i = 0; i < 2; i++)
 		{
-			return result;
+			char srcDir[NATIVE_MEMCARD_MAX_PATH];
+			char dstDir[NATIVE_MEMCARD_MAX_PATH];
+
+			if (!NativeMemcard_ResolveCompanionDir(src_root, companionDirs[i], srcDir, sizeof(srcDir)) ||
+			    !NativeMemcard_ResolveCompanionDir(dst_root, companionDirs[i], dstDir, sizeof(dstDir)))
+			{
+				return NATIVE_MEMCARD_IO_ERROR;
+			}
+			result = NativeMemcard_CopyAllFilesFromDir(srcDir, dstDir, 1);
+			if (result != NATIVE_MEMCARD_OK)
+			{
+				return result;
+			}
 		}
 	}
 
@@ -874,6 +1044,7 @@ enum NativeMemcardResult NativeMemcard_WriteSaveData(const char *save_name, cons
 
 internal int NativeMemcard_BuildReplayPath(char *dst, int dst_size, int slot, const char *ghost_name, int ensure_root)
 {
+	char replayRoot[NATIVE_MEMCARD_MAX_PATH];
 	char slotRoot[NATIVE_MEMCARD_MAX_PATH];
 	char replayName[NATIVE_MEMCARD_MAX_NAME];
 	int written;
@@ -883,15 +1054,20 @@ internal int NativeMemcard_BuildReplayPath(char *dst, int dst_size, int slot, co
 		return 0;
 	}
 
+	if (!NativeMemcard_ResolveReplayRoot(s_memcardRoot, replayRoot, sizeof(replayRoot)))
+	{
+		return 0;
+	}
+
 	if (ensure_root != 0)
 	{
-		if (!NativeMemcard_EnsureSlotRoot(NATIVE_MEMCARD_REPLAY_ROOT, slot))
+		if (!NativeMemcard_EnsureSlotRoot(replayRoot, slot))
 		{
 			return 0;
 		}
 	}
 
-	if (!NativeMemcard_BuildSlotRoot(slotRoot, sizeof(slotRoot), NATIVE_MEMCARD_REPLAY_ROOT, slot))
+	if (!NativeMemcard_BuildSlotRoot(slotRoot, sizeof(slotRoot), replayRoot, slot))
 	{
 		return 0;
 	}

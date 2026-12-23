@@ -2,6 +2,7 @@
 #include <ctr_speed_class.h>
 #include <platform/native_custom_records.h>
 #include <platform/native_log.h>
+#include <platform/native_memcard.h>
 
 // Time Trials whose best times and ghost live in files instead of on the
 // memory card (include/platform/native_custom_records.h): a custom track at
@@ -40,7 +41,7 @@ int TimeTrialRecords_OffCard(void)
 // The key of the running Time Trial and the folder its files go to. Valid in
 // the menu too, once the mode, track and (for a custom track) package are set,
 // so the ghost can be read before the level loads.
-static int TimeTrialRecords_Key(struct CustomRecordKey *key, const char **dir)
+static int TimeTrialRecords_Key(struct CustomRecordKey *key, char *dir, size_t dirCap)
 {
 	struct GameTracker *gGT = sdata->gGT;
 	unsigned int speedClass = SpeedClass_TimeTrial() ? SPEED_CLASS_200CC : SPEED_CLASS_CLASSIC;
@@ -49,7 +50,8 @@ static int TimeTrialRecords_Key(struct CustomRecordKey *key, const char **dir)
 	// a custom Time Trial's package, from the moment its page starts the run
 	if (MainRaceTrack_CustomRecordKey(key))
 	{
-		*dir = CTR_RECORDS_DIR;
+		if (!NativeMemcard_ResolveRecordsDir(CTR_RECORDS_DIR, dir, (int)dirCap))
+			return 0;
 		return CustomRecords_SetClass(key, speedClass);
 	}
 	if (TimeTrialRecords_CustomLoad())
@@ -57,7 +59,8 @@ static int TimeTrialRecords_Key(struct CustomRecordKey *key, const char **dir)
 #endif
 	if (speedClass != SPEED_CLASS_200CC)
 		return 0;
-	*dir = CTR_RETAIL_RECORDS_DIR;
+	if (!NativeMemcard_ResolveRecordsDir(CTR_RETAIL_RECORDS_DIR, dir, (int)dirCap))
+		return 0;
 	// In the menu the chosen track is currLEV (QueueLoadTrack loads it); in
 	// the race it is the level.
 	return CustomRecords_MakeRetailKey(key, (gGT->gameMode1 & MAIN_MENU) ? gGT->currLEV : gGT->levelID,
@@ -113,8 +116,8 @@ struct HighScoreEntry *TimeTrialRecords_HighScores(void)
 {
 	static struct HighScoreEntry s_none[12];
 	struct CustomRecordKey key;
-	const char *dir = NULL;
-	int ok = TimeTrialRecords_Key(&key, &dir);
+	char dir[512];
+	int ok = TimeTrialRecords_Key(&key, dir, sizeof dir);
 
 #ifdef CTR_CUSTOM_PACKAGES
 	if (TimeTrialRecords_CustomLoad())
@@ -161,8 +164,12 @@ struct HighScoreEntry *TimeTrialRecords_RetailTable200cc(int levelID)
 	}
 	if (!s_retailLoaded[levelID])
 	{
+		char dir[512];
 		s_retailLoaded[levelID] = 1;
-		TimeTrialRecords_Load(s_retailTables[levelID], &key, CTR_RETAIL_RECORDS_DIR);
+		if (NativeMemcard_ResolveRecordsDir(CTR_RETAIL_RECORDS_DIR, dir, (int)sizeof dir))
+			TimeTrialRecords_Load(s_retailTables[levelID], &key, dir);
+		else
+			TimeTrialRecords_Defaults(s_retailTables[levelID]);
 	}
 	return s_retailTables[levelID];
 }
@@ -172,10 +179,10 @@ void TimeTrialRecords_SaveHighScores(void)
 	struct CustomRecordKey key;
 	struct CustomRecordTimes times;
 	const struct HighScoreEntry *table;
-	const char *dir = NULL;
+	char dir[512];
 	int i;
 
-	if (!TimeTrialRecords_Key(&key, &dir))
+	if (!TimeTrialRecords_Key(&key, dir, sizeof dir))
 		return;
 	table = TimeTrialRecords_HighScores();
 	memset(&times, 0, sizeof times);
@@ -197,10 +204,10 @@ void TimeTrialRecords_SaveHighScores(void)
 int TimeTrialRecords_LoadGhost(struct GhostHeader *dst)
 {
 	struct CustomRecordKey key;
-	const char *dir = NULL;
+	char dir[512];
 	size_t bytes = 0;
 
-	if (dst == NULL || !TimeTrialRecords_Key(&key, &dir) || !CustomRecords_LoadGhost(dir, &key, dst, 0x3e00, &bytes))
+	if (dst == NULL || !TimeTrialRecords_Key(&key, dir, sizeof dir) || !CustomRecords_LoadGhost(dir, &key, dst, 0x3e00, &bytes))
 		return 0;
 	if (bytes < sizeof(struct GhostHeader) || dst->version != -4 ||
 	    bytes != sizeof(struct GhostHeader) + (size_t)dst->size || dst->size > 0x3dd4 || dst->characterID < 0 ||
@@ -217,10 +224,20 @@ int TimeTrialRecords_LoadGhost(struct GhostHeader *dst)
 void TimeTrialRecords_SaveGhost(const struct GhostHeader *gh)
 {
 	struct CustomRecordKey key;
-	const char *dir = NULL;
+	char dir[512];
+	static unsigned char existingBuf[CTR_RECORDS_GHOST_MAX];
+	size_t existingBytes = 0;
 
-	if (gh == NULL || gh->version != -4 || gh->size <= 0 || gh->size > 0x3dd4 || !TimeTrialRecords_Key(&key, &dir))
+	if (gh == NULL || gh->version != -4 || gh->size <= 0 || gh->size > 0x3dd4 || !TimeTrialRecords_Key(&key, dir, sizeof dir))
 		return;
+	if (CustomRecords_LoadGhost(dir, &key, existingBuf, sizeof existingBuf, &existingBytes) &&
+	    existingBytes >= sizeof(struct GhostHeader))
+	{
+		const struct GhostHeader *existing = (const struct GhostHeader *)existingBuf;
+		if (existing->version == -4 && existing->timeElapsedInRace > 0 &&
+		    gh->timeElapsedInRace >= existing->timeElapsedInRace)
+			return;
+	}
 	if (CustomRecords_SaveGhost(dir, &key, gh, sizeof(struct GhostHeader) + (size_t)gh->size))
 		Platform_Log("[Records] ghost saved to %s\n", dir);
 	else

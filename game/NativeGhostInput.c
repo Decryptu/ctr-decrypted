@@ -58,6 +58,7 @@ CTR_STATIC_ASSERT(sizeof(struct NativeGhostInputHeader) == 0x20);
 CTR_STATIC_ASSERT(sizeof(struct NativeGhostInputFrame) == 0x8);
 
 int gNativeGhostReplayMode = 0;
+int gNativeGhostChallengeClassic = 0;
 int gNativeGhostReplayFpsOverride = -1;
 
 enum NativeGhostReplaySpeedIndex

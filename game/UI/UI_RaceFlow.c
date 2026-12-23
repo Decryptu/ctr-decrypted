@@ -540,6 +540,7 @@ void UI_RaceEnd_MenuProc(struct RectMenu *menu)
 		memcpy(sdata->ptrGhostTapePlaying, challengeGhost, GHOST_RECORD_BUFFER_SIZE);
 
 		gNativeGhostReplayMode = 0;
+		gNativeGhostChallengeClassic = 1;
 		NativeGhostInput_ClearSelection();
 
 		gGT->currLEV = gGT->levelID;
@@ -584,6 +585,9 @@ void UI_RaceEnd_MenuProc(struct RectMenu *menu)
 	// Quit
 	case UI_RACE_END_OPTION_QUIT:
 	{
+#if defined(CTR_NATIVE)
+		gNativeGhostChallengeClassic = 0;
+#endif
 		// Erase ghost of previous race from RAM
 		GhostTape_Destroy();
 

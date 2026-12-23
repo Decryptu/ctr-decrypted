@@ -381,6 +381,7 @@ void MM_MenuProc_Main(struct RectMenu *menu)
 
 #if defined(CTR_NATIVE)
 	gNativeGhostReplayMode = 0;
+	gNativeGhostChallengeClassic = 0;
 	NativeGhostInput_ClearSelection();
 #endif
 

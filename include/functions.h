@@ -163,6 +163,7 @@ void GhostTape_WriteMoves(s16 raceFinished);
 #if defined(CTR_NATIVE)
 void GhostTape_StartReplayCapture(void);
 extern int gNativeGhostReplayMode;
+extern int gNativeGhostChallengeClassic;
 extern int gNativeGhostReplayFpsOverride;
 int NativeGhostInput_GetGhostFps(const char *ghostName);
 b32 NativeGhostInput_IsModernGhost(const char *ghostName);

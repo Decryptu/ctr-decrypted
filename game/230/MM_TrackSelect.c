@@ -797,6 +797,9 @@ void MM_TrackSelect_MenuProc(struct RectMenu *menu)
 										}
 										else if ((gameMode & TIME_TRIAL) != 0)
 										{
+#ifdef CTR_NATIVE
+											GAME_TRACKER->numLaps = 3;
+#endif
 											MM_TRACK_TRANSITION_START_AFTER_EXIT = transitionState;
 										}
 										else

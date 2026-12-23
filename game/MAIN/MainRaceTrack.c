@@ -260,6 +260,11 @@ void MainRaceTrack_RequestLoad(s16 levelID)
 {
 	struct GameTracker *gt = GAME_TRACKER;
 
+#if defined(CTR_NATIVE)
+	if (levelID == MAIN_MENU_LEVEL)
+		gNativeGhostChallengeClassic = 0;
+#endif
+
 #ifdef CTR_AP
     AP_CupSweepOnLoadRequested(levelID);
 #ifdef CTR_CUSTOM_PACKAGES
