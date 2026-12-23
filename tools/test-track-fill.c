@@ -121,7 +121,7 @@ struct Instance *INSTANCE_Birth3D(struct Model *model, const char *name, struct 
 	snprintf(inst->name, sizeof inst->name, "%s", name);
 	memset(inst->matrix.m, 0x7a, sizeof inst->matrix.m);
 	inst->model = model;
-	inst->scale = (SVec3){{0x1000, 0x1000, 0x1000}};
+	inst->scale = (SVec3){0x1000, 0x1000, 0x1000};
 	inst->flags = DRAW_COLLISION_MASK;
 	inst->next = (struct Instance *)tracker.JitPools.instance.taken.first;
 	tracker.JitPools.instance.taken.first = (struct Item *)inst;
@@ -258,7 +258,7 @@ static struct Level level;
 // The filled crate's hitbox as one search sees it, or NULL.
 void RB_Burst_CollLevInst(struct ScratchpadStruct *sps, void *hit) { (void)sps; (void)hit; }
 void RB_Burst_CollThBucket(struct ScratchpadStruct *sps, void *hit) { (void)sps; (void)hit; }
-static const struct BoundingBox everywhere = {.min = {{-32768, -32768, -32768}}, .max = {{32767, 32767, 32767}}};
+static const struct BoundingBox everywhere = {.min = {-32768, -32768, -32768}, .max = {32767, 32767, 32767}};
 
 static struct BSP *weapon_hitbox(const struct Instance *inst, CollBspLeafCallback callback, int searchFlags, int kind)
 {
@@ -307,7 +307,7 @@ static int break_with(const struct Instance *inst, int modelID, struct Thread *b
 int main(void)
 {
 	const ctr_content_fill_crate crates[] = {
-		{{1000, 0, 0}, 1, {0}}, {{2000, 0, 0}, 2, {0}}, {{3000, 0, 0}, 3, {0}},
+		{{1000, 320, -2400}, 1, {0}}, {{2000, 320, -2400}, 2, {0}}, {{3000, 320, -2400}, 3, {0}},
 	};
 	instances = PsxSpace_Alloc(AP_CONTENT_MAX_FILL_CRATES * sizeof *instances);
 	models = PsxSpace_Alloc(3 * sizeof *models);
@@ -389,7 +389,9 @@ int main(void)
 	AP_TrackFillSpawn(&tracker);
 	assert(born == 3 && tracker.timeCratesInLEV == 3);
 	for (int i = 0; i < 3; ++i) {
-		assert(instances[i].matrix.t[0] == crates[i].pos[0]);
+		assert(instances[i].matrix.t[0] == crates[i].pos[0] &&
+		       instances[i].matrix.t[1] == crates[i].pos[1] &&
+		       instances[i].matrix.t[2] == crates[i].pos[2]);
 		for (int row = 0; row < 3; ++row)
 			for (int column = 0; column < 3; ++column)
 				assert(instances[i].matrix.m[row][column] == (row == column ? 0x1000 : 0));
@@ -397,6 +399,8 @@ int main(void)
 	if (asset_dir) instances[0].model = AP_RelicArtModel(1, 1);
 	struct Instance before_hit = instances[0];
 	driver.posPrev.x = driver.posCurr.x = 1000 * 256;
+	driver.posPrev.y = driver.posCurr.y = 320 * 256;
+	driver.posPrev.z = driver.posCurr.z = -2400 * 256;
 	tracker.gameMode1 |= START_OF_RACE;
 	AP_TrackFillCollide(&tracker);
 	assert(!driver.numTimeCrates && !tracker.frozenTimeRemaining);
@@ -492,12 +496,12 @@ int main(void)
 			struct ScratchpadStruct probe;
 			memset(&probe, 0, sizeof probe);
 			// A search away from every crate gets no hitbox.
-			probe.bbox = (struct BoundingBox){.min = {{-9000, -100, -100}}, .max = {{-8000, 100, 100}}};
+			probe.bbox = (struct BoundingBox){.min = {-9000, -100, -100}, .max = {-8000, 100, 100}};
 			captured_leaf = NULL;
 			AP_TrackFillWeaponSearch(level_bsp, COLL_FIXED_BSPLEAF_TestInstance, &probe);
 			assert(!captured_leaf);
 			// One that reaches crate 0 only gets crate 0.
-			probe.bbox = (struct BoundingBox){.min = {{4950, 0, -10}}, .max = {{5050, 20, 10}}};
+			probe.bbox = (struct BoundingBox){.min = {4950, 0, -10}, .max = {5050, 20, 10}};
 			AP_TrackFillWeaponSearch(level_bsp, COLL_FIXED_BSPLEAF_TestInstance, &probe);
 			// Each row keeps its own slot; the far row is inert, not removed.
 			struct BSP *rows = PSX_GET(captured_leaf->data.leaf.bspHitboxArray);
@@ -506,7 +510,7 @@ int main(void)
 			       rows[1].box.min.x > rows[1].box.max.x && !rows[2].flag);
 			// The next probe reaches only crate 1: it takes row 1's slot, and
 			// crate 0's slot goes inert, so a remembered address never moves.
-			probe.bbox = (struct BoundingBox){.min = {{6950, 0, -10}}, .max = {{7050, 20, 10}}};
+			probe.bbox = (struct BoundingBox){.min = {6950, 0, -10}, .max = {7050, 20, 10}};
 			AP_TrackFillWeaponSearch(level_bsp, COLL_FIXED_BSPLEAF_TestInstance, &probe);
 			assert(PSX_ADDR(rows[1].data.hitbox.instDef) && PSX_GET(PSX_GET(rows[1].data.hitbox.instDef)->ptrInstance) == &instances[1] &&
 			       !(rows[0].flag & BSP_HITBOX_COLLIDABLE));

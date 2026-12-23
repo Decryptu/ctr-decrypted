@@ -412,7 +412,7 @@ void AP_TrackFillSpawn(struct GameTracker *g)
 		if (!inst)
 			goto refused;
 		spawned[count] = inst;
-		SVec3 rot = {{crate->rot[0], crate->rot[1], crate->rot[2]}};
+		SVec3 rot = {crate->rot[0], crate->rot[1], crate->rot[2]};
 		ConvertRotToMatrix(&inst->matrix, &rot);
 		for (int axis = 0; axis < 3; ++axis)
 			inst->matrix.t[axis] = crate->pos[axis];
@@ -470,8 +470,8 @@ void AP_TrackFillCollide(struct GameTracker *g)
 			continue;
 		const int x = inst->matrix.t[0], y = inst->matrix.t[1], z = inst->matrix.t[2];
 		struct BoundingBox box = {
-			.min = {{AP_TrackFillBound(x - 92), AP_TrackFillBound(y - 44), AP_TrackFillBound(z - 92)}},
-			.max = {{AP_TrackFillBound(x + 92), AP_TrackFillBound(y + 140), AP_TrackFillBound(z + 92)}},
+			.min = {AP_TrackFillBound(x - 92), AP_TrackFillBound(y - 44), AP_TrackFillBound(z - 92)},
+			.max = {AP_TrackFillBound(x + 92), AP_TrackFillBound(y + 140), AP_TrackFillBound(z + 92)},
 		};
 		if (AP_TrialLetterHit(&prev, &curr, &box))
 		{
@@ -604,7 +604,7 @@ void AP_TrackFillWeaponSpawn(struct GameTracker *g)
 		if (!inst)
 			goto refused;
 		spawned[count] = inst;
-		SVec3 rot = {{angles[0], angles[1], angles[2]}};
+		SVec3 rot = {angles[0], angles[1], angles[2]};
 		ConvertRotToMatrix(&inst->matrix, &rot);
 		for (int axis = 0; axis < 3; ++axis)
 			inst->matrix.t[axis] = pos[axis];
