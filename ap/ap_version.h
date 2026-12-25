@@ -13,6 +13,6 @@
 
 // Tester-visible build identity. Prerelease labels belong here because the
 // Archipelago world manifest only accepts numeric major.minor.patch versions.
-#define CTR_AP_VERSION "v1.22.2"
+#define CTR_AP_VERSION "v1.22.3"
 
 #endif // AP_VERSION_H
