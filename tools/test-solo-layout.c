@@ -460,7 +460,7 @@ int main(void)
 	for (int i = 0; i < 4; i++) frame(BTN_DOWN, "home empty nav");
 	rooms = 3;
 	frame(0, "home rooms");
-	CHECK(strstr(drawn, "New solo seed") && strstr(drawn, "Build a YAML on AP-Pie"));
+	CHECK(strstr(drawn, "New solo seed") && strstr(drawn, "Build a YAML online"));
 	frame(BTN_SQUARE, "home action has no details");
 	CHECK(s_soloPage == SOLO_HOME);
 	s_soloSel = SOLO_HOME_ACTIONS + 1;
