@@ -152,7 +152,13 @@ void AA_EndEvent_DrawMenu(void)
 			if (GAME_FRAMES_SINCE_RACE_ENDED < FPS_DOUBLE(AA_RESULT_MAX_FRAMES))
 			{
 				hudC = gameHudC;
+#if defined(CTR_NATIVE)
+				// NOTE(aalhendi): Gem Cup and other non-CTR-token Adventure races do not
+				// spawn C/T/R HUD instances; PSX tolerates NULL low-memory reads, native cannot.
+				if (use30HzStep && (hudC != NULL) && ((hudC->flags & HIDE_MODEL) == 0) && (hudC->matrix.t[1] > AA_CTR_LETTER_FALL_MIN_Y))
+#else
 				if (use30HzStep && ((hudC->flags & HIDE_MODEL) == 0) && (hudC->matrix.t[1] > AA_CTR_LETTER_FALL_MIN_Y))
+#endif
 				{
 					letter = hudC->thread->object;
 					hudC->matrix.t[0] += letter->vel[0];
@@ -166,11 +172,21 @@ void AA_EndEvent_DrawMenu(void)
 				// NOTE(aalhendi): Retail applies T and R horizontal velocity to C
 				// while each letter keeps its own vertical motion.
 				hudT = gameHudT;
+#if defined(CTR_NATIVE)
+				if (use30HzStep && (hudT != NULL) && ((hudT->flags & HIDE_MODEL) == 0) && (GAME_FRAMES_SINCE_RACE_ENDED > FPS_DOUBLE(AA_CTR_LETTER_FALL_DELAY_FRAMES)) &&
+				    (hudT->matrix.t[1] > AA_CTR_LETTER_FALL_MIN_Y))
+#else
 				if (use30HzStep && ((hudT->flags & HIDE_MODEL) == 0) && (GAME_FRAMES_SINCE_RACE_ENDED > FPS_DOUBLE(AA_CTR_LETTER_FALL_DELAY_FRAMES)) &&
 				    (hudT->matrix.t[1] > AA_CTR_LETTER_FALL_MIN_Y))
+#endif
 				{
 					letter = hudT->thread->object;
-					gameHudC->matrix.t[0] += letter->vel[0];
+#if defined(CTR_NATIVE)
+					if (gameHudC != NULL)
+#endif
+					{
+						gameHudC->matrix.t[0] += letter->vel[0];
+					}
 					hudT->matrix.t[1] -= letter->vel[1];
 					if (letter->vel[1] > AA_CTR_LETTER_FALL_MIN_VEL_Y)
 					{
@@ -179,11 +195,21 @@ void AA_EndEvent_DrawMenu(void)
 				}
 
 				hudT = gameHudR;
+#if defined(CTR_NATIVE)
+				if (use30HzStep && (hudT != NULL) && ((hudT->flags & HIDE_MODEL) == 0) && (GAME_FRAMES_SINCE_RACE_ENDED > FPS_DOUBLE(AA_CTR_LETTER_FALL_DELAY_FRAMES * 2)) &&
+				    (hudT->matrix.t[1] > AA_CTR_LETTER_FALL_MIN_Y))
+#else
 				if (use30HzStep && ((hudT->flags & HIDE_MODEL) == 0) && (GAME_FRAMES_SINCE_RACE_ENDED > FPS_DOUBLE(AA_CTR_LETTER_FALL_DELAY_FRAMES * 2)) &&
 				    (hudT->matrix.t[1] > AA_CTR_LETTER_FALL_MIN_Y))
+#endif
 				{
 					letter = hudT->thread->object;
-					gameHudC->matrix.t[0] += letter->vel[0];
+#if defined(CTR_NATIVE)
+					if (gameHudC != NULL)
+#endif
+					{
+						gameHudC->matrix.t[0] += letter->vel[0];
+					}
 					hudT->matrix.t[1] -= letter->vel[1];
 					if (letter->vel[1] > AA_CTR_LETTER_FALL_MIN_VEL_Y)
 					{
@@ -194,7 +220,11 @@ void AA_EndEvent_DrawMenu(void)
 
 			driver->PickupLetterHUD.numCollected = 0;
 		}
+#if defined(CTR_NATIVE)
+		else if ((gameHudC != NULL) && (gameHudT != NULL) && (gameHudR != NULL) && (GAME_TOKEN != NULL))
+#else
 		else
+#endif
 		{
 			register s32 tokenRewardBit CTR_PSX_REGISTER("$3");
 

@@ -295,7 +295,7 @@ void Platform_Init(const char *title, int width, int height)
 
 	if (SDL_Init(SDL_INIT_VIDEO) == 0)
 	{
-		Platform_LogError("[CTR Native] Failed to initialise SDL\n");
+		Platform_LogError("[CTR Native] Failed to initialise SDL: %s\n", SDL_GetError());
 		Platform_LogShutdown();
 		// Platform_Init is void, so a return here would let the caller run on
 		// into the frame loop and dereference the never-created window/renderer.
@@ -850,6 +850,7 @@ void Platform_PollHostEvents(void)
 			break;
 		case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
 		case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+		case SDL_EVENT_FINGER_DOWN:
 			Platform_UpdateCursorVisibility();
 			break;
 		// Reapply the swap interval after switching back to this window.

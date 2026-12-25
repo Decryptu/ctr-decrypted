@@ -75,15 +75,21 @@ void MM_Scrapbook_PlayMovie(struct RectMenu *menu)
 #ifdef CTR_NATIVE
 		if (NativeSTR_StartScrapbook() != 0)
 		{
-			if (!NativeAudio_BeginInterleavedXA(SCRAPBOOK_NATIVE_XA_CHANNEL, sdata_static.vol_Music << 7, sdata_static.vol_Music << 7))
-			{
-				NativeSTR_Stop();
-				goto GO_BACK;
-			}
+			// Keep playing silently if host audio or XA playback is unavailable.
+			NativeAudio_BeginInterleavedXA(SCRAPBOOK_NATIVE_XA_CHANNEL, sdata_static.vol_Music << 7, sdata_static.vol_Music << 7);
 			s_scrapbookNativeNextVBlank = Platform_GetVBlankCount() + SCRAPBOOK_FRAME_VBLANKS;
 			s_scrapbookNativeSourceFrame = 0;
 			D230.scrapbookState = SCRAP_PLAY;
 			return;
+		}
+
+		// NOTE(aalhendi): Retail's GO_BACK path skips RaceFlag_BeginTransition(1)
+		// because TEST.STR is always present on disc. Native allows missing or
+		// unreadable TEST.STR, so start bringing the flag back on-screen to avoid
+		// locking SCRAP_EXIT on a black screen.
+		if (RaceFlag_IsFullyOffScreen() == 1)
+		{
+			RaceFlag_BeginTransition(1);
 		}
 #else
 		// \TEST.STR;1
