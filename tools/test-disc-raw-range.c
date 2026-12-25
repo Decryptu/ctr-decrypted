@@ -8,7 +8,7 @@
 // 9ff4b1fb46, range test in tests/test_disc_images.c), adapted to this tree's
 // single mounted disc.
 //
-//   cc -Wall -Wextra -I . -I include -o /tmp/test-disc-raw-range tools/test-disc-raw-range.c
+//   cc -Wall -Wextra -DCTR_NATIVE -I . -I include -o /tmp/test-disc-raw-range tools/test-disc-raw-range.c
 //
 // Covers:
 //   * a range longer than one 64-sector read block comes back in order, with

@@ -237,25 +237,25 @@ static void check_xa(void)
 	src.kind = NATIVE_AUDIO_XA_SOURCE_DISC;
 	src.totalSectors = 19; src.sectorSize = XA_FORM2_SECTOR_SIZE;
 	CHECK(NativeAudio_PrepareXAStream(&src, 1, 19, &prepared));
-	CHECK(prepared.sectorCount == 9 && batchReads == 3);
+	CHECK(prepared.sectorCount == 9 && batchReads == 1);
 	for (int i = 0; i < prepared.sectorCount; ++i)
 		CHECK(prepared.sectors[i * src.sectorSize + 5] == i * 2 + 1);
 	NativeAudio_XaPreparedStreamClose(&prepared);
 	CHECK(NativeAudio_PrepareVoice(&src, 1, 19, &prepared));
-	CHECK(batchReads == 6 && prepared.sectorCount == 9);
+	CHECK(batchReads == 2 && prepared.sectorCount == 9);
 	prepared.sectors[5] = 123;
 	NativeAudio_XaPreparedStreamClose(&prepared);
 	for (int i = 0; i < 100; ++i)
 	{
 		CHECK(NativeAudio_PrepareVoice(&src, 1, 19, &prepared));
-		CHECK(prepared.sectors[5] == 1 && batchReads == 6);
+		CHECK(prepared.sectors[5] == 1 && batchReads == 2);
 		NativeAudio_XaPreparedStreamClose(&prepared);
 	}
 	CHECK(NativeAudio_PrepareVoice(&src, 0, 19, &prepared));
-	CHECK(batchReads == 9 && prepared.sectorCount == 10);
+	CHECK(batchReads == 3 && prepared.sectorCount == 10);
 	NativeAudio_XaPreparedStreamClose(&prepared);
 	CHECK(NativeAudio_PrepareVoice(&src, 1, 8, &prepared));
-	CHECK(batchReads == 10 && prepared.sectorCount == 4);
+	CHECK(batchReads == 4 && prepared.sectorCount == 4);
 	NativeAudio_XaPreparedStreamClose(&prepared);
 	discPath = "C";
 	CHECK(NativeAudio_GetXATrackLength(0, 0) == 8 && !s_xaRecent[0].stream.sectors);

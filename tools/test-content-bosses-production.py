@@ -54,6 +54,7 @@ fixture = r'''
 #include <cstdio>
 #include <cstring>
 #include <cstdint>
+#include <ctime>
 #include "ap_boss_venue.h"
 #include "ap_oxide_encounter.h"
 #include "ap_goal_logic.h"
@@ -70,6 +71,8 @@ struct {
 AP_BossEncounters ctr_boss_encounters;
 AP_WumpaShopConfig ctr_wumpa_shop; /* #249: no Wumpa goal in these cases */
 static long long ap_net_wumpa_lifetime(void) { return 0; }
+static int ap_net_checked_count(void) { return 0; }
+static int ap_net_location_count(void) { return 0; }
 typedef struct { int present, oxide_goal, bosses_required, oxide_1_optional, final_unlock, final_count,
                  track_shuffle, repeats, venues[4], final_track; } ctr_content_bosses;
 static ctr_content_bosses g_bosses;
