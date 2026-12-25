@@ -162,7 +162,8 @@ def rewrite_links(body, src, out_dir):
 # The feature docs, listed under Features in a submenu that opens and closes.
 FEATURES = [("custom-tracks.html", "Custom tracks"), ("custom-racers.html", "Custom racers"),
             ("60fps.html", "60 FPS mode"), ("pgxp.html", "PGXP"), ("screen-filters.html", "Screen filters"),
-            ("extras.html", "Extras"), ("level-visibility.html", "Level visibility"),
+            ("extras.html", "Extras"), ("ghost-replay.html", "Ghost replay"),
+            ("level-visibility.html", "Level visibility"),
             ("controls.html", "Controls"), ("steam-deck.html", "Linux and Steam Deck")]
 
 
@@ -221,6 +222,9 @@ def main():
             # The title screen replaces README's icon, title and first screenshot.
             body = re.sub(r'^\s*<p[^>]*>\s*<img[^>]*icon-256[^>]*>\s*</p>', "", body)
             body = re.sub(r'<p[^>]*>\s*<img[^>]*readme-oxide[^>]*>\s*</p>', "", body, count=1)
+            # Strip developer/roadmap notes that belong on GitHub, not the player site.
+            body = re.sub(r'\s*<a[^>]*ROADMAP\.md[^>]*>ROADMAP\.md</a>\s+has what is planned\.', "", body)
+            body = re.sub(r'<h2[^>]*>\s*Building from source\s*</h2>\s*<p>.*?</p>', "", body, flags=re.DOTALL)
             out = page(template, "CTR Decrypted: Crash Team Racing with Archipelago", dest,
                        hero + f'<article class="box doc home-doc">{body}</article>', body_class="home")
         else:

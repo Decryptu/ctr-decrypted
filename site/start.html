@@ -277,7 +277,7 @@
       <div class="step-top"><label class="tick"><input type="checkbox" aria-label="Done"><span><svg><use href="#i-wumpa"/></svg></span></label><h3>Share the room</h3></div>
       <div class="step-body">
         <p>Send every player <span data-where="web">the room page link (it lists the address and every slot), </span><span data-where="own">the address with its port, their exact slot name, </span>the password if you set one, and the checklist link: <a href="start.html#join/ready">start.html#join/ready</a>.</p>
-        <p>While the game runs, the room's console takes commands: <code>/help</code> lists them. Use them to <button type="button" class="term" data-term="release">release</button> a player who leaves, or to collect for one who is done. Players can ask for a <button type="button" class="term" data-term="hint">hint</button> by typing <code>!hint <em>item name</em></code> in the Archipelago Text Client (in the Launcher).</p>
+        <p>While the game runs, the room's console takes commands: <code>/help</code> lists them. Use them to <button type="button" class="term" data-term="release">release</button> a player who leaves, or to collect for one who is done. Players can chat or ask for a <button type="button" class="term" data-term="hint">hint</button> right in-game via <strong>Pause → Archipelago Chat</strong> (press Square to prefill <code>!hint</code>).</p>
       </div>
     </li>
 
@@ -285,10 +285,10 @@
     <li class="step" data-id="join-connect" data-mode="join host">
       <div class="step-top"><label class="tick"><input type="checkbox" aria-label="Done"><span><svg><use href="#i-wumpa"/></svg></span></label><h3><span data-mode="join">Connect to the room</span><span data-mode="host">Playing too? Connect to your room</span></h3></div>
       <div class="step-body">
-        <p>In the setup screen, or later in <strong>OPTIONS → Connection</strong>, fill in:</p>
+        <p>In the setup screen, or later in <strong>OPTIONS → Connection</strong> (pick a save slot, then <strong>Hosted room</strong>), fill in:</p>
         <ul>
           <li><strong>Server</strong>: the address and port. <span data-mode="host">For a room on this same computer, <code>localhost:38281</code>.</span></li>
-          <li><strong>Slot</strong>: your slot name.</li>
+          <li><strong>AP player</strong>: your exact slot name.</li>
           <li><strong>Password</strong>: leave it empty if there is none.</li>
         </ul>
         <p>Select <strong>Connect</strong> (in the setup, <strong>Next</strong> connects too) and watch the status line until it says <strong>Connected</strong>. The game saves these settings and reconnects by itself next time.</p>
