@@ -53,11 +53,12 @@ PAGES = {
 HANDMADE = {
     "start.html": ("Start here", "An interactive checklist to join, host or play an Archipelago CTR seed solo."),
     "builder.html": ("YAML builder", "Make your Crash Team Racing player file for Archipelago."),
+    "map.html": ("Live map", "Read-only Archipelago check tracker for Crash Team Racing."),
 }
 # The side menu. A page that is not in it (a feature doc) lights up Features,
 # which goes to the feature list on the home page.
 NAV = [("start.html", "Start here"), ("guide.html", "Setup guide"), ("builder.html", "YAML builder"),
-       ("world.html", "Archipelago world"), ("index.html#features", "Features")]
+       ("map.html", "Live map"), ("world.html", "Archipelago world"), ("index.html#features", "Features")]
 DESCRIPTION = "Crash Team Racing (PS1) as a native PC game with the Archipelago multiworld randomizer built in."
 
 LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+\.)\s")
@@ -253,7 +254,14 @@ def main():
         f.write(page(template, f"{title} | CTR Decrypted", "builder.html", builder.replace("{{options}}", data),
                      '<script src="builder.js" defer></script>', main_class="wide", description=desc))
 
-    for name in ("style.css", "site.js", "flag.js", "start.js", "builder.js"):
+    with open(os.path.join(SITE, "map.html"), encoding="utf-8") as f:
+        live_map = f.read()
+    title, desc = HANDMADE["map.html"]
+    with open(os.path.join(out_dir, "map.html"), "w", encoding="utf-8") as f:
+        f.write(page(template, f"{title} | CTR Decrypted", "map.html", live_map,
+                     '<script src="tracker.js" defer></script>', main_class="wide", description=desc))
+
+    for name in ("style.css", "site.js", "flag.js", "start.js", "builder.js", "tracker.js"):
         shutil.copyfile(os.path.join(SITE, name), os.path.join(out_dir, name))
     shutil.copyfile(os.path.join(ROOT, "platform", "icon", "icon-256.png"), os.path.join(out_dir, "icon.png"))
     write_fonts(out_dir)

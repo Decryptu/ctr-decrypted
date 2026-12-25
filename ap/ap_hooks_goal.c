@@ -8,6 +8,7 @@
 // in that order.
 
 #ifdef CTR_AP
+#include <time.h>
 
 // ---------------------------------------------------------------------------
 // AP STATE GENERATION (Warp-Pad State Model v2, live in-hub pad rebuild).
@@ -120,7 +121,11 @@ static int AP_ComposedBossesWon(void)
 
 void AP_EvaluateGoal(void)
 {
+	static time_t session_start = 0;
 	int done;
+
+	if (session_start == 0)
+		session_start = time(NULL);
 
 	if (ap_goal_sent)
 		return;
@@ -184,7 +189,19 @@ void AP_EvaluateGoal(void)
 
 	if (done)
 	{
-		char msg[128];
+		char msg[256];
+		char toast[128];
+		long elapsed = (long)(time(NULL) - session_start);
+		int hours, mins, secs;
+		int checked = ap_net_checked_count();
+		int total = ap_net_location_count();
+		int bosses = AP_ComposedBossesWon();
+		int gems = AP_GateCountGemSum();
+		int wumpa = ap_net_wumpa_lifetime();
+		if (elapsed < 0) elapsed = 0;
+		hours = (int)(elapsed / 3600);
+		mins = (int)((elapsed % 3600) / 60);
+		secs = (int)(elapsed % 60);
 		ap_goal_sent = 1;
 		snprintf(msg, sizeof msg,
 		         "[AP GOAL] goal (oxide=%d bosses=%d gems=%d wumpa=%d) complete -- StatusUpdate(GOAL)\n",
@@ -193,6 +210,14 @@ void AP_EvaluateGoal(void)
 		         ctr_cfg_active() ? ctr_cfg.goal_gems : -1,
 		         ctr_cfg_active() ? ctr_wumpa_shop.goal : -1);
 		AP_AppendLog(msg);
+		snprintf(msg, sizeof msg,
+		         "[AP STATS] Checks: %d/%d | Bosses: %d | Gems: %d | Wumpa: %d | Session: %dh %02dm %02ds\n",
+		         checked, total, bosses, gems, wumpa, hours, mins, secs);
+		AP_AppendLog(msg);
+		snprintf(toast, sizeof toast,
+		         "GOAL! %d/%d checks | %d bosses | %d gems (%dh%02dm)",
+		         checked, total, bosses, gems, hours, mins);
+		AP_FeedEnqueue(toast, ORANGE, 0);
 		ap_net_send_goal();
 	}
 
