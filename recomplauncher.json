@@ -1,0 +1,265 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "CTR Decrypted",
+  "repo": "Decryptu/ctr-decrypted",
+  "inputs": [
+    {
+      "id": "game",
+      "role": "game",
+      "label": "Your NTSC-U Crash Team Racing disc image (.bin, SCUS-94426)",
+      "help": "Raw MODE2/2352 single-track .bin dump of the North American (NTSC-U) PlayStation disc. A 2048-byte .iso will not work.",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": ["bin", "cue"]
+        }
+      ],
+      "check": {
+        "iso9660": "SCUS_944.26",
+        "ids": ["SCUS-94426"]
+      },
+      "dumps": [
+        {
+          "name": "USA",
+          "size": 605698800,
+          "crc32": "9a742438"
+        }
+      ]
+    }
+  ],
+  "start": {
+    "program": [
+      "ctr_native_ap.exe",
+      "CTR Decrypted.app",
+      "ctr_native_ap"
+    ],
+    "args": [
+      "--disc",
+      "{input:game}"
+    ],
+    "opens": "game"
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{data}/config.ini",
+          "if": "{install}/CTR Decrypted.app"
+        },
+        {
+          "path": "{install}/config.ini"
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "id": "fullscreen",
+      "label": "Display Mode",
+      "group": "Video",
+      "choices": [
+        { "label": "Windowed", "set": { "Video & QoL/fullscreen": "false" } },
+        { "label": "Fullscreen", "set": { "Video & QoL/fullscreen": "true" } }
+      ],
+      "defaults": { "Video & QoL/fullscreen": "false" }
+    },
+    {
+      "id": "aspect_ratio",
+      "label": "Aspect Ratio",
+      "group": "Video",
+      "choices": [
+        { "label": "4:3", "set": { "Video & QoL/aspect_ratio": "0" } },
+        { "label": "16:9", "set": { "Video & QoL/aspect_ratio": "1" } },
+        { "label": "16:10", "set": { "Video & QoL/aspect_ratio": "2" } },
+        { "label": "21:9", "set": { "Video & QoL/aspect_ratio": "3" } }
+      ],
+      "defaults": { "Video & QoL/aspect_ratio": "0" }
+    },
+    {
+      "id": "render_scale",
+      "label": "Render Scale",
+      "help": "Internal rendering resolution. Original uses the PS1 raster.",
+      "group": "Video",
+      "choices": [
+        { "label": "Original", "set": { "Video & QoL/render_scale": "1" } },
+        { "label": "2x", "set": { "Video & QoL/render_scale": "2" } },
+        { "label": "3x", "set": { "Video & QoL/render_scale": "3" } },
+        { "label": "4x", "set": { "Video & QoL/render_scale": "4" } },
+        { "label": "Native", "set": { "Video & QoL/render_scale": "0" } }
+      ],
+      "defaults": { "Video & QoL/render_scale": "1" }
+    },
+    {
+      "id": "fps60",
+      "label": "Frame Rate",
+      "help": "60 FPS mode applies on the next level load.",
+      "group": "Video",
+      "choices": [
+        { "label": "60 FPS", "set": { "Video & QoL/fps60": "true" } },
+        { "label": "30 FPS (Original)", "set": { "Video & QoL/fps60": "false" } }
+      ],
+      "defaults": { "Video & QoL/fps60": "true" }
+    },
+    {
+      "id": "vsync",
+      "label": "VSync",
+      "group": "Video",
+      "choices": [
+        { "label": "Off", "set": { "Video & QoL/vsync": "0" } },
+        { "label": "On", "set": { "Video & QoL/vsync": "1" } },
+        { "label": "Adaptive", "set": { "Video & QoL/vsync": "2" } }
+      ],
+      "defaults": { "Video & QoL/vsync": "0" }
+    },
+    {
+      "id": "pgxp",
+      "label": "PGXP (Anti-Wobble)",
+      "help": "Reduces PlayStation polygon wobble and affine texture warping.",
+      "group": "Video",
+      "choices": [
+        { "label": "Full", "set": { "Video & QoL/pgxp": "2" } },
+        { "label": "Geometry", "set": { "Video & QoL/pgxp": "1" } },
+        { "label": "Textures", "set": { "Video & QoL/pgxp": "3" } },
+        { "label": "Off", "set": { "Video & QoL/pgxp": "0" } }
+      ],
+      "defaults": { "Video & QoL/pgxp": "2" }
+    },
+    {
+      "id": "screen_filter",
+      "label": "Screen Filter",
+      "group": "Video",
+      "choices": [
+        { "label": "Smooth", "set": { "Video & QoL/screen_filter": "0" } },
+        { "label": "Sharp", "set": { "Video & QoL/screen_filter": "1" } },
+        { "label": "Sharp Bilinear", "set": { "Video & QoL/screen_filter": "2" } },
+        { "label": "FXAA", "set": { "Video & QoL/screen_filter": "3" } },
+        { "label": "Scanlines", "set": { "Video & QoL/screen_filter": "4" } },
+        { "label": "CRT", "set": { "Video & QoL/screen_filter": "5" } },
+        { "label": "LCD", "set": { "Video & QoL/screen_filter": "6" } }
+      ],
+      "defaults": { "Video & QoL/screen_filter": "0" }
+    },
+    {
+      "id": "dithering",
+      "label": "Dithering",
+      "group": "Video",
+      "advanced": true,
+      "choices": [
+        { "label": "On", "set": { "Video & QoL/dithering": "true" } },
+        { "label": "Off", "set": { "Video & QoL/dithering": "false" } }
+      ],
+      "defaults": { "Video & QoL/dithering": "true" }
+    },
+    {
+      "id": "texture_filtering",
+      "label": "Texture Filtering",
+      "group": "Video",
+      "advanced": true,
+      "choices": [
+        { "label": "Nearest (PS1)", "set": { "Video & QoL/texture_filtering": "false" } },
+        { "label": "Bilinear", "set": { "Video & QoL/texture_filtering": "true" } }
+      ],
+      "defaults": { "Video & QoL/texture_filtering": "false" }
+    },
+    {
+      "id": "draw_distance",
+      "label": "Draw Distance",
+      "group": "Video",
+      "advanced": true,
+      "choices": [
+        { "label": "Original", "set": { "Video & QoL/increase_draw_distance": "false" } },
+        { "label": "Increased", "set": { "Video & QoL/increase_draw_distance": "true" } }
+      ],
+      "defaults": { "Video & QoL/increase_draw_distance": "false" }
+    },
+    {
+      "id": "mute_unfocused",
+      "label": "Mute in Background",
+      "group": "Audio",
+      "choices": [
+        { "label": "Off", "set": { "Video & QoL/mute_when_unfocused": "false" } },
+        { "label": "On", "set": { "Video & QoL/mute_when_unfocused": "true" } }
+      ],
+      "defaults": { "Video & QoL/mute_when_unfocused": "false" }
+    },
+    {
+      "id": "skip_intro",
+      "label": "Skip Intros",
+      "group": "Gameplay",
+      "choices": [
+        { "label": "Off", "set": { "Video & QoL/skip_intro": "false" } },
+        { "label": "On", "set": { "Video & QoL/skip_intro": "true" } }
+      ],
+      "defaults": { "Video & QoL/skip_intro": "false" }
+    },
+    {
+      "id": "button_prompts",
+      "label": "Button Prompts",
+      "group": "Controls",
+      "choices": [
+        { "label": "Auto", "set": { "Video & QoL/device_aware_labels": "true" } },
+        { "label": "PlayStation", "set": { "Video & QoL/device_aware_labels": "false" } }
+      ],
+      "defaults": { "Video & QoL/device_aware_labels": "true" }
+    }
+  ],
+  "saves": [
+    "{install}/memcards",
+    "{install}/solo/rooms",
+    "{install}/controls.ini",
+    "{install}/config.ini"
+  ],
+  "folders": {
+    "logs": [
+      {
+        "path": "{data}",
+        "if": "{install}/CTR Decrypted.app"
+      },
+      {
+        "path": "{install}"
+      }
+    ],
+    "mods": [
+      {
+        "path": "{data}/assets/tracks",
+        "if": "{install}/CTR Decrypted.app"
+      },
+      {
+        "path": "{install}/assets/tracks"
+      }
+    ]
+  },
+  "actions": [
+    {
+      "id": "mods",
+      "label": "Open Mods Folder",
+      "open": "mods"
+    }
+  ],
+  "looks": {
+    "graphics": "opengl"
+  },
+  "handles_discord_presence": true,
+  "system": {
+    "windows": {
+      "graphics": {
+        "opengl": "3.3"
+      }
+    },
+    "linux": {
+      "glibc": "2.38",
+      "graphics": {
+        "opengl": "3.3"
+      }
+    },
+    "macos": {
+      "version": "11.0",
+      "graphics": {
+        "opengl": "3.3"
+      }
+    }
+  }
+}

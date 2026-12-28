@@ -84,6 +84,7 @@ NATIVE_COMPANIONS = (
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
     "default_controls.ini",
+    "recomplauncher.json",
     "support-bundle.bat",
     "support-bundle.ps1",
     "support-bundle.sh",
@@ -202,7 +203,7 @@ def unpack_artifact(
     skeleton: list[tuple[str, bytes]] = []
     binary_name = (AUTHORING_BINARY if authoring else CLIENT_BINARY)[platform]
     helper_names = {"support-bundle.bat", "support-bundle.ps1"} if platform == "windows" else {"support-bundle.sh"}
-    variant_names = {"HELP-PLACE-BOXES.md", "AUTHORING-BUILD.txt"} if authoring else {"ap-config.example.txt"}
+    variant_names = {"HELP-PLACE-BOXES.md", "AUTHORING-BUILD.txt"} if authoring else {"ap-config.example.txt", "recomplauncher.json"}
     allowed = {
         binary_name,
         "versions.txt",
@@ -237,6 +238,8 @@ def unpack_artifact(
         relative = PurePosixPath(*path.parts[1:])
         if app is not None:
             inside = str(relative)
+            if not authoring and inside == "recomplauncher.json":
+                return inside
             prefix = f"{app}/{MACOS_GAME_PREFIX}"
             if not inside.startswith(prefix):
                 if inside.removeprefix(f"{app}/") not in macos_skeleton(app) or not inside.startswith(f"{app}/"):
@@ -545,9 +548,12 @@ def create_archive(destination: Path, root_name: str, entries: list[tuple[Path, 
     if platform == "macos":
         if bundle is None:
             fail("a macOS release archive needs its app bundle")
+        top_level = [item for item in ordered if item[1] == "recomplauncher.json"]
+        in_app = [item for item in ordered if item[1] != "recomplauncher.json"]
         staging = Path(tempfile.mkdtemp(prefix="ctr-app-"))
         try:
-            create_archive_tar(destination, root_name, macos_entries(ordered, bundle, staging),
+            tar_entries = sorted(macos_entries(in_app, bundle, staging) + top_level, key=lambda item: item[1])
+            create_archive_tar(destination, root_name, tar_entries,
                                {f"{bundle.name}/{MACOS_GAME_PREFIX}{name}" for name in TAR_EXECUTABLES}
                                | {f"{bundle.name}/Contents/MacOS/{bundle.name.removesuffix('.app')}"})
         finally:
@@ -688,6 +694,7 @@ def assemble(args: argparse.Namespace) -> list[Path]:
             source / "LICENSE",
             source / "THIRD_PARTY_NOTICES.md",
             source / "default_controls.ini",
+            source / "recomplauncher.json",
             args.apworld.resolve(),
         ]
         helper = [source / "support-bundle.bat", source / "support-bundle.ps1"]

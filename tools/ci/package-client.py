@@ -425,6 +425,8 @@ def main():
         # Options -> Controls page, which every variant has.
         companions = ('LICENSE', 'THIRD_PARTY_NOTICES.md', 'SETUP.md', 'default_controls.ini')
         companions += ('ap-config.example.txt',) if variant in ('ap', 'vanilla') else ()
+        if variant == 'ap' and platform != 'macos':
+            companions += ('recomplauncher.json',)
         for file in companions:
             shutil.copy2(file, root / file)
         if variant in ('ap', 'authoring', 'authoring-client'):
@@ -495,6 +497,8 @@ def main():
             top = Path(temporary) / 'archive' / name
             top.mkdir(parents=True)
             make_app(root, top / f'{MACOS_APP_NAME[variant]}.app', variant, exe.parent / 'ctr_macos_launcher')
+            if variant == 'ap':
+                shutil.copy2('recomplauncher.json', top / 'recomplauncher.json')
             with tarfile.open(archive, 'w:gz') as bundle:
                 bundle.add(top, arcname=name)
         else:

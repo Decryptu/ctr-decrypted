@@ -333,6 +333,26 @@ class AssemblerFixtureTests(unittest.TestCase):
             with self.assertRaises(ASSEMBLER.AssemblyError):
                 ASSEMBLER.seal_macos_app(self.root / "CTR Decrypted.app")
 
+    def test_macos_archive_places_recomplauncher_json_beside_the_app(self) -> None:
+        tarball = self.write_macos_build_archive()
+        unpacked = self.root / "macos-rl"
+        binary, _, assets, bundle = ASSEMBLER.unpack_artifact(tarball, "macos-arm64", unpacked)
+        manifest = self.root / "recomplauncher.json"
+        manifest.write_text('{"format": 1}\n', encoding="utf-8")
+        release = self.root / "release-rl.tar.gz"
+        with patch.object(ASSEMBLER, "seal_macos_app", lambda app: None):
+            ASSEMBLER.create_archive(
+                release,
+                "ctr-decrypted-v0.2.1",
+                [(binary, "ctr_native_ap"), (manifest, "recomplauncher.json"), *assets],
+                "macos",
+                bundle,
+            )
+        with tarfile.open(release) as out:
+            names = {info.name for info in out.getmembers() if info.isfile()}
+        self.assertIn("ctr-decrypted-v0.2.1/recomplauncher.json", names)
+        self.assertNotIn("ctr-decrypted-v0.2.1/CTR Decrypted.app/Contents/Resources/game/recomplauncher.json", names)
+
     def write_client_archives(self, output: Path) -> dict[str, Path]:
         archives = {}
         for target in release_policy.TARGETS:
