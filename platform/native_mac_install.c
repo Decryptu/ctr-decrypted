@@ -195,8 +195,17 @@ int NativeMacInstall_Prepare(const char *launcher, const char *folderName, const
 	if (snprintf(bundleGame, sizeof bundleGame, "%.*s/Contents/Resources/game", (int)(name - 15 - launcher), launcher) >= (int)sizeof bundleGame ||
 	    stat(bundleGame, &info) != 0 || !S_ISDIR(info.st_mode))
 		return 0;
-	if (home == NULL || home[0] != '/' ||
-	    snprintf(folder, sizeof folder, "%s%s%s", home, NATIVE_MAC_INSTALL_PARENT, folderName) >= (int)sizeof folder)
+	const char *recompData = getenv("RECOMPLAUNCHER_DATA");
+	if (recompData != NULL && recompData[0] == '/')
+	{
+		if (snprintf(folder, sizeof folder, "%s", recompData) >= (int)sizeof folder)
+		{
+			errno = ENAMETOOLONG;
+			return NativeMacInstall_Fail(error, errorSize, "game folder path too long");
+		}
+	}
+	else if (home == NULL || home[0] != '/' ||
+	         snprintf(folder, sizeof folder, "%s%s%s", home, NATIVE_MAC_INSTALL_PARENT, folderName) >= (int)sizeof folder)
 	{
 		errno = ENOENT;
 		return NativeMacInstall_Fail(error, errorSize, "no home folder");

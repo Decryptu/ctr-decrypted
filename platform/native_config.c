@@ -414,9 +414,12 @@ void NativeConfig_Load(void)
 	FILE *f = fopen("config.ini", "r");
 	if (!f)
 	{
+		const char *launcherMode = getenv("RECOMPLAUNCHER_MODE");
 		g_configIniPresent = false;
 		printf("[Config] config.ini not found, using defaults\n");
 		NativeConfig_ApplyFirstLaunchDefaults(NativeConfig_IsSteamDeck());
+		if (launcherMode != NULL && strcmp(launcherMode, "bigpicture") == 0)
+			g_config.fullscreen = true;
 		return;
 	}
 

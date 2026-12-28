@@ -36,6 +36,13 @@ static int ap_upd_snoozed;         // READY deferred until the main menu is ente
 static int ap_upd_last_status = -1;
 static int ap_upd_finished;        // 1 = installed, waiting for the QUIT press
 static int ap_upd_steam;           // this process was started by Steam
+static int ap_upd_launcher_managed; // RecompLauncher manages updates for this install
+
+static int AP_UpdateManagedByLauncher(void)
+{
+	const char *env = getenv("RECOMPLAUNCHER");
+	return env != NULL && env[0] != '\0' && strcmp(env, "0") != 0;
+}
 
 // The version the updater compares releases with: this build's, or the one
 // CTR_DEV_UPDATE gives (platform/native_dev.c).
@@ -62,6 +69,14 @@ void AP_UpdateTick(struct GameTracker *gGT)
 	{
 		unsigned long long steamId = 0;
 		int startup;
+
+		if (AP_UpdateManagedByLauncher())
+		{
+			ap_upd_started = 1;
+			ap_upd_launcher_managed = 1;
+			AP_AppendLog("[AP UPDATE] disabled: updates are managed by RecompLauncher\n");
+			return;
+		}
 
 		ap_update_set_asset_dir(NativeAssets_GetAssetDir());
 		ap_update_set_base_dir(NativeAssets_GetBaseDir());
@@ -91,6 +106,9 @@ void AP_UpdateTick(struct GameTracker *gGT)
 		if (g_config.updateCheck)
 			ap_update_check_start(AP_UpdateRunning(), g_config.updateDeclined);
 	}
+
+	if (ap_upd_launcher_managed)
+		return;
 
 	status = ap_update_status(NULL, 0, NULL);
 	if (status != ap_upd_last_status)
@@ -202,7 +220,7 @@ int AP_UpdateMenuFrame(void)
 	int status;
 	int soloBusy;
 
-	if (!ap_upd_started || gGT == NULL || !AP_UpdateSafe(gGT))
+	if (!ap_upd_started || ap_upd_launcher_managed || gGT == NULL || !AP_UpdateSafe(gGT))
 	{
 		ap_upd_prompting = 0;
 		return 0;

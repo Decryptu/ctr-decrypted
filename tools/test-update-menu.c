@@ -175,7 +175,7 @@ static void reset_all(void)
 	static const struct RectMenu zero;
 	menu = zero;
 	ap_upd_started = ap_upd_prompting = ap_upd_snoozed = ap_upd_finished = ap_upd_confirm_pending = 0;
-	ap_upd_steam = 0;
+	ap_upd_steam = ap_upd_launcher_managed = 0;
 	fake_solo = fake_startup = 0;
 	fake_apply_result = fake_relaunch = 1;
 	downloads = cancels = dismissals = applies = relaunches = confirms = saves = quits = checks_started = 0;
@@ -183,6 +183,7 @@ static void reset_all(void)
 	g_config.updateDeclined[0] = 0;
 	check_used_build_version = startup_used_build_version = 0;
 	unsetenv("SteamGameId");
+	unsetenv("RECOMPLAUNCHER");
 	at_menu();
 }
 
@@ -395,6 +396,17 @@ static void test_first_start(void)
 	expect(confirms == 0, "a normal start confirms nothing");
 }
 
+static void test_recomplauncher(void)
+{
+	reset_all();
+	setenv("RECOMPLAUNCHER", "1", 1);
+	fake_status = AP_UPD_OFFER;
+	fake_startup = 1;
+	expect(frame(0) == 0 && lines == 0, "RECOMPLAUNCHER=1 suppresses updater prompts");
+	expect(checks_started == 0 && startup_used_build_version == 0 && confirms == 0,
+	       "RECOMPLAUNCHER=1 never runs startup or network update checks");
+}
+
 int main(void)
 {
 	sdata->gGT = &gt;
@@ -405,6 +417,7 @@ int main(void)
 	test_failures();
 	test_restart();
 	test_first_start();
+	test_recomplauncher();
 	reset_all(); fake_status = AP_UPD_OFFER;
 	frame(BTN_CIRCLE); expect(downloads == 1, "Circle starts the download");
 	frame(BTN_START); expect(cancels == 1, "Start cancels the download");
