@@ -553,9 +553,14 @@ def create_archive(destination: Path, root_name: str, entries: list[tuple[Path, 
         staging = Path(tempfile.mkdtemp(prefix="ctr-app-"))
         try:
             tar_entries = sorted(macos_entries(in_app, bundle, staging) + top_level, key=lambda item: item[1])
-            create_archive_tar(destination, root_name, tar_entries,
-                               {f"{bundle.name}/{MACOS_GAME_PREFIX}{name}" for name in TAR_EXECUTABLES}
-                               | {f"{bundle.name}/Contents/MacOS/{bundle.name.removesuffix('.app')}"})
+            mac_execs = (
+                {f"{bundle.name}/{MACOS_GAME_PREFIX}{name}" for name in TAR_EXECUTABLES}
+                | {f"{bundle.name}/Contents/MacOS/{bundle.name.removesuffix('.app')}"}
+            )
+            create_archive_tar(destination, root_name, tar_entries, mac_execs)
+            if destination.name.endswith(".tar.gz") and "box-authoring" not in destination.name:
+                zip_dest = destination.with_name(destination.name.removesuffix(".tar.gz") + ".zip")
+                create_archive_zip(zip_dest, root_name, tar_entries, mac_execs)
         finally:
             shutil.rmtree(staging)
     elif platform == "linux":
@@ -569,6 +574,18 @@ def create_archive(destination: Path, root_name: str, entries: list[tuple[Path, 
 # Release folder members that are programs (mode 0755 in a tar archive).
 TAR_EXECUTABLES = {"ctr_native_ap", AUTHORING_BINARY["linux"], "support-bundle.sh",
                    f"{SOLO_RUNTIME_DIR}/{SOLO_INTERPRETER['linux']}"}
+
+
+def create_archive_zip(destination: Path, root_name: str, ordered: list[tuple[Path, str]], executables: set[str]) -> None:
+    """A zip release bundle preserving Unix executable mode bits (for RecompLauncher on macOS)."""
+    with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as bundle:
+        for path, relative in ordered:
+            info = zipfile.ZipInfo(f"{root_name}/{relative}")
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.create_system = 3
+            mode = 0o755 if relative in executables else 0o644
+            info.external_attr = (0o100000 | mode) << 16
+            bundle.writestr(info, path.read_bytes())
 
 
 def create_archive_tar(destination: Path, root_name: str, ordered: list[tuple[Path, str]], executables: set[str]) -> None:
