@@ -262,7 +262,8 @@ def verify(release: Path, version: str, public_key: Path, pre_sign: bool,
         fail(f"invalid expected release version: {version!r}")
 
     permitted = prepared_release_files(tag) if pre_sign else published_release_files(tag)
-    require_exact_files(release, permitted, set(release_policy.authoring_asset_names(tag)))
+    optional = set(release_policy.authoring_asset_names(tag)) | {f"ctr-decrypted-{tag}-macos-arm64.zip"}
+    require_exact_files(release, permitted, optional)
 
     manifest = release / MANIFEST_NAME
     if pre_sign:
