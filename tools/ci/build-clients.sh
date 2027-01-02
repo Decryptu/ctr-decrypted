@@ -32,7 +32,9 @@ case "$platform" in
   windows)
     suffix=.exe
     target=windows-x86
-    arch_flags=(-DCMAKE_C_FLAGS='-m32 -msse' -DCMAKE_CXX_FLAGS=-m32)
+    openssl=${CTR_OPENSSL_PREFIX:-$(cygpath -u "${RUNNER_TEMP:-$HOME/.cache}")/ctr-openssl-win32}
+    bash tools/ci/build-openssl-win32.sh "$openssl"
+    arch_flags=(-DCMAKE_C_FLAGS='-m32 -msse' -DCMAKE_CXX_FLAGS=-m32 "-DOPENSSL_ROOT_DIR=$(cygpath -m "$openssl")")
     ;;
   *) echo 'Expected linux, macos or windows' >&2; exit 2 ;;
 esac

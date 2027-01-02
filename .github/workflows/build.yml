@@ -123,10 +123,15 @@ jobs:
           update: true
           cache: true
           install: >-
-            git python mingw-w64-x86_64-ccache
+            git python perl make mingw-w64-x86_64-ccache
             mingw-w64-i686-gcc mingw-w64-i686-cmake
-            mingw-w64-i686-ninja mingw-w64-i686-openssl
+            mingw-w64-i686-ninja
             mingw-w64-i686-zlib
+      - name: Restore OpenSSL
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\ctr-openssl-win32
+          key: openssl-win32-${{ hashFiles('tools/ci/build-openssl-win32.sh') }}
       - name: Check Windows junction handling
         if: matrix.variant == 'ap'
         run: |
