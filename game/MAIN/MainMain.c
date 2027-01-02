@@ -494,6 +494,7 @@ u32 main(void)
 #endif
 				MainFrame_GameLogic(gGT, gGS);
 #if defined(CTR_NATIVE)
+				NativeRecompAch_Frame(gGT);
 				NativeGhostInput_EndReplaySimulationFrame();
 #endif
 #if defined(CTR_NATIVE) && defined(CTR_INTERNAL)

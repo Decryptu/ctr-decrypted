@@ -261,5 +261,33 @@
         "opengl": "3.3"
       }
     }
-  }
+  },
+  "achievements": [
+    { "id": 1, "title": "First Trophy", "description": "Win your first Trophy race in Adventure Mode.", "points": 5, "type": "progression", "event": "first_trophy", "icon": "trophy:gold" },
+    { "id": 2, "title": "Kangaroo Court", "description": "Defeat Ripper Roo and claim the N. Sanity Beach Boss Key.", "points": 10, "type": "progression", "event": "boss_ripper_roo", "icon": "key:blue" },
+    { "id": 3, "title": "Big Breakfast", "description": "Defeat Papu Papu and claim the Lost Ruins Boss Key.", "points": 10, "type": "progression", "event": "boss_papu_papu", "icon": "key:green" },
+    { "id": 4, "title": "Twin Blades", "description": "Defeat Komodo Joe and claim the Glacier Park Boss Key.", "points": 10, "type": "progression", "event": "boss_komodo_joe", "icon": "key:cyan" },
+    { "id": 5, "title": "Wise Guy", "description": "Defeat Pinstripe and claim the Citadel City Boss Key.", "points": 10, "type": "progression", "event": "boss_pinstripe", "icon": "key:purple" },
+    { "id": 6, "title": "Trophy Collector", "description": "Win all 16 Trophies in Adventure Mode.", "points": 25, "type": "progression", "event": "all_trophies", "icon": "award:gold" },
+    { "id": 7, "title": "Earth Saved!", "description": "Defeat Nitros Oxide in Adventure Mode.", "points": 25, "type": "win", "event": "beat_oxide_1", "icon": "crown:gold" },
+    { "id": 8, "title": "Rematch Champion", "description": "Defeat Nitros Oxide in the final 100% rematch.", "points": 50, "type": "win", "event": "beat_oxide_2", "icon": "crown:purple" },
+    { "id": 9, "title": "Spell It Out", "description": "Collect your first CTR Token in Adventure Mode.", "points": 5, "event": "first_ctr_token", "icon": "medal:orange" },
+    { "id": 10, "title": "Token Master", "description": "Collect all 16 track CTR Tokens in Adventure Mode.", "points": 25, "event": "all_ctr_tokens", "icon": "medal:gold" },
+    { "id": 11, "title": "Crystal Hunter", "description": "Win a Crystal Challenge and earn a Purple CTR Token.", "points": 10, "event": "first_purple_token", "icon": "gem:purple" },
+    { "id": 12, "title": "Crystal Clear", "description": "Collect all 4 Purple CTR Tokens from Crystal Challenges.", "points": 25, "event": "all_purple_tokens", "icon": "gem:pink" },
+    { "id": 13, "title": "Gemstone Victor", "description": "Win a Gem Cup in Adventure Mode.", "points": 10, "event": "first_gem", "icon": "gem:blue" },
+    { "id": 14, "title": "Crown Jewels", "description": "Win all 5 Gem Cups in Adventure Mode.", "points": 25, "event": "all_gems", "icon": "gem:gold" },
+    { "id": 15, "title": "Time Breaker", "description": "Earn your first Relic in Adventure Mode.", "points": 5, "event": "first_relic", "icon": "timer:cyan" },
+    { "id": 16, "title": "Relic Seeker", "description": "Earn at least 10 Relics in Adventure Mode.", "points": 10, "event": "ten_relics", "icon": "timer:blue" },
+    { "id": 17, "title": "Relic Collector", "description": "Earn all 18 Relics in Adventure Mode.", "points": 25, "event": "all_sapphire_relics", "icon": "timer:gold" },
+    { "id": 18, "title": "Golden Run", "description": "Earn your first Gold or Platinum Relic.", "points": 10, "event": "first_gold_relic", "icon": "star:gold" },
+    { "id": 19, "title": "101% Complete", "description": "Earn Gold or Platinum Relics on all 18 tracks.", "points": 50, "event": "all_gold_relics", "icon": "trophy:gold" },
+    { "id": 20, "title": "Platinum Speed", "description": "Earn your first Platinum Relic.", "points": 25, "event": "first_platinum_relic", "icon": "bolt:cyan" },
+    { "id": 21, "title": "Speed Demon", "description": "Earn Platinum Relics on all 18 tracks.", "points": 50, "bonus": true, "event": "all_platinum_relics", "icon": "bolt:purple" },
+    { "id": 22, "title": "Master of Time", "description": "Beat Dr. N. Tropy's ghost on any Time Trial track.", "points": 10, "event": "ntropy_first", "icon": "ghost:cyan" },
+    { "id": 23, "title": "Time Lord", "description": "Beat Dr. N. Tropy's ghost on all 18 Time Trial tracks.", "points": 25, "event": "ntropy_all", "icon": "ghost:blue" },
+    { "id": 24, "title": "Alien Pace", "description": "Beat Nitros Oxide's ghost on any Time Trial track.", "points": 25, "event": "oxide_ghost_first", "icon": "rocket:green" },
+    { "id": 25, "title": "Fastest in the Galaxy", "description": "Beat Nitros Oxide's ghost on all 18 Time Trial tracks.", "points": 50, "event": "oxide_ghost_all", "icon": "rocket:gold" },
+    { "id": 26, "title": "Memory Lane", "description": "Unlock the Scrapbook.", "points": 10, "event": "scrapbook_unlocked", "icon": "book:gold" }
+  ]
 }

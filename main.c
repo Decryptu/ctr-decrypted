@@ -38,6 +38,7 @@
 #include "platform/native_ptr_scratch.h"
 #include "platform/native_replay_scheduler.h"
 #include "platform/native_build_id.h"
+#include "platform/native_recomp_achievements.h"
 #include "platform/native_savestate.h"
 
 #include <platform.h>
@@ -99,6 +100,7 @@
 #include "platform/native_state.c"
 #include "platform/native_str.c"
 #include "platform/native_config.c"
+#include "platform/native_recomp_achievements.c"
 #ifdef CTR_AP_LAP_UPLOAD
 #include "platform/native_lap_upload_key.c"
 #endif
@@ -583,7 +585,9 @@ int main(int argc, char *argv[])
 	(void)argv;
 #endif
 
+	NativeRecompAch_Init();
 	const int result = CTR_Main();
+	NativeRecompAch_Shutdown();
 
 	Platform_Shutdown();
 	return NativeConsole_Return(result);

@@ -1005,6 +1005,9 @@ static __inline__ void SelectProfile_LoadAdvSlot(int slot)
 		UNLOCK_ADV_BIT(GAME_SAVE.progress.unlocks, GAME_UNLOCK_BIT_OXIDE);
 	}
 	memcpy(GAME_TRACKER->prevNameEntered, GAME_ADV_PROGRESS.name, sizeof(GAME_TRACKER->prevNameEntered));
+#if defined(CTR_NATIVE)
+	NativeRecompAch_OnSaveLoaded();
+#endif
 }
 
 static __inline__ void SelectProfile_LoadAdvProfile(struct RectMenu *menu)
